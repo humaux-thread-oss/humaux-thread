@@ -4,7 +4,7 @@
 //!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
 //!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
-//!   private.memory_evidence, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
+//!   private.memory_evidence, private.memory_records, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
@@ -623,11 +623,29 @@ impl DocumentJourney {
                 &["D11 v1: e\u{301}\r\n", "📎 archived"],
             );
             let new = seed_document_version(owner, document, old_seq + 1, &[NEW_DOCUMENT]);
+            assert_eq!(
+                owner
+                    .admin
+                    .execute(
+                        "UPDATE projection.stream_checkpoints SET issued_highwater=$3
+                 WHERE tenant_id=$1 AND scope_kind='workspace' AND scope_id=$2
+                   AND domain='knowledge' AND projection_kind='ingest' AND projection_version='v1'
+                   AND issued_highwater=$3-2",
+                        &[&owner.tenant_id, &workspace, &(old_seq + 1)],
+                    )
+                    .unwrap(),
+                1
+            );
             let memory = seed_derivation(
                 owner,
                 [old.artifact, receipt_id(&middle), receipt_id(&source)],
                 &json!({"key_claim": DOCUMENT_CLAIM}),
             );
+            assert_eq!(owner.admin.execute(
+                "UPDATE private.memory_records SET memory_type='FACT', authority_class='PrivateKnowledge'
+                 WHERE tenant_id=$1 AND memory_id=$2",
+                &[&owner.tenant_id, &memory],
+            ).unwrap(), 1);
             assert_eq!(
                 owner
                     .admin
@@ -686,6 +704,10 @@ impl DocumentJourney {
         assert_eq!(item["memory_id"], json!(self.memory), "{detail}");
         assert_eq!(item["content"]["key_claim"], DOCUMENT_CLAIM, "{detail}");
         assert_eq!(item["provenance"]["origin"], "UploadedArtifact", "{detail}");
+        assert_eq!(
+            item["provenance"]["authority_class"], "PrivateKnowledge",
+            "{detail}"
+        );
         let receipt = item["provenance"]["primary_evidence_id"]
             .as_str()
             .unwrap()
