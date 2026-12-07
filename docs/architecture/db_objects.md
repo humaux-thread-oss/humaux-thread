@@ -12381,8 +12381,13 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::retrieve`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::retrieve`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -12412,8 +12417,13 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::retrieve`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::retrieve`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -12474,8 +12484,13 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::retrieve`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::retrieve`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -14622,6 +14637,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::i4_scan`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`

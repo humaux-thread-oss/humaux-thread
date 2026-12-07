@@ -4,7 +4,7 @@
 //!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
 //!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
-//!   private.memory_evidence, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
+//!   private.memory_evidence, private.memory_records, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
@@ -278,12 +278,11 @@ fn provision_artifact(
 ) -> operation_receipt_fixture::SyntheticServiceCredential {
     let prefix = format!("doc{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "d".repeat(32));
-    let credential = handle.seed_synthetic_service_credential_and_window(
+    let credential = handle.seed_synthetic_service_credential(
         SyntheticCredentialScopes::ContextRead,
         &prefix,
         &wire,
         &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-        100,
     );
     assert_eq!(
         handle
@@ -303,6 +302,7 @@ fn m17_artifact_get_missing_receipt_is_not_found() {
     run_db_fixture::<Fixture, _>(
         "m17_artifact_get_missing_receipt_is_not_found",
         |mut owner| {
+            owner.seed_current_entitlement_and_window(100);
             let bearer = provision_artifact(&mut owner).bearer;
             let app = gateway(&owner);
             owner.rt.block_on(async {
@@ -480,6 +480,8 @@ fn m17_artifact_get_reads_fixed_versions_with_live_authorization() {
             let owner = &mut fixture.0;
             let mut other = ProvenanceFixture(Fixture::isolate().expect("independent tenant"));
             let other = &mut other.0;
+            owner.seed_current_entitlement_and_window(100);
+            other.seed_current_entitlement_and_window(100);
             let credential = provision_artifact(owner);
             let other_credential = provision_artifact(other);
             let document = seed_document_subject(owner);
@@ -581,6 +583,289 @@ async fn put(address: SocketAddr, bearer: &str, workspace: Uuid, text: &str) -> 
         "action":"put", "workspace_id":workspace, "content":text, "idempotency_key":Uuid::new_v4()
     })).await;
     ok_content(&wire, ToolName::Remember)
+}
+
+const DOCUMENT_CLAIM: &str = "D11 claim grounded in the first document version";
+const OLD_DOCUMENT: &str = "D11 v1: e\u{301}\r\n📎 archived";
+const NEW_DOCUMENT: &str = "D11 v2: current policy";
+
+struct DocumentJourney {
+    address: SocketAddr,
+    bearer: String,
+    artifact_bearer: String,
+    workspace: Uuid,
+    document: Uuid,
+    source: Value,
+    middle: Uuid,
+    neighbor: Uuid,
+    memory: Uuid,
+    old: DocumentVersionFixture,
+    new: DocumentVersionFixture,
+    old_seq: i64,
+}
+
+impl DocumentJourney {
+    async fn seed(owner: &mut Handle, address: SocketAddr, bearer: String) -> Self {
+        let workspace = owner.workspace_id;
+        let neighbor = put(address, &bearer, workspace, NEIGHBOR).await;
+        let source = put(address, &bearer, workspace, "D11 document-derived input").await;
+        let middle = put(address, &bearer, workspace, "D11 document intermediate").await;
+        let prefix =
+            decode_consistency_token(middle["consistency_token"].as_str().unwrap()).unwrap();
+        let old_seq = prefix.stream_seq + 1;
+        tokio::task::block_in_place(|| {
+            let artifact_bearer = provision_artifact(owner).bearer;
+            let document = seed_document_subject(owner);
+            let old = seed_document_version(
+                owner,
+                document,
+                old_seq,
+                &["D11 v1: e\u{301}\r\n", "📎 archived"],
+            );
+            let new = seed_document_version(owner, document, old_seq + 1, &[NEW_DOCUMENT]);
+            assert_eq!(
+                owner
+                    .admin
+                    .execute(
+                        "UPDATE projection.stream_checkpoints SET issued_highwater=$3
+                 WHERE tenant_id=$1 AND scope_kind='workspace' AND scope_id=$2
+                   AND domain='knowledge' AND projection_kind='ingest' AND projection_version='v1'
+                   AND issued_highwater=$3::bigint-2",
+                        &[&owner.tenant_id, &workspace, &(old_seq + 1)],
+                    )
+                    .expect("advance the synthetic stream through both document tickets"),
+                1
+            );
+            let memory = seed_derivation(
+                owner,
+                [old.artifact, receipt_id(&middle), receipt_id(&source)],
+                &json!({"key_claim": DOCUMENT_CLAIM}),
+            );
+            assert_eq!(owner.admin.execute(
+                "UPDATE private.memory_records SET memory_type='FACT', authority_class='PrivateKnowledge'
+                 WHERE tenant_id=$1 AND memory_id=$2",
+                &[&owner.tenant_id, &memory],
+            ).unwrap(), 1);
+            assert_eq!(
+                owner
+                    .admin
+                    .execute(
+                        "UPDATE private.memory_evidence SET role='SUPPORTING' WHERE memory_id=$1",
+                        &[&memory],
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(owner.admin.execute(
+                "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode,recorded_version)
+                 VALUES ($1,$2,'PRIMARY','SNAPSHOT',$3)",
+                &[&memory, &old.artifact, &old.version.to_string()],
+            ).unwrap(), 1);
+            Self {
+                address,
+                bearer,
+                artifact_bearer,
+                workspace,
+                document,
+                source,
+                middle: receipt_id(&middle),
+                neighbor: receipt_id(&neighbor),
+                memory,
+                old,
+                new,
+                old_seq,
+            }
+        })
+    }
+
+    async fn recalled(&self) -> Value {
+        let response = recall(self.address, &self.bearer, self.workspace, &self.source).await;
+        let content = ok_content(&response, ToolName::Recall);
+        assert_text_evidence(&content, self.neighbor, NEIGHBOR);
+        content
+    }
+
+    async fn get_memory(&self, memory: &Value) -> Value {
+        tool_call(self.address, "memory", &self.bearer, json!({
+            "action":"get", "workspace_id":self.workspace, "memory_id":memory, "include_history":true
+        })).await
+    }
+
+    async fn assert_pinned_root(&self) {
+        let recall = self.recalled().await;
+        let item = recall["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["memory_id"] == json!(self.memory))
+            .expect("D11 snapshot Memory recalled");
+        let detail = ok_content(&self.get_memory(&item["memory_id"]).await, ToolName::Memory);
+        let item = &detail["items"][0];
+        assert_eq!(item["memory_id"], json!(self.memory), "{detail}");
+        assert_eq!(item["content"]["key_claim"], DOCUMENT_CLAIM, "{detail}");
+        assert_eq!(item["provenance"]["origin"], "UploadedArtifact", "{detail}");
+        assert_eq!(
+            item["provenance"]["authority_class"], "PrivateKnowledge",
+            "{detail}"
+        );
+        let receipt = item["provenance"]["primary_evidence_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(receipt, self.old.artifact);
+        let root = get_artifact(self.address, &self.artifact_bearer, receipt).await;
+        assert_document_read(&root, self.document, &self.old, OLD_DOCUMENT);
+        self.assert_neighbor_version().await;
+    }
+
+    async fn assert_neighbor_version(&self) {
+        assert_ne!(self.old.version, self.new.version);
+        let root = get_artifact(self.address, &self.artifact_bearer, self.new.artifact).await;
+        assert_document_read(&root, self.document, &self.new, NEW_DOCUMENT);
+    }
+
+    fn assert_no_derived_disclosure(&self, response: &Value, case: &str) {
+        let wire = response.to_string();
+        for id in [
+            self.memory,
+            self.document,
+            self.old.artifact,
+            self.old.version,
+            self.old.extraction,
+            self.middle,
+        ] {
+            assert!(
+                !wire.contains(&id.to_string()),
+                "D11 {case} exposed {id}: {wire}"
+            );
+        }
+        for body in [DOCUMENT_CLAIM, "📎 archived", "D11 document intermediate"] {
+            assert!(!wire.contains(body), "D11 {case} exposed body: {wire}");
+        }
+    }
+}
+
+#[test]
+fn d11_document_memory_get_rechecks_a_known_id() {
+    run_db_fixture::<Fixture, _>("d11_document_memory_get_rechecks_a_known_id", |owner| {
+        let mut fixture = ProvenanceFixture(owner);
+        let owner = &mut fixture.0;
+        let bearer = provision(owner);
+        let app = gateway(owner);
+        owner.rt.handle().clone().block_on(async {
+            let (address, server) = start(app).await;
+            let journey = DocumentJourney::seed(owner, address, bearer).await;
+            journey.assert_pinned_root().await;
+            let known_id = json!(journey.memory);
+            tokio::task::block_in_place(|| {
+                assert_eq!(owner.admin.execute(
+                    "UPDATE private.memory_evidence SET recorded_version=$3 WHERE memory_id=$1 AND evidence_id=$2",
+                    &[&journey.memory, &journey.old.artifact, &journey.new.version.to_string()],
+                ).unwrap(), 1);
+            });
+            let response = journey.get_memory(&known_id).await;
+            journey.assert_no_derived_disclosure(&response, "known ID with wrong version");
+            assert_refusal(&response, &["NOT_FOUND"]);
+            journey.assert_neighbor_version().await;
+            tokio::task::block_in_place(|| {
+                assert_eq!(owner.admin.execute(
+                    "UPDATE private.memory_evidence SET recorded_version=$3 WHERE memory_id=$1 AND evidence_id=$2",
+                    &[&journey.memory, &journey.old.artifact, &journey.old.version.to_string()],
+                ).unwrap(), 1);
+            });
+            journey.assert_pinned_root().await;
+            server.abort();
+        });
+    });
+}
+
+#[test]
+fn d11_document_recall_refuses_a_wrong_fixed_revision() {
+    run_db_fixture::<Fixture, _>(
+        "d11_document_recall_refuses_a_wrong_fixed_revision",
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let owner = &mut fixture.0;
+            let bearer = provision(owner);
+            let app = gateway(owner);
+            owner.rt.handle().clone().block_on(async {
+            let (address, server) = start(app).await;
+            let journey = DocumentJourney::seed(owner, address, bearer).await;
+            journey.assert_pinned_root().await;
+            for (version, valid) in [(journey.new.version, false), (journey.old.version, true)] {
+                tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                    "UPDATE private.memory_evidence SET recorded_version=$3 WHERE memory_id=$1 AND evidence_id=$2",
+                    &[&journey.memory, &journey.old.artifact, &version.to_string()],
+                ).unwrap(), 1));
+                if valid {
+                    journey.assert_pinned_root().await;
+                } else {
+                    journey.assert_no_derived_disclosure(&journey.recalled().await, "wrong fixed revision");
+                    journey.assert_neighbor_version().await;
+                }
+            }
+            server.abort();
+        });
+        },
+    );
+}
+
+#[test]
+fn d11_document_recall_requires_authorized_hops_and_canonical_root() {
+    run_db_fixture::<Fixture, _>(
+        "d11_document_recall_requires_authorized_hops_and_canonical_root",
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let owner = &mut fixture.0;
+            let peer = owner.seed_peer_user();
+            let bearer = provision(owner);
+            let app = gateway(owner);
+            owner.rt.handle().clone().block_on(async {
+            let (address, server) = start(app).await;
+            let journey = DocumentJourney::seed(owner, address, bearer).await;
+            journey.assert_pinned_root().await;
+            tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                "UPDATE private.evidence_objects SET visibility_class='USER_PRIVATE',
+                         visibility_user_id=$2, visibility_workspace_id=NULL WHERE evidence_id=$1",
+                &[&journey.middle, &peer],
+            ).unwrap(), 1));
+            journey.assert_no_derived_disclosure(&journey.recalled().await, "intermediate revoked");
+            tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                "UPDATE private.evidence_objects SET visibility_class='WORKSPACE_SHARED',
+                         visibility_user_id=NULL, visibility_workspace_id=$2 WHERE evidence_id=$1",
+                &[&journey.middle, &journey.workspace],
+            ).unwrap(), 1));
+            journey.assert_pinned_root().await;
+
+            let original = tokio::task::block_in_place(|| owner.admin.query(
+                "DELETE FROM private.document_nodes WHERE tenant_id=$1 AND extraction_id=$2 RETURNING ordinal,body",
+                &[&owner.tenant_id, &journey.old.extraction],
+            ).unwrap());
+            assert_eq!(original.len(), 2);
+            journey.assert_no_derived_disclosure(&journey.recalled().await, "canonical root missing");
+            let root = get_artifact(address, &journey.artifact_bearer, journey.old.artifact).await;
+            assert_refusal(&root, &["NOT_FOUND"]);
+            journey.assert_no_derived_disclosure(&root, "artifact root missing");
+            tokio::task::block_in_place(|| for node in original {
+                owner.admin.execute(
+                    "INSERT INTO private.document_nodes (tenant_id,extraction_id,ordinal,body) VALUES ($1,$2,$3,$4)",
+                    &[&owner.tenant_id, &journey.old.extraction, &node.get::<_, i32>(0), &node.get::<_, String>(1)],
+                ).unwrap();
+            });
+            journey.assert_pinned_root().await;
+
+            let stream = StreamKey::new(TenantId(owner.tenant_id), "workspace", journey.workspace, "knowledge", "ingest", "v1");
+            assert!(forget_repo::tombstone(&owner.maintenance, &stream, journey.old_seq.try_into().unwrap()).await.unwrap());
+            journey.assert_no_derived_disclosure(&journey.recalled().await, "root tombstoned");
+            let root = get_artifact(address, &journey.artifact_bearer, journey.old.artifact).await;
+            assert_refusal(&root, &["NOT_FOUND"]);
+            journey.assert_no_derived_disclosure(&root, "artifact tombstoned");
+            journey.assert_neighbor_version().await;
+            server.abort();
+        });
+        },
+    );
 }
 
 async fn recall(address: SocketAddr, bearer: &str, workspace: Uuid, receipt: &Value) -> Value {
