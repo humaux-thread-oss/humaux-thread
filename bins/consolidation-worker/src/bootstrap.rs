@@ -8,7 +8,7 @@
 //!   HUMAUX_CONSOLIDATION_WORKER_MAX_INPUTS, HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS,
 //!   HUMAUX_CONSOLIDATION_WORKER_RPC_SERVER_UID, HUMAUX_CONSOLIDATION_WORKER_RPC_SOCKET_PATH,
 //!   HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR];
-//!   modules=[adapters::postgres, application::consolidation_execution, consolidation-worker::dsn, consolidation-worker::inference_client, domain::error, humaux-telemetry,
+//!   modules=[adapters::jobs, adapters::postgres, application::consolidation_execution, consolidation-worker::dsn, consolidation-worker::inference_client, domain::error, humaux-telemetry,
 //!   infra-cell::uds, telemetry::metrics]
 //! Called-by: [consolidation-worker::main]
 //! Invariants: [missing/invalid env or an unreachable role_consolidation_worker DSN exits non-zero before any claim;
@@ -55,6 +55,7 @@ use std::env;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use humaux_adapters::jobs::dispatch_grounding_rechecks;
 use humaux_adapters::postgres::{
     ConnectConsolidationPool, ConsolidationDbPool, ConsolidationPoolConnector,
 };
@@ -320,6 +321,25 @@ async fn dispatch_mode(
             Err(error) => {
                 return Err(ModeFailure::runtime(format!(
                     "dispatch pass failed: {error}"
+                )));
+            }
+        }
+        match dispatch_grounding_rechecks(
+            &pool,
+            &config.lease_owner,
+            config.lease_seconds,
+            config.batch,
+        )
+        .await
+        {
+            Ok((0, 0)) => {}
+            Ok((deferred, lost_lease)) => println!(
+                "{BIN}: grounding recheck pass deferred={deferred} lost_lease={lost_lease}"
+            ),
+            Err(error) if resident => eprintln!("{BIN}: grounding recheck pass failed: {error}"),
+            Err(error) => {
+                return Err(ModeFailure::runtime(format!(
+                    "grounding recheck pass failed: {error}"
                 )));
             }
         }

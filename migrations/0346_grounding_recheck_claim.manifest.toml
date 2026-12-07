@@ -1,0 +1,23 @@
+migration_id = "0346_grounding_recheck_claim"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('ops.claim_derived_work(text[],text,double precision,bigint)') IS NOT NULL
+   AND to_regclass('ops.jobs') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef
+   AND pg_get_userbyid(p.proowner) = 'role_migration_owner'
+   AND 'search_path=pg_catalog' = ANY(p.proconfig)
+   AND has_function_privilege('role_consolidation_worker', p.oid, 'EXECUTE')
+   AND NOT has_function_privilege('role_private_worker', p.oid, 'EXECUTE')
+   AND NOT has_function_privilege('role_gateway', p.oid, 'EXECUTE')
+   AND position('GROUNDING_RECHECK' IN p.prosrc) > 0
+   AND position('claimed only by ops.claim_derived_work_v2' IN p.prosrc) > 0 AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid = 'ops.claim_derived_work(text[],text,double precision,bigint)'::regprocedure
+"""
+
+rollback_or_forward_fix = "Roll back the worker binary first. If needed, restore the 0193 v1 claim body with a forward migration while keeping the existing EXECUTE ACL."
+backup_restore_requirement = "No data rewrite or new stored state. Restore pending grounding jobs through the existing ops.jobs backup procedure."

@@ -179,6 +179,153 @@ fn job_attempt(handle: &mut Handle, job_id: Uuid) -> i32 {
         .get(0)
 }
 
+#[test]
+fn d07_claim_is_exclusive_and_uses_its_own_settlement() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<JobsFixture, _>(
+        "d07_claim_is_exclusive_and_uses_its_own_settlement",
+        |mut handle| {
+            let kind = jobs::DerivedJobType::GroundingRecheck;
+            let job_id =
+                seed_pending_with_type(&mut handle, kind.as_db_str(), &Uuid::new_v4().to_string());
+            let pool = &handle.consolidation;
+            let scope = &[kind];
+            let winner = handle.rt.block_on(async {
+                assert!(
+                    jobs::claim(&handle.gateway, handle.tenant_id, "generic", 60.0, 1)
+                        .await
+                        .expect("generic queue claim")
+                        .is_empty()
+                );
+                let (first, second) = tokio::join!(
+                    jobs::claim_derived_work_consolidation(pool, scope, "d07-left", 60.0, 1),
+                    jobs::claim_derived_work_consolidation(pool, scope, "d07-right", 60.0, 1),
+                );
+                let claimed: Vec<_> = first
+                    .expect("left claim")
+                    .into_iter()
+                    .chain(second.expect("right claim"))
+                    .collect();
+                assert_eq!(claimed.len(), 1, "exactly one worker can hold the job");
+                claimed.into_iter().next().expect("one winner")
+            });
+            assert_eq!(
+                (winner.tenant_id, winner.job_id, winner.attempt),
+                (handle.tenant_id, job_id, 1)
+            );
+            let lease = jobs::DerivedLease::of(
+                &winner,
+                winner.lease_owner.as_deref().expect("lease owner"),
+            );
+            handle.rt.block_on(async {
+                assert!(
+                    !jobs::settle_derived_consolidation(
+                        pool,
+                        &lease,
+                        jobs::DerivedWorkOutcome::Done,
+                        60.0
+                    )
+                    .await
+                    .expect("consolidation must not complete grounding work")
+                );
+                assert!(
+                    jobs::defer_grounding_recheck(pool, &lease)
+                        .await
+                        .expect("release the winning lease")
+                );
+                assert!(
+                    !jobs::defer_grounding_recheck(pool, &lease)
+                        .await
+                        .expect("duplicate release")
+                );
+                assert!(
+                    jobs::claim_derived_work_consolidation(pool, scope, "d07-early", 60.0, 1)
+                        .await
+                        .expect("claim during deferral")
+                        .is_empty()
+                );
+            });
+            assert_eq!(job_status(&mut handle, job_id), "PENDING");
+        },
+    );
+}
+
+#[test]
+fn d07_expired_attempt_and_wrong_tenant_cannot_settle_reclaimed_work() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<JobsFixture, _>(
+        "d07_expired_attempt_and_wrong_tenant_cannot_settle_reclaimed_work",
+        |mut handle| {
+            let other = JobsFixture::isolate().expect("second isolated tenant");
+            let kind = jobs::DerivedJobType::GroundingRecheck;
+            let job_id =
+                seed_pending_with_type(&mut handle, kind.as_db_str(), &Uuid::new_v4().to_string());
+            let pool = &handle.consolidation;
+            let owner = "d07-same-process";
+            let claim = || {
+                handle
+                    .rt
+                    .block_on(jobs::claim_derived_work_consolidation(
+                        pool,
+                        &[kind],
+                        owner,
+                        60.0,
+                        1,
+                    ))
+                    .expect("grounding claim")
+                    .pop()
+                    .expect("due grounding job")
+            };
+            let first = claim();
+            assert_eq!(first.job_id, job_id);
+            let expired = jobs::DerivedLease::of(&first, owner);
+            let defer = |lease| {
+                handle
+                    .rt
+                    .block_on(jobs::defer_grounding_recheck(pool, lease))
+                    .expect("grounding deferral")
+            };
+            handle
+                .admin
+                .execute(
+                    "UPDATE ops.jobs SET lease_expires_at = clock_timestamp() - interval '1 second'
+                 WHERE tenant_id = $1 AND job_id = $2",
+                    &[&handle.tenant_id, &job_id],
+                )
+                .expect("expire the lease without waiting");
+            assert!(!defer(&expired), "an expired lease cannot release the job");
+            let second = claim();
+            assert_eq!((second.job_id, second.attempt), (job_id, first.attempt + 1));
+            let current = jobs::DerivedLease::of(&second, owner);
+            let foreign = jobs::DerivedLease {
+                tenant_id: other.tenant_id,
+                ..current
+            };
+            assert!(
+                !defer(&expired),
+                "reclaim with the same owner must fence the older attempt"
+            );
+            assert!(
+                !defer(&foreign),
+                "another tenant cannot release the active lease"
+            );
+            let status: String = handle
+                .admin
+                .query_one(
+                    "SELECT status FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                    &[&handle.tenant_id, &job_id],
+                )
+                .expect("read the current lease")
+                .get(0);
+            assert_eq!(status, "PROCESSING");
+            assert!(
+                defer(&current),
+                "the current tenant and lease can release the job"
+            );
+        },
+    );
+}
+
 /// §61's own claim SQL is a single atomic statement (the row lock and the `PROCESSING` flip
 /// happen together), so no-duplicate-claim holds even under sequential calls — but the
 /// property this test exists to prove is specifically that it holds under *real* concurrency,

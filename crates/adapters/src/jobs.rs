@@ -1,7 +1,7 @@
 //! `adapters::jobs` — `ops.jobs` SKIP LOCKED claim, lease heartbeat, and terminal-state transitions (§31 Durable Jobs
 //!   / §61 SKIP LOCKED Claim SQL).
 //! Depends-on: crates=[async-trait, humaux-application, serde_json, sqlx]; services=[PostgreSQL(any) r=[ops.claim_derived_work] w=[ops.jobs] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.renew_lease]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::derived_job_lease, adapters::distill_repo, adapters::postgres, application::consolidation_execution, application::contribution_execution, application::distill_execution]
-//! Called-by: [private-worker::bootstrap, tests]
+//! Called-by: [consolidation-worker::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [one tenant per call: each table-level function opens a transaction and sets humaux.tenant_id before
 //!   touching FORCE-RLS ops.jobs; claims use SKIP LOCKED with a lease; a PG error returns to the caller with no job
 //!   state change; distill claims go only through the four ADR-0058 owner definers, which filter by tenant and job
@@ -196,7 +196,7 @@ impl ClaimScope {
                 // a generic runtime claim must not steal a job whose lease the consolidation /
                 // private worker is the only process able to settle.
                 "LEFT(job_type, 7) <> 'PUBLIC_' AND LEFT(job_type, 8) <> 'DERIVED_' \
-                 AND job_type <> 'CONTRIBUTION_EXECUTE'"
+                 AND job_type NOT IN ('CONTRIBUTION_EXECUTE', 'GROUNDING_RECHECK')"
             }
             Self::Contribution => "job_type = 'CONTRIBUTION_EXECUTE'",
         }
@@ -335,15 +335,17 @@ pub enum DerivedJobType {
     Distill,
     /// One new memory making its `(tenant, reasoning_domain)` pair eligible for a rollup pass.
     Consolidate,
+    GroundingRecheck,
 }
 
 impl DerivedJobType {
-    pub const ALL: [DerivedJobType; 2] = [Self::Distill, Self::Consolidate];
+    pub const ALL: [DerivedJobType; 3] = [Self::Distill, Self::Consolidate, Self::GroundingRecheck];
 
     pub const fn as_db_str(self) -> &'static str {
         match self {
             Self::Distill => "DERIVED_DISTILL",
             Self::Consolidate => "DERIVED_CONSOLIDATE",
+            Self::GroundingRecheck => "GROUNDING_RECHECK",
         }
     }
 }
@@ -417,6 +419,56 @@ pub async fn claim_derived_work_consolidation(
         claim_derived_work_in_txn(&mut txn, kinds, lease_owner, lease_seconds, limit).await?;
     txn.commit().await?;
     Ok(claimed)
+}
+
+pub async fn dispatch_grounding_rechecks(
+    pool: &ConsolidationDbPool,
+    lease_owner: &str,
+    lease_seconds: f64,
+    limit: i64,
+) -> Result<(usize, usize), JobsError> {
+    let claimed = claim_derived_work_consolidation(
+        pool,
+        &[DerivedJobType::GroundingRecheck],
+        lease_owner,
+        lease_seconds,
+        limit,
+    )
+    .await?;
+    let mut deferred = 0;
+    for job in &claimed {
+        if defer_grounding_recheck(pool, &DerivedLease::of(job, lease_owner)).await? {
+            deferred += 1;
+        }
+    }
+    Ok((deferred, claimed.len() - deferred))
+}
+
+/// §11.10 keeps the debt open when the source version cannot be established.
+pub async fn defer_grounding_recheck(
+    pool: &ConsolidationDbPool,
+    lease: &DerivedLease<'_>,
+) -> Result<bool, JobsError> {
+    // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+    let mut txn = pool.pool().begin().await?;
+    set_tenant_local(&mut txn, lease.tenant_id).await?;
+    let updated = sqlx::query(
+        "UPDATE ops.jobs
+         SET status = 'PENDING', lease_owner = NULL, lease_expires_at = NULL,
+             next_retry_at = clock_timestamp() + interval '1 day'
+         WHERE tenant_id = $1 AND job_id = $2 AND lease_owner = $3 AND attempt = $4
+           AND job_type = $5 AND status = 'PROCESSING'
+           AND lease_expires_at > clock_timestamp()",
+    )
+    .bind(lease.tenant_id)
+    .bind(lease.job_id)
+    .bind(lease.lease_owner)
+    .bind(lease.attempt)
+    .bind(DerivedJobType::GroundingRecheck.as_db_str())
+    .execute(&mut *txn)
+    .await?;
+    txn.commit().await?;
+    Ok(updated.rows_affected() == 1)
 }
 
 /// The cap of [`retry_backoff_seconds`]. ADR-0058: `ops.claim_derived_work_v2`'s T6 re-queue
@@ -687,7 +739,7 @@ async fn settle_derived_in_txn(
                                   THEN clock_timestamp() + make_interval(secs => $6) \
                                   ELSE next_retry_at END \
          WHERE job_id = $1 AND tenant_id = $2 AND lease_owner = $3 AND attempt = $4 \
-           AND status = 'PROCESSING'",
+           AND status = 'PROCESSING' AND job_type = 'DERIVED_CONSOLIDATE'",
     )
     .bind(lease.job_id)
     .bind(lease.tenant_id)
@@ -1236,21 +1288,25 @@ mod contract_tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../migrations/0164_derived_work_dispatch.sql"
     ));
+    const GROUNDING_CLAIM_SQL: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../migrations/0346_grounding_recheck_claim.sql"
+    ));
 
     /// §78.2: [`DerivedJobType::ALL`] must equal the closed `ARRAY[...]` guard inside
     /// `ops.claim_derived_work` verbatim, in order. Reads the migration text so it always runs.
     #[test]
     fn derived_job_type_matches_claim_function_guard() {
         let needle = "p_job_types <@ ARRAY[";
-        let open = DISPATCH_MIGRATION_SQL
+        let open = GROUNDING_CLAIM_SQL
             .find(needle)
-            .expect("0164 must guard p_job_types with a closed ARRAY[...] literal")
+            .expect("the current claim must guard p_job_types with a closed ARRAY[...] literal")
             + needle.len();
-        let close = DISPATCH_MIGRATION_SQL[open..]
+        let close = GROUNDING_CLAIM_SQL[open..]
             .find(']')
             .expect("unterminated ARRAY[...] guard")
             + open;
-        let db: Vec<String> = DISPATCH_MIGRATION_SQL[open..close]
+        let db: Vec<String> = GROUNDING_CLAIM_SQL[open..close]
             .split(',')
             .map(|s| s.trim().trim_matches('\'').to_string())
             .collect();
@@ -1273,12 +1329,10 @@ mod contract_tests {
     /// any row is read, and takes the private worker off its EXECUTE list.
     #[test]
     fn v1_claim_refuses_distill_after_the_cutover() {
-        let v1 = &CUTOVER_MIGRATION_SQL[CUTOVER_MIGRATION_SQL
-            .find("CREATE OR REPLACE FUNCTION ops.claim_derived_work(")
-            .expect("0193 must replace ops.claim_derived_work")..];
+        let v1 = GROUNDING_CLAIM_SQL;
         let refusal = v1
             .find("IF 'DERIVED_DISTILL' = ANY (p_job_types) THEN")
-            .expect("0193 must refuse DERIVED_DISTILL in the v1 claim");
+            .expect("v1 must continue to refuse DERIVED_DISTILL");
         assert!(
             refusal < v1.find("RETURN QUERY").expect("v1 claim body"),
             "the refusal must run before the claim statement"
@@ -1310,7 +1364,7 @@ mod contract_tests {
     /// written that nothing can ever claim.
     #[test]
     fn enqueue_triggers_emit_only_claimable_job_types() {
-        for kind in DerivedJobType::ALL {
+        for kind in [DerivedJobType::Distill, DerivedJobType::Consolidate] {
             assert!(
                 DISPATCH_MIGRATION_SQL.contains(&format!("'{}', 'PENDING'", kind.as_db_str())),
                 "0164 has no enqueue site for {}",
@@ -1326,9 +1380,12 @@ mod contract_tests {
     fn generic_claim_excludes_the_derived_namespace() {
         let predicate = ClaimScope::Generic.predicate();
         assert!(predicate.contains("LEFT(job_type, 8) <> 'DERIVED_'"));
-        for kind in DerivedJobType::ALL {
+        for kind in [DerivedJobType::Distill, DerivedJobType::Consolidate] {
             assert!(kind.as_db_str().starts_with("DERIVED_"));
         }
+        let grounding = DerivedJobType::GroundingRecheck.as_db_str();
+        assert_eq!(grounding, crate::memory_repo::GROUNDING_RECHECK_JOB);
+        assert!(predicate.contains(&format!("'{grounding}'")));
     }
 
     #[test]
