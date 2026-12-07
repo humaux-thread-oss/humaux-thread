@@ -651,7 +651,7 @@ fn unit_schema_binds_revision_unit_id_and_conditions_exactly() {
 #[test]
 fn pubunit_legacy_null_compatibility_report() {
     println!(
-        "P2-PUBUNIT typed=not_applicable: public.units/public.syntheses typed writer (ADR-0089 D-B) is not delivered. Migration 0275 adds a nullable FK. Current contribution writers insert into public.claims."
+        "P2-PUBUNIT typed=not_applicable: public.units/public.syntheses typed writer (ADR-0089 D-B) is not delivered. Migration 0275 adds a nullable FK. Current contribution writers store claims in the public schema."
     );
 
     let binding = (|| {
