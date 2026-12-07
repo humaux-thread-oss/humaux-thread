@@ -28,7 +28,10 @@
 //! ids) — the real `control.tenants`/`control.retrieval_provider_routes` tables are never
 //! truncated or otherwise bulk-modified (CLAUDE.md 硬边界④/repo `CLAUDE.md`).
 
-use humaux_retrieval_provider::router::RoutePurpose;
+use std::time::SystemTime;
+
+use humaux_domain::ids::TenantId;
+use humaux_retrieval_provider::router::{self, NoRoute, RouteCandidate, RoutePurpose, RouteQuery};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -167,6 +170,93 @@ fn tenant_specific_route_is_isolated_and_global_default_is_shared() {
                 "§6.1.1/migrations 0088: tenant B must NOT see tenant A's route — cross-tenant leak"
             );
             assert!(seen_by_b.contains(&handle.route_global));
+        },
+    );
+}
+
+#[test]
+fn q07_route_candidates_resolve_only_within_the_tenants_visible_rows() {
+    run_db_fixture::<RlsFixture, _>(
+        "q07_route_candidates_resolve_only_within_the_tenants_visible_rows",
+        |mut handle| {
+            let fixture_routes = vec![
+                handle.route_tenant_a,
+                handle.route_tenant_b,
+                handle.route_global,
+            ];
+            for (tenant, own, neighbor) in [
+                (
+                    handle.tenant_a,
+                    handle.route_tenant_a,
+                    handle.route_tenant_b,
+                ),
+                (
+                    handle.tenant_b,
+                    handle.route_tenant_b,
+                    handle.route_tenant_a,
+                ),
+            ] {
+                let mut txn = handle.client.transaction().expect("scoped route read");
+                txn.batch_execute("SET LOCAL ROLE role_gateway")
+                    .expect("gateway role");
+                txn.query_one(
+                    "SELECT set_config('humaux.tenant_id', $1, true)",
+                    &[&tenant.to_string()],
+                )
+                .expect("set route tenant");
+                let rows = txn
+                    .query(
+                        "SELECT route_id,tenant_id,region,embedding_provider_id,embedding_model_id,\
+                     embedding_dimension,priority,enabled,effective_from,effective_to \
+                     FROM control.retrieval_provider_routes WHERE route_id=ANY($1) AND purpose=$2",
+                        &[&fixture_routes, &RoutePurpose::Embedding.as_db_str()],
+                    )
+                    .expect("read RLS-filtered fixture routes");
+                let candidates: Vec<_> = rows
+                    .iter()
+                    .map(|r| RouteCandidate {
+                        route_id: r.get(0),
+                        tenant_id: r.get::<_, Option<Uuid>>(1).map(TenantId),
+                        region: r.get(2),
+                        purpose: RoutePurpose::Embedding,
+                        embedding_provider_id: r.get(3),
+                        embedding_model_id: r.get(4),
+                        embedding_dimension: r
+                            .get::<_, Option<i32>>(5)
+                            .map(|d| u32::try_from(d).expect("positive dimension")),
+                        rerank_provider_id: None,
+                        rerank_model_id: None,
+                        priority: r.get(6),
+                        enabled: r.get(7),
+                        effective_from: r.get(8),
+                        effective_to: r.get(9),
+                    })
+                    .collect();
+                let query = RouteQuery {
+                    tenant_id: TenantId(tenant),
+                    region: None,
+                    purpose: RoutePurpose::Embedding,
+                    as_of: txn
+                        .query_one("SELECT clock_timestamp()", &[])
+                        .expect("read DB clock")
+                        .get::<_, SystemTime>(0),
+                };
+                txn.rollback().expect("close scoped route read");
+                assert_eq!(candidates.len(), 2);
+                assert!(candidates.iter().all(|row| row.route_id != neighbor));
+                assert_eq!(
+                    router::resolve(&candidates, &query, None, &|_| Ok(()))
+                        .expect("own eligible route")
+                        .route_id,
+                    own
+                );
+                assert_eq!(
+                    router::resolve(&candidates, &query, None, &|_| Err(
+                        "fixture denies admission".into()
+                    )),
+                    Err(NoRoute { attempted: 2 })
+                );
+            }
         },
     );
 }
