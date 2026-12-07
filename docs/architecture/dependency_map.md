@@ -19473,6 +19473,7 @@ modules naming it:
 - `retrieval-provider::router`
 - `retrieval-provider::tests::contract_tests`
 - `retrieval-provider::tests::dashscope_live_smoke`
+- `retrieval-provider::tests::router_rls_integration`
 - `tests`
 
 ### humaux-retrieval-provider → `humaux-local-secret-scan` (normal)

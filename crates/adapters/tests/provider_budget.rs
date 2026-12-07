@@ -717,6 +717,115 @@ fn local_identity_scope(handle: &mut Handle, tenant_b: Uuid) {
     release_undispatched(tenant_b, handle, call_b, reservation_b.reservation_id);
 }
 
+#[test]
+fn q07_tenant_rpm_and_purpose_tpm_leave_the_neighbors_own_budget_available() {
+    for (tier, tpm, rpm) in [
+        (None::<&str>, 100_i64, 1_i64),
+        (Some("RETRIEVAL_EMBEDDING"), 7, 10),
+    ] {
+        run_db_fixture::<Fixture, _>("q07_independent_rpm_and_tpm", |mut handle| {
+            let tenant_a = handle.tenant_id;
+            let tenant_b = handle.admin.query_one(
+                "INSERT INTO control.tenants(name) VALUES('Q07 synthetic tenant B') RETURNING tenant_id",
+                &[],
+            ).expect("seed tenant B").get(0);
+            seed_tenant_limits(&mut handle.admin, tenant_b, &handle.provider_id)
+                .expect("seed tenant B limits");
+            handle.admin.execute(
+                "UPDATE control.retrieval_provider_admission_limits SET tpm_limit=100,rpm_limit=10 \
+                 WHERE provider_id=$1",
+                &[&handle.provider_id],
+            ).expect("leave shared and non-tested tiers with room");
+            assert_eq!(handle.admin.execute(
+                "UPDATE control.retrieval_provider_admission_limits SET tpm_limit=$3,rpm_limit=$4 \
+                 WHERE provider_id=$1 AND tenant_id IS NOT NULL AND purpose IS NOT DISTINCT FROM $2",
+                &[&handle.provider_id, &tier, &tpm, &rpm],
+            ).expect("give both tenants the same tested limit"), 2);
+
+            let region = handle.region.clone();
+            for tenant in [tenant_a, tenant_b] {
+                let (admitted_call, admitted) = reserve_test_budget(&handle, tenant, &region, 7);
+                handle
+                    .rt
+                    .block_on(mark_provider_budget_dispatched(
+                        &handle.retrieval,
+                        TenantId(tenant),
+                        admitted.reservation_id,
+                    ))
+                    .expect("record fixture dispatch fact");
+                assert_eq!(
+                    handle.rt.block_on(finalize_and_settle_provider_budget(
+                        &handle.retrieval,
+                        TenantId(tenant),
+                        admitted.reservation_id,
+                        admitted_call,
+                        ModelCallOutcome::Succeeded,
+                        &FinalizeCall {
+                            input_tokens: Some(7),
+                            ..Default::default()
+                        },
+                    )),
+                    Ok(ProviderBudgetReservationStatus::Consumed)
+                );
+
+                let rejected_call = reserve_test_ledger(&handle, tenant);
+                assert_eq!(
+                    handle.rt.block_on(reserve_provider_budget(
+                        &handle.retrieval,
+                        &request_for(
+                            &handle,
+                            tenant,
+                            &region,
+                            rejected_call,
+                            Duration::from_secs(30),
+                            1
+                        ),
+                    )),
+                    Err(ErrorCode::CostBudgetExceeded)
+                );
+                handle
+                    .rt
+                    .block_on(model_call_ledger::finalize_call(
+                        &handle.retrieval,
+                        tenant,
+                        rejected_call,
+                        ModelCallOutcome::Failed,
+                        &FinalizeCall::default(),
+                    ))
+                    .expect("close the denied ledger without metering");
+                assert_q07_budget_rows(&mut handle, tenant, admitted_call, rejected_call);
+            }
+        });
+    }
+}
+
+fn assert_q07_budget_rows(
+    handle: &mut Handle,
+    tenant: Uuid,
+    admitted_call: Uuid,
+    rejected_call: Uuid,
+) {
+    let rows = handle.admin.query(
+        "SELECT l.model_call_id, l.status, l.input_tokens, b.status, b.dispatched_at IS NOT NULL \
+         FROM ops.model_call_ledger l LEFT JOIN ops.retrieval_provider_budget_reservations b \
+           ON b.model_call_id=l.model_call_id AND b.tenant_id=l.tenant_id \
+         WHERE l.tenant_id=$1 ORDER BY l.status",
+        &[&tenant],
+    ).expect("read back the tenant's matching ledger and budget rows");
+    let expected = [
+        (rejected_call, "FAILED", None, None, false),
+        (admitted_call, "SUCCEEDED", Some(7), Some("CONSUMED"), true),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (row, (call, ledger, tokens, budget, dispatched)) in rows.iter().zip(expected) {
+        assert_eq!(row.get::<_, Uuid>(0), call);
+        assert_eq!(row.get::<_, &str>(1), ledger);
+        assert_eq!(row.get::<_, Option<i64>>(2), tokens);
+        assert_eq!(row.get::<_, Option<&str>>(3), budget);
+        assert_eq!(row.get::<_, bool>(4), dispatched);
+    }
+}
+
 fn cross_region_scope(handle: &mut Handle, tenant_b: Uuid) {
     let other_region = "provider-budget-other-region";
     handle.admin.execute("INSERT INTO control.retrieval_provider_admission_limits (provider_id,region,tpm_limit,rpm_limit,effective_from) VALUES($1,$2,7,1000,clock_timestamp()-interval '1 second')", &[&handle.provider_id, &other_region]).expect("seed independent other-region row");
