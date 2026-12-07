@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import tomllib
 
@@ -30,9 +31,14 @@ BASELINE = {
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s6.c0.n2","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s7.s1.c1.n3","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s9.c0.n2","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::DrillTarget::closed_pass","humaux-maintenance/bin []","body.s2.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::Qdrant::activation_port","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_target","humaux-maintenance/bin []","body.s1.c0.n2","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::maintenance_serve","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::partition_retention","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::qdrant","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::reasoning_routes","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/bootstrap.rs","bootstrap::dns_resolver","humaux_private_worker/lib []","body.s1.c0.n1","call"],
@@ -510,6 +516,26 @@ def legacy_use(symbol, row, site, kind, assemblies):
     return symbol == "humaux_adapters::postgres::load_pool_settings"
 
 
+def maintenance_factory_use(row, key):
+    file, item, profile, _, kind = key
+    if (file, profile, kind) != ("bins/maintenance/src/bootstrap.rs", "humaux-maintenance/bin []", "call"):
+        return False
+    native = row["native"]
+    if native[24] != "-":
+        return False
+    match item, row["registration_symbol"]:
+        case "bootstrap::Qdrant::activation_port", "humaux_adapters::retrieval_provisioning::workspace_activation_port":
+            return native[30] == native[0] and native[35] == "humaux_application::operator_provisioning::WorkspaceActivationPort"
+        case "bootstrap::reasoning_routes", "humaux_adapters::reasoning_route_onboarding::operator_route_port":
+            return native[30] == native[0] and native[35] == "humaux_application::reasoning_route_admin::ReasoningRoutePort"
+        case ("bootstrap::qdrant", "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face") | (
+                "bootstrap::drill_target", "humaux_adapters::rebuild::drill_qdrant_face"):
+            return native[59] == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
+        case "bootstrap::DrillTarget::closed_pass", "humaux_adapters::rebuild::drill_recovery_inputs":
+            return native[59] == "core::result::Result<humaux_adapters::rebuild::ClosedDeps>"
+    return False
+
+
 def certify(row, site, registrations, assemblies, h3d=None):
     policy_site = h4_policy_site(site)
     if not registrations:
@@ -526,7 +552,9 @@ def certify(row, site, registrations, assemblies, h3d=None):
                        and proof["chain"][0] == h3d_location(row))
         guard_factory = (symbol in H3C_FACTORY_TYPES and site["usage"][0]
                          and entry["kind"] == "WiringItem" and all(h3c_checks(row).values()))
-        legal_use = (guard_factory or legacy_use(symbol, row, site, entry["kind"], assemblies)
+        maintenance_factory = (entry["kind"] == "WiringItem" and site["usage"][0]
+                               and maintenance_factory_use(row, site["key"]))
+        legal_use = (guard_factory or maintenance_factory or legacy_use(symbol, row, site, entry["kind"], assemblies)
                      or native_use(row, site, entry["kind"]) or async_serve)
         if policy_site:
             policy, sink = policy_site
@@ -783,11 +811,16 @@ def location(row):
 
 
 def first_red(evidence, name, checker, clean, fault, expected, script=__file__):
-    clean_text = json.dumps(clean, indent=2, sort_keys=True).splitlines(keepends=True)
-    fault_text = json.dumps(fault, indent=2, sort_keys=True).splitlines(keepends=True)
-    (evidence / f"{name}.patch").write_text("".join(
-        unified_diff(clean_text, fault_text, fromfile="clean.json", tofile="fault.json")
-    ))
+    with TemporaryDirectory(dir=evidence) as work:
+        dump(Path(work) / "clean.json", clean)
+        dump(Path(work) / "fault.json", fault)
+        patch = subprocess.run(
+            ["git", "diff", "--no-index", "--no-prefix", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--text", "--diff-algorithm=myers", "--unified=3", "--", "clean.json", "fault.json"],
+            cwd=work, capture_output=True, text=True,
+        )
+        assert patch.returncode in (0, 1) and not patch.stderr, patch.stderr
+    (evidence / f"{name}.patch").write_text(patch.stdout)
     raw = json.dumps(fault)
     cmd = [sys.executable, "-B", str(Path(script).resolve()), checker]
     result = subprocess.run(cmd, input=raw, text=True, capture_output=True)
@@ -1367,8 +1400,8 @@ def h3c_positions(sites, rows):
         return [row["native"] for row in rows if row["kind"] == kind and row["spelling"] == spelling
                 and row["span"] == {"file": "bins/gateway/src/main.rs", "line": line, "column": column}
                 and not row["from_expansion"] and (row["selected"] or {}).get("path") == selected]
-    builds = startup("build", "method", 161, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
-    listeners = startup("tokio::net::TcpListener::bind", "call", 184, 20, "tokio::net::TcpListener::bind")
+    builds = startup("build", "method", 116, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
+    listeners = startup("tokio::net::TcpListener::bind", "call", 139, 20, "tokio::net::TcpListener::bind")
     install_checks["before_listener"] = (len(builds) == len(listeners) == 1 and
         builds[0][0] == listeners[0][0] and builds[0][88] == listeners[0][88] != "-"
         and int(builds[0][89]) < int(listeners[0][89]))
@@ -2401,6 +2434,85 @@ def required_w2():
         stream.write("verified=true\n")
 
 
+def active_adr_evidence(evidence):
+    def read(name):
+        value = (evidence / name).read_text().strip()
+        data = json.loads(value) if name.endswith(".json") else value
+        assert data, f"empty {name}"
+        return data
+
+    def phases(stem):
+        cold, warm = (read(f"{phase}-{stem}.json") for phase in ("cold", "warm"))
+        assert cold == warm, f"cold/warm {stem} evidence differs"
+        return warm
+
+    def w2():
+        bindings = read("w2-bindings.json")
+        assert set(bindings) == {"cold", "warm"} and bindings["cold"] == bindings["warm"], (
+            "W2 release bindings differ between cold and warm"
+        )
+        for edges in (bindings["warm"], read("w2-fixture-green.json")):
+            assert set(edges) == set(W2_BINDINGS) and all(len(rows) == 1 for rows in edges.values()), (
+                "W2 acceptance requires one compiler binding for each active edge"
+            )
+            assert all(all(row[key] for key in ("site", "owner", "target", "owner_id", "target_id"))
+                       for row, in edges.values()), "W2 binding lacks a native definition or source site"
+
+    def u2():
+        for phase in ("cold", "warm"):
+            coverage = read(f"{phase}-coverage.json")
+            assert coverage["planned"], f"empty {phase} release census"
+            coverage_check(coverage)
+        controls = read("production-controls.json")
+        assert real_controls([row for rows in controls.values() for row in rows]) == controls, (
+            "U2 production role controls differ from their compiler receipts"
+        )
+
+    def u3():
+        snapshot_check(phases("snapshot"))
+        read("proof-green.log")
+
+    def startup(stem, targets):
+        checks = phases(f"{stem}-checks")
+        assert checks.keys() == targets.keys() and all(
+            proof["chain"] and proof["application_port"] is True for proof in checks.values()
+        ), f"{stem} exact startup targets or application ports missing"
+        startup_registration_green(read(f"{stem}-registration-green.json"))
+
+    def h4():
+        methods = read("h4-methods-green.json")
+        assert methods.keys() == {"default", "generic", "override", "same-name"}, "H4 method cases missing"
+        for case in methods.values():
+            h4_method_checks(case)
+        h4_registration_green(read("h4-registration-green.json"))
+
+    bundles = {
+        "W2 injected reader and publisher": w2,
+        "U2 inbound and outbound callable roles": u2,
+        "U3 precise composition and outbound registrations": u3,
+        "H3C focused app ports and composition": lambda: h3c_requirements(phases("h3c-checks")),
+        "H3D gateway serve composition": lambda: startup("h3d", H3D_PORTS),
+        "H3E worker serve and distill composition": lambda: startup("h3e", H3E_TARGETS),
+        "H4 selected policy implementation": h4,
+    }
+    report = {}
+    for clause, check_bundle in bundles.items():
+        try:
+            check_bundle()
+        except (AssertionError, LookupError, OSError, TypeError, ValueError, AttributeError) as exc:
+            report[clause] = {"status": "fail", "reason": f"Invalid acceptance evidence: {exc}; "
+                              "recover the files from the same ADR-0139 H2 compiler shadow run"}
+        else:
+            report[clause] = {"status": "pass"}
+    for scope in ("full direction matrix for kernel and domain", "full application and port directions",
+                  "full projection and retrieval directions", "full technical support directions",
+                  "full protocol directions", "remaining inbound, outbound and composition paths",
+                  "H3C production PG 085–088", "H4 enforcement"):
+        report[scope] = {"status": "not_applicable", "state": "HOLD"}
+    return {"status": "fail" if any(item["status"] == "fail" for item in report.values()) else "pass",
+            "bundles": report}
+
+
 def main(evidence):
     assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
     work = evidence.parent / "h2-work"
@@ -2522,6 +2634,7 @@ def main(evidence):
                      "registration_fixture": "h3e-registration-green.json"}
     report["i888"] = {key: native_observations["warm"][key] for key in ("before", "after")}
     report["i888"].update({"evidence": "i888-rust.json", "enforce": "HOLD", "new_allow": 0})
+    report["active_adr_evidence"] = active_adr_evidence(evidence)
     dump(evidence / "report.json", report)
     print(json.dumps(report, indent=2), flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -2555,6 +2668,8 @@ if __name__ == "__main__":
         i888_check(**json.load(sys.stdin))
     elif sys.argv[1] == "run-w2":
         required_w2()
+    elif sys.argv[1] == "audit-active":
+        print(json.dumps(active_adr_evidence(Path(sys.argv[2])), indent=2))
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())

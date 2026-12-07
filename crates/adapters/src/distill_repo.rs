@@ -1,8 +1,8 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
-//! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, control.distill_policy_disabled, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::evidence_repo, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
+//! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
 //!   only ever takes the outbox row of its own Evidence; every read runs under role_private_worker grants + RLS with the acting
@@ -49,6 +49,7 @@ use sqlx::types::time::OffsetDateTime;
 use crate::postgres::{PrivateWorkerDbPool, RuntimeDbPool};
 use crate::{
     confirm_token_repo::{self, ConfirmationClaim},
+    evidence_repo::{self, NewObservation, ObservationOutput},
     memory_repo::{self, authority_class_to_db_str, memory_type_db_str},
     outbox_repo::{self, DistillOutboxOutcome},
     quota_repo::{self, ReservationStatus, ReserveResult},
@@ -1536,7 +1537,38 @@ pub type DistillHealthObserver =
         bool,
         i64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'p>>;
-/// Concrete Distill capabilities assembled only by bins and test fixtures.
+
+pub type DistillRuntimeFactory<A> = for<'a> fn(
+    &'a PrivateWorkerDbPool,
+    &'a crate::reasoning_route_admission::ProviderFor,
+    crate::structured_reasoning::ContributionReasonerConfig,
+    &'a execution::DistillDispatchConfig,
+    A,
+    fn() -> Result<i64, ErrorCode>,
+    DistillHealthObserver,
+) -> Result<DistillRuntime<'a, A>, ErrorCode>;
+
+fn distill_runtime<'a, A: memory_repo::MemoryAttribution + Copy>(
+    pool: &'a PrivateWorkerDbPool,
+    providers: &'a crate::reasoning_route_admission::ProviderFor,
+    config: crate::structured_reasoning::ContributionReasonerConfig,
+    dispatch: &'a execution::DistillDispatchConfig,
+    attribution: A,
+    candidate_ttl: fn() -> Result<i64, ErrorCode>,
+    health_observer: DistillHealthObserver,
+) -> Result<DistillRuntime<'a, A>, ErrorCode> {
+    let reasoner = crate::distill_reasoner::distill_reasoner(pool, providers, config)?;
+    Ok(DistillRuntime::new(
+        pool,
+        reasoner,
+        dispatch,
+        attribution,
+        candidate_ttl,
+        health_observer,
+    ))
+}
+
+/// Distill capabilities for the claimed-job dispatcher.
 pub struct DistillRuntime<'a, A> {
     pub(crate) pool: &'a PrivateWorkerDbPool,
     pub(crate) reasoner: crate::distill_reasoner::DistillReasoner<'a>,
@@ -1546,6 +1578,8 @@ pub struct DistillRuntime<'a, A> {
     pub(crate) health_observer: DistillHealthObserver,
 }
 impl<'a, A: memory_repo::MemoryAttribution + Copy> DistillRuntime<'a, A> {
+    pub const FACTORY: DistillRuntimeFactory<A> = distill_runtime;
+
     /// Bind the existing provider instance, pool and same-transaction attribution hook.
     pub fn new(
         pool: &'a PrivateWorkerDbPool,
@@ -1650,6 +1684,17 @@ async fn read_leg<A: memory_repo::MemoryAttribution + Copy>(
             return Ok(ReadLeg::NotReady(DOMAIN_MISMATCH));
         }
         Some(_) => {}
+    }
+    // ADR-0060 keeps route refusals in the existing admission path below.
+    let disabled: Option<bool> =
+        sqlx::query_scalar("SELECT control.distill_policy_disabled($1, false)")
+            .bind(reasoning_domain_id)
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(distill_db)?;
+    if disabled == Some(true) {
+        txn.rollback().await.map_err(distill_db)?;
+        return Ok(ReadLeg::NotReady("DISTILL_DISABLED"));
     }
     let Some((binding_id, binding_version)) =
         distill_repo::resolve_distill_binding(&mut txn, reasoning_domain_id)
@@ -1769,15 +1814,16 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
     dispatcher: &DistillRuntime<'_, A>,
     lease: &DistillLease<'_>,
     row: &ClaimedEvidence,
-    evidence: &LoadedEvidence,
+    ready: &execution::Ready<DistillReadData>,
     inferred: &DistillInferenceResult,
-    processing_run_id: Uuid,
     candidates: &[DistillCandidate],
 ) -> Result<Option<(u32, u32)>, DistillError> {
     #[allow(non_snake_case)]
     let MEMORY_ATTRIBUTION = dispatcher.attribution;
     let candidate_ttl_seconds = || (dispatcher.candidate_ttl)().map_err(DistillError::Config);
     let tenant_id = lease.tenant_id;
+    let evidence = &ready.handle.evidence;
+    let processing_run_id = ready.processing_run_id;
     let scope = Scope {
         tenant_id: TenantId(tenant_id),
         user_id: evidence.visibility_user_id.map(UserId),
@@ -1805,9 +1851,21 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
         txn.rollback().await?;
         return Ok(None);
     }
+    let raw: std::collections::HashMap<String, &serde_json::value::RawValue> =
+        serde_json::from_slice(&inferred.output_bytes)
+            .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
+    let raw_candidates: Vec<&serde_json::value::RawValue> = serde_json::from_str(
+        raw.get("memories")
+            .ok_or(DistillError::Config(ErrorCode::Internal))?
+            .get(),
+    )
+    .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
+    if raw_candidates.len() != candidates.len() {
+        return Err(DistillError::Config(ErrorCode::Internal));
+    }
     let mut inserted: i32 = 0;
     let mut rejected = 0_u32;
-    for candidate in candidates {
+    for (candidate, raw) in candidates.iter().zip(raw_candidates) {
         let content = memory_content(&candidate.content);
         if !distill_repo::output_is_live(
             &mut txn,
@@ -1822,7 +1880,7 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
         }
         let basis =
             NonEmptyVec::new(vec![evidence.origin_class]).expect("one-element basis is non-empty");
-        match OriginBoundAuthorityPolicy.authorize(
+        let output = match OriginBoundAuthorityPolicy.authorize(
             candidate.class,
             candidate.memory_type,
             basis,
@@ -1860,6 +1918,7 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
                 .await
                 .map_err(DistillError::Config)?;
                 inserted += 1;
+                ObservationOutput::Memory(memory_id)
             }
             Err(rejection) => {
                 // ponytail: no metrics facility exists in this crate tree yet (grepped:
@@ -1880,7 +1939,7 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
                     .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
                 let sha_bytes = hex::decode(payload_sha256(&content_bytes).to_hex())
                     .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
-                distill_repo::insert_candidate(
+                let candidate_id = distill_repo::insert_candidate(
                     &mut txn,
                     tenant_id,
                     evidence,
@@ -1896,7 +1955,28 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
                 )
                 .await?;
                 rejected += 1;
+                ObservationOutput::RejectedCandidate(candidate_id)
             }
+        };
+        let observation_content = serde_json::from_str(raw.get())
+            .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
+        if !evidence_repo::insert_observation_in_txn(
+            &mut txn,
+            NewObservation {
+                tenant_id,
+                evidence_id: evidence.evidence_id,
+                processing_run_id,
+                source_revision: &evidence.payload_sha256,
+                processor: DISTILL_PROCESSOR_KIND,
+                model: &ready.handle.admission.locator.provider_model_id,
+                content: &observation_content,
+                raw_payload: raw.get().as_bytes(),
+                output,
+            },
+        )
+        .await?
+        {
+            return Err(DistillError::StaleInput);
         }
     }
     let output_digest: [u8; 32] = Sha256::digest(&inferred.output_bytes).into();
@@ -2041,17 +2121,9 @@ impl<A: memory_repo::MemoryAttribution + Copy> execution::DistillWorkStore
         inferred: &DistillInferenceResult,
         candidates: &[DistillCandidate],
     ) -> Result<Option<(u32, u32)>, execution::DistillError> {
-        write_txn(
-            self,
-            lease,
-            row,
-            &ready.handle.evidence,
-            inferred,
-            ready.processing_run_id,
-            candidates,
-        )
-        .await
-        .map_err(DistillError::erase)
+        write_txn(self, lease, row, ready, inferred, candidates)
+            .await
+            .map_err(DistillError::erase)
     }
     async fn close_empty(
         &self,

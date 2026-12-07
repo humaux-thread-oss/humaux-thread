@@ -1,0 +1,509 @@
+{
+  "launch": {
+    "artifact.get": {
+      "v2": "artifact.get",
+      "scope": "artifact:manage",
+      "input_schema": "artifact.schema.json#/oneOf/2",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "artifact.get",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "artifact.search": {
+      "v2": "artifact.search",
+      "scope": "artifact:manage",
+      "input_schema": "artifact.schema.json#/oneOf/4",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "artifact.search",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "artifact.status": {
+      "v2": "artifact.status",
+      "scope": "artifact:manage",
+      "input_schema": "artifact.schema.json#/oneOf/1",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "artifact.status",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "artifact_upload.create_upload": {
+      "v2": "artifact.create_upload",
+      "scope": "artifact:manage",
+      "input_schema": "artifact.schema.json#/oneOf/0",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "artifact.create_upload",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "context.assemble": {
+      "v2": "context.assemble",
+      "scope": "context:read",
+      "input_schema": "context.schema.json#/oneOf/0",
+      "output_schema": "context.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "context.assemble",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "continuity.get": {
+      "v2": "continuity.get",
+      "scope": "context:read",
+      "input_schema": "continuity.schema.json#/oneOf/0",
+      "output_schema": "continuity.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "continuity.get",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "continuity_publish.publish": {
+      "v2": "continuity.publish",
+      "scope": "memory:write",
+      "input_schema": "continuity.schema.json#/oneOf/1",
+      "output_schema": "continuity.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "continuity.publish",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "coordinate.handoff": {
+      "v2": "coordinate.handoff",
+      "scope": "coordination:manage",
+      "input_schema": "PENDING_M26",
+      "output_schema": "PENDING_M26",
+      "confirmation": "PENDING_M26",
+      "meter": "PENDING_M26",
+      "behavior": "run_yield(HANDOFF)"
+    },
+    "coordinate.record_acceptance": {
+      "v2": null,
+      "scope": "coordination:manage",
+      "input_schema": "PENDING_M26",
+      "output_schema": "PENDING_M26",
+      "confirmation": "PENDING_M26",
+      "meter": "PENDING_M26",
+      "behavior": "ADR-0106 D-D record_acceptance",
+      "verifier_authorization": "PENDING_M26"
+    },
+    "coordinate.task_claim": {
+      "v2": "coordinate.task_claim",
+      "scope": "coordination:manage",
+      "input_schema": "coordinate.schema.json#/oneOf/1",
+      "output_schema": "coordinate.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.task_claim",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "coordinate.task_complete": {
+      "v2": "coordinate.task_complete",
+      "scope": "coordination:manage",
+      "input_schema": "coordinate.schema.json#/oneOf/3",
+      "output_schema": "coordinate.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.task_complete",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "coordinate.task_fail": {
+      "v2": "coordinate.task_fail",
+      "scope": "coordination:manage",
+      "input_schema": "coordinate.schema.json#/oneOf/4",
+      "output_schema": "coordinate.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.task_fail",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "coordinate.task_heartbeat": {
+      "v2": "coordinate.task_heartbeat",
+      "scope": "coordination:manage",
+      "input_schema": "coordinate.schema.json#/oneOf/2",
+      "output_schema": "coordinate.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.task_heartbeat",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "zeroControl"
+      },
+      "behavior": "carry_forward"
+    },
+    "coordinate.task_submit": {
+      "v2": "coordinate.task_submit",
+      "scope": "coordination:manage",
+      "input_schema": "coordinate.schema.json#/oneOf/0",
+      "output_schema": "coordinate.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.task_submit",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "experience_lookup.lookup": {
+      "v2": "experience_lookup.lookup",
+      "scope": "context:read",
+      "input_schema": "experience_lookup.schema.json",
+      "output_schema": "experience_lookup.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "experience_lookup.lookup",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "ingest_status.batch_status": {
+      "v2": "remember.batch_status",
+      "scope": "memory:write",
+      "input_schema": "remember.schema.json#/oneOf/3",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "remember.batch_status",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "zeroControl"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory.enumerate": {
+      "v2": "memory.enumerate",
+      "scope": "context:read",
+      "input_schema": "memory.schema.json#/oneOf/1",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "memory.enumerate",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory.get": {
+      "v2": "memory.get",
+      "scope": "context:read",
+      "input_schema": "memory.schema.json#/oneOf/0",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "memory.get",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory.grep": {
+      "v2": "memory.grep",
+      "scope": "context:read",
+      "input_schema": "memory.schema.json#/oneOf/17",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "memory.grep",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory_forget.forget": {
+      "v2": "memory.forget",
+      "scope": "memory:write",
+      "input_schema": "memory.schema.json#/oneOf/18",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": "memory.forget",
+      "meter": {
+        "operation_key": "memory.forget",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory_manage.correct": {
+      "v2": "memory.correct",
+      "scope": "memory:write",
+      "input_schema": "memory.schema.json#/oneOf/2",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": "memory.correct",
+      "meter": {
+        "operation_key": "memory.correct",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "memory_manage.supersede": {
+      "v2": "memory.supersede",
+      "scope": "memory:write",
+      "input_schema": "memory.schema.json#/oneOf/3",
+      "output_schema": "memory.output.schema.json",
+      "confirmation": "memory.supersede",
+      "meter": {
+        "operation_key": "memory.supersede",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "recall.search": {
+      "v2": "recall.search",
+      "scope": "context:read",
+      "input_schema": "recall.schema.json#/oneOf/0",
+      "output_schema": "recall.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "recall.search",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "remember.begin_batch": {
+      "v2": "remember.begin_batch",
+      "scope": "memory:write",
+      "input_schema": "remember.schema.json#/oneOf/2",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "remember.begin_batch",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "batchReservation"
+      },
+      "behavior": "carry_forward"
+    },
+    "remember.put": {
+      "v2": "remember.put",
+      "scope": "memory:write",
+      "input_schema": "remember.schema.json#/oneOf/0",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "remember.put",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
+      "behavior": "carry_forward"
+    },
+    "remember.put_batch": {
+      "v2": "remember.put_batch",
+      "scope": "memory:write",
+      "input_schema": "remember.schema.json#/oneOf/1",
+      "output_schema": "output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "remember.put_batch",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "batchConsumption"
+      },
+      "behavior": "carry_forward"
+    }
+  },
+  "v2_only": {
+    "canvas_hold": {
+      "coordinate.canvas_get": "coordinate_board.canvas_get",
+      "coordinate.canvas_update": "coordinate.canvas_update"
+    },
+    "optional": {
+      "coordinate.task_block": "coordinate.task_block",
+      "coordinate.task_cancel": "coordinate.task_cancel",
+      "coordinate.task_resume": "coordinate.task_resume",
+      "memory.confirm": "memory_manage.review_candidate",
+      "memory.note_put": "memory_manage.note_put",
+      "memory.reject": "memory_manage.review_candidate"
+    },
+    "removed": {
+      "artifact.list": null,
+      "coordinate.lock_acquire": null,
+      "coordinate.lock_release": null,
+      "memory.annotate_affect": null,
+      "memory.archive": null,
+      "memory.bind": null,
+      "memory.pin": null,
+      "memory.restore": null,
+      "memory.subject_link_key": null,
+      "memory.subject_register": null,
+      "memory.unarchive": null,
+      "memory.unbind": null,
+      "memory.unpin": null
+    },
+    "m16_deferred": {
+      "code.clear_overlay": null,
+      "code.impact": null,
+      "code.index": null,
+      "code.register_repository": null,
+      "code.search": null,
+      "code.status": null,
+      "code.submit_overlay": null,
+      "code.symbol": null,
+      "code.sync": null
+    }
+  },
+  "default_exposure": false,
+  "review_candidate": {
+    "memory.confirm": {
+      "confirmation": "memory.confirm",
+      "transaction": "confirm_candidate_atomically",
+      "meter": {
+        "operation_key": "memory.confirm",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      }
+    },
+    "memory.reject": {
+      "confirmation": "memory.reject",
+      "transaction": "reject_candidate_atomically",
+      "meter": {
+        "operation_key": "memory.reject",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      }
+    }
+  },
+  "retired": {
+    "artifact.list": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "附件列表留在 v2"
+    },
+    "code.clear_overlay": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.impact": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.index": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.register_repository": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.search": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.status": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.submit_overlay": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.symbol": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.sync": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "ADR-0114 淘汰服务端 sync，保留 v2 声明"
+    },
+    "coordinate.lock_acquire": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "锁随 ADR-0105 的 claim 和 fenced run 管理"
+    },
+    "coordinate.lock_release": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "锁随 ADR-0105 的 claim 和 fenced run 管理",
+      "freeze": "PENDING_M26"
+    },
+    "memory.annotate_affect": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.archive": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.bind": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.pin": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.restore": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.subject_link_key": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.subject_register": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unarchive": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unbind": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unpin": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    }
+  }
+}

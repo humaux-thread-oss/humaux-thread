@@ -28,7 +28,7 @@ profile = "humaux-admin/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; GATE-CENSUS d143/c38; role-scoped pool initialization"
 targets = [
-  { symbol = "humaux_adapters::postgres::AdminDbPool", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::AdminDbPool", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
@@ -39,7 +39,7 @@ profile = "humaux-consolidation-worker/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; role-scoped pool initialization for consolidation process modes"
 targets = [
-  { symbol = "humaux_adapters::postgres::ConsolidationDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-consolidation-worker@bin::bootstrap::ConsolidationDbPool@bins/consolidation-worker/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::ConsolidationDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-consolidation-worker@bin::bootstrap::ConsolidationDbPool@bins/consolidation-worker/src/bootstrap.rs"], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
@@ -184,6 +184,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; assemble drill closed pass dependencies"
 targets = [
+  { symbol = "humaux_adapters::rebuild::drill_recovery_inputs", definition = "crates/adapters/src/rebuild.rs", facades = [], sites = ["body.s2.c0.n1:call"] },
   { symbol = "humaux_adapters::projection_worker::SharedProjectionDeps", definition = "crates/adapters/src/projection_worker.rs", facades = ["humaux-maintenance@bin::bootstrap::SharedProjectionDeps@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n10:type"] },
   { symbol = "humaux_adapters::rebuild::NoProviderEmbedder", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::NoProviderEmbedder@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n12:type"] },
   { symbol = "humaux_adapters::rebuild::ScannerPin", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::ScannerPin@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n6:type"] },
@@ -208,6 +209,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; build workspace activation port"
 targets = [
+  { symbol = "humaux_adapters::retrieval_provisioning::workspace_activation_port", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceDbPool@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
 ]
 
@@ -262,7 +264,18 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; construct drill target"
 targets = [
+  { symbol = "humaux_adapters::rebuild::drill_qdrant_face", definition = "crates/adapters/src/rebuild.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
   { symbol = "humaux_adapters::rebuild::WorkerLabel", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::WorkerLabel@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::qdrant"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; construct the provisioning face using operator host, port and CIDR"
+targets = [
+  { symbol = "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
 ]
 
 [[direction_wiring]]
@@ -325,6 +338,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; build reasoning route port"
 targets = [
+  { symbol = "humaux_adapters::reasoning_route_onboarding::operator_route_port", definition = "crates/adapters/src/reasoning_route_onboarding.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceDbPool@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
 ]
 
@@ -355,7 +369,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize maintenance CLI pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::MaintenanceDbPool@bins/maintenance/src/main.rs"], sites = ["signature.c0.n2:type"] },
+  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::MaintenanceDbPool@bins/maintenance/src/main.rs"], sites = ["signature.c0.n3:type"] },
 ]
 
 [[direction_wiring]]
@@ -375,7 +389,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize partition retention executor"
 targets = [
-  { symbol = "humaux_adapters::postgres::RetentionExecutor", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::retention::RetentionExecutor@bins/maintenance/src/retention.rs"], sites = ["signature.c0.n2:type"] },
+  { symbol = "humaux_adapters::postgres::RetentionExecutor", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::retention::RetentionExecutor@bins/maintenance/src/retention.rs"], sites = ["signature.c0.n3:type"] },
 ]
 
 [[direction_wiring]]
@@ -385,7 +399,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize maintenance sweep pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::serve::MaintenanceDbPool@bins/maintenance/src/serve.rs"], sites = ["signature.c0.n4:type"] },
+  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::serve::MaintenanceDbPool@bins/maintenance/src/serve.rs"], sites = ["signature.c0.n5:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
@@ -451,7 +465,7 @@ profile = "humaux-private-worker/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize private worker pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::PrivateWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-private-worker@bin::PrivateWorkerDbPool@bins/private-worker/src/main.rs"], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::PrivateWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-private-worker@bin::PrivateWorkerDbPool@bins/private-worker/src/main.rs"], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
@@ -476,27 +490,13 @@ targets = [
 ]
 
 [[direction_wiring]]
-file = "bins/private-worker/src/route_providers.rs"
-item = "route_providers::distill_runtime"
-profile = "humaux_private_worker/lib []"
-kind = "wiring-item"
-basis = "ADR-0139 U3; assemble distill outbound capabilities"
-targets = [
-  { symbol = "humaux_adapters::attribution_repo::AttributionLadder", definition = "crates/adapters/src/attribution_repo.rs", facades = [], sites = ["signature.c0.n7:type"] },
-  { symbol = "humaux_adapters::distill_repo::DistillRuntime", definition = "crates/adapters/src/distill_repo.rs", facades = [], sites = ["signature.c0.n6:type"] },
-  { symbol = "humaux_adapters::postgres::PrivateWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_private_worker::route_providers::PrivateWorkerDbPool@bins/private-worker/src/route_providers.rs"], sites = ["signature.c0.n1:type"] },
-  { symbol = "humaux_adapters::structured_reasoning::ContributionReasonerConfig", definition = "crates/adapters/src/structured_reasoning.rs", facades = [], sites = ["signature.c0.n3:type"] },
-  { symbol = "humaux_adapters::structured_reasoning::ProviderFor", definition = "crates/adapters/src/structured_reasoning.rs", facades = [], sites = ["signature.c0.n2:type"] },
-]
-
-[[direction_wiring]]
 file = "bins/public-worker/src/main.rs"
 item = "connect_pool"
 profile = "humaux-public-worker/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize public worker pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::PublicWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-public-worker@bin::PublicWorkerDbPool@bins/public-worker/src/main.rs"], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::PublicWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-public-worker@bin::PublicWorkerDbPool@bins/public-worker/src/main.rs"], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
@@ -517,7 +517,7 @@ profile = "humaux-retrieval-worker/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize retrieval worker pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-retrieval-worker@bin::RetrievalWorkerDbPool@bins/retrieval-worker/src/main.rs"], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-retrieval-worker@bin::RetrievalWorkerDbPool@bins/retrieval-worker/src/main.rs"], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s2.c0.n1:call"] },
 ]
 
@@ -906,6 +906,7 @@ files = [
   "crates/adapters/src/reasoning_route_onboarding.rs",
   "crates/application/src/consolidate.rs",
   "crates/application/src/consolidation_execution.rs",
+  "crates/application/src/curation.rs",
   "crates/application/src/distill.rs",
   "crates/application/src/distill_execution.rs",
   "crates/application/src/reasoning_route_admin.rs",
@@ -1518,6 +1519,7 @@ files = [
   "crates/testkit/tests/metrics/data_disclosures_reserved_unfinalized.rs",
   "crates/testkit/tests/metrics/degrade_total.rs",
   "crates/testkit/tests/metrics/dns_pin_deferred_total.rs",
+  "crates/testkit/tests/metrics/dr_running_drift.rs",
   "crates/testkit/tests/metrics/host_cpu_busy_ratio.rs",
   "crates/testkit/tests/metrics/host_memory_available_bytes.rs",
   "crates/testkit/tests/metrics/host_pressure_ratio.rs",
@@ -1526,6 +1528,8 @@ files = [
   "crates/testkit/tests/metrics/jobs_pending.rs",
   "crates/testkit/tests/metrics/jobs_processing.rs",
   "crates/testkit/tests/metrics/jobs_waiting_key.rs",
+  "crates/testkit/tests/metrics/knowledge_export_failed.rs",
+  "crates/testkit/tests/metrics/knowledge_export_last_verified_timestamp_seconds.rs",
   "crates/testkit/tests/metrics/maintenance_task_rows_total.rs",
   "crates/testkit/tests/metrics/maintenance_task_runs_total.rs",
   "crates/testkit/tests/metrics/oldest_pending_age_seconds.rs",
@@ -1562,6 +1566,8 @@ files = [
   "xtask/src/architecture_check.rs",
   "xtask/src/benchset_declaration.rs",
   "xtask/src/card_version.rs",
+  "xtask/src/column_vitality.rs",
+  "xtask/src/comment_check.rs",
   "xtask/src/config_check.rs",
   "xtask/src/contract_impact.rs",
   "xtask/src/dep_map.rs",
@@ -1589,6 +1595,7 @@ files = [
   "xtask/src/soak.rs",
   "xtask/src/threshold_shape.rs",
   "xtask/src/vocab_check.rs",
+  "xtask/tests/comment_check.rs",
   "xtask/tests/experiment_workflow.rs",
   "xtask/tests/version.rs",
 ]
@@ -1812,6 +1819,10 @@ path = "bins/gateway/tests/read_decoupling.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 
 [[shared_file]]
+path = "bins/gateway/tests/recall_provenance.rs"
+contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
+
+[[shared_file]]
 path = "bins/gateway/tests/recall_embedding_cache.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 
@@ -1893,6 +1904,10 @@ contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
 [[shared_file]]
 path = "bins/maintenance/src/rebuild_cli.rs"
+contexts = ["data_rights", "job_execution", "knowledge_backup"]
+
+[[shared_file]]
+path = "bins/maintenance/src/dr_serve.rs"
 contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
 [[shared_file]]

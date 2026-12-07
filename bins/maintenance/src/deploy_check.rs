@@ -5,7 +5,7 @@
 //!   against the build's release manifest plus the checkout-tree comparison, review fix 9), `--running`
 //!   (`docker inspect` of the running project against the compose values) and `--secrets-readable` (names only).
 //! Depends-on: crates=[humaux-application, serde_json]; services=[subprocess(docker), fs(env_file of the compose document)]; env=[]; modules=[application::signed_token]
-//! Called-by: [maintenance::main, xtask::dep_map]
+//! Called-by: [maintenance::dr_serve, maintenance::main, xtask::dep_map]
 //! Invariants: [every check reports ALL its failing reasons, never just the first; a reason carries names (service,
 //!   key, file, target) and never a value; a compose document with a resolved secret value is refused
 //!   `resolved_env_input` (exit 2) before any other parsing; any failing reason ⇒ exit 3; a missing input of a
@@ -24,6 +24,7 @@
 //! R-2), never only against what an image says about itself (RF-1).
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 use std::process::Command;
@@ -1815,6 +1816,107 @@ pub fn running_reasons(doc: &Value, inspect: &Value) -> Vec<String> {
     reasons
 }
 
+/// ADR-0121 D-J: the operator's read-only handoff, already stripped of secret values.
+pub fn running_evidence(
+    compose: &Path,
+    evidence: &Path,
+    project: &str,
+    release: &str,
+    now: u64,
+) -> (u8, Value) {
+    let read = |path: &Path| -> Option<Value> {
+        let file = fs::File::open(path).ok()?;
+        serde_json::from_reader(file).ok()
+    };
+    let unknown = || {
+        (
+            3,
+            serde_json::json!({"outcome":"UNKNOWN","admission":"HOLD"}),
+        )
+    };
+    let (Some(doc), Some(record)) = (read(compose), read(evidence)) else {
+        return unknown();
+    };
+    let Some(containers) = record["containers"].as_array() else {
+        return unknown();
+    };
+    if doc["name"].as_str() != Some(project)
+        || !services(&doc).any(|(_, svc)| is_humaux(svc) && svc.get("profiles").is_none())
+        || record["project"].as_str() != Some(project)
+        || record["release"].as_str() != Some(release)
+        || !record["observed_at"]
+            .as_u64()
+            .and_then(|time| now.checked_sub(time))
+            .is_some_and(|age| age <= 3600)
+        || !containers
+            .iter()
+            .all(|c| complete_running_record(c, project, &doc))
+    {
+        return unknown();
+    }
+    let reasons = running_reasons(&doc, &record["containers"]);
+    if reasons.is_empty() {
+        (0, serde_json::json!({"outcome":"PASS"}))
+    } else {
+        (3, serde_json::json!({"outcome":"DRIFT","reasons":reasons}))
+    }
+}
+
+fn complete_running_record(c: &Value, project: &str, doc: &Value) -> bool {
+    let Some(service) = c
+        .pointer("/Config/Labels/com.docker.compose.service")
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    if c.pointer("/Config/Labels/com.docker.compose.project")
+        .and_then(Value::as_str)
+        != Some(project)
+        || !c["RestartCount"].is_number()
+        || !c["State"]["Status"].is_string()
+        || !c["HostConfig"]
+            .get("PortBindings")
+            .is_some_and(|v| v.is_null() || v.is_object())
+        || !c["Config"]["Env"].as_array().is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                entry
+                    .as_str()
+                    .and_then(|entry| entry.split_once('='))
+                    .is_some_and(|(key, value)| {
+                        DEV_ONLY_KEYS.contains(&key) && matches!(value, "" | "1")
+                    })
+            })
+        })
+    {
+        return false;
+    }
+    let svc = &doc["services"][service];
+    if !is_humaux(svc) || svc.get("profiles").is_some() {
+        return !svc.is_null()
+            && (svc.get("healthcheck").is_none() || c["State"]["Health"]["Status"].is_string());
+    }
+    let host = &c["HostConfig"];
+    ["Memory", "MemorySwap", "NanoCpus", "PidsLimit"]
+        .iter()
+        .all(|key| host[*key].is_number())
+        && ["ReadonlyRootfs", "Privileged"]
+            .iter()
+            .all(|key| host[*key].is_boolean())
+        && ["CapDrop", "CapAdd", "SecurityOpt", "Binds"]
+            .iter()
+            .all(|key| {
+                host.get(*key).is_some_and(|v| {
+                    v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+                })
+            })
+        && host["RestartPolicy"]["Name"].is_string()
+        && c["Config"]["User"].is_string()
+        && c["State"]["Health"]["Status"].is_string()
+        && c["Mounts"]
+            .as_array()
+            .is_some_and(|mounts| mounts.iter().all(|m| m["Source"].is_string()))
+}
+
 fn running_check(project: &str, doc: &Value) -> Result<Vec<String>, String> {
     let ids = docker(&[
         "ps",
@@ -2256,7 +2358,19 @@ mod tests {
         ] {
             pool_sites(&root, &root.join(process).join("src"), &mut sites);
         }
-        let (_, drill_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+        let postgres = include_str!("../../../crates/adapters/src/postgres.rs");
+        let (_, admin_factory) = postgres
+            .split_once("fn admin_pool<")
+            .expect("admin pool factory");
+        let (admin_factory, _) = admin_factory
+            .split_once("\n}\n")
+            .expect("end of admin pool factory");
+        let admin_factory_site = "../crates/adapters/src/postgres.rs::admin_pool";
+        sites.insert(
+            admin_factory_site.to_owned(),
+            pool_site_count(admin_factory),
+        );
+        let (_, drill_factory) = postgres
             .split_once("DrillPoolConnector for PgDrillPoolConnector")
             .expect("restore drill pool implementation");
         let (drill_factory, _) = drill_factory
@@ -2267,30 +2381,128 @@ mod tests {
             drill_factory_site.to_owned(),
             pool_site_count(drill_factory),
         );
+        let (_, consolidation_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectConsolidationPool for ConsolidationPoolConnector {")
+            .expect("consolidation pool implementation");
+        let (consolidation_factory, _) = consolidation_factory
+            .split_once("\n}\n")
+            .expect("end of consolidation pool implementation");
+        let consolidation_factory_site =
+            "../crates/adapters/src/postgres.rs::ConsolidationPoolConnector";
+        sites.insert(
+            consolidation_factory_site.to_owned(),
+            pool_site_count(consolidation_factory),
+        );
+        let (_, maintenance_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectMaintenancePool for MaintenancePoolConnector {")
+            .expect("maintenance pool implementation");
+        let (maintenance_factory, _) = maintenance_factory
+            .split_once("\n}\n")
+            .expect("end of maintenance pool implementation");
+        let maintenance_factory_site =
+            "../crates/adapters/src/postgres.rs::MaintenancePoolConnector";
+        sites.insert(
+            maintenance_factory_site.to_owned(),
+            pool_site_count(maintenance_factory),
+        );
+        assert_retention_executor_pool_topology(maintenance_factory);
+        let (_, retrieval_factory) = postgres
+            .split_once("impl ConnectRetrievalPool for RetrievalPoolConnector {")
+            .expect("retrieval pool implementation");
+        let (retrieval_factory, _) = retrieval_factory
+            .split_once("\n}\n")
+            .expect("end of retrieval pool implementation");
+        let retrieval_factory_site = "../crates/adapters/src/postgres.rs::RetrievalPoolConnector";
+        sites.insert(
+            retrieval_factory_site.to_owned(),
+            pool_site_count(retrieval_factory),
+        );
+        insert_private_worker_pool_site(postgres, &mut sites);
         assert_eq!(
             sites,
             BTreeMap::from(
                 [
-                    ("admin/src/mechanism.rs", 3),
+                    (admin_factory_site, 1),
+                    ("admin/src/mechanism.rs", 2),
                     ("admin/src/probe.rs", 1),
-                    ("consolidation-worker/src/bootstrap.rs", 5),
+                    ("consolidation-worker/src/bootstrap.rs", 4),
+                    (consolidation_factory_site, 1),
                     ("gateway/src/bootstrap.rs", 2),
                     ("gateway/src/mcp_application.rs", 3),
-                    ("maintenance/src/bootstrap.rs", 1),
+                    (maintenance_factory_site, 5),
                     ("maintenance/src/deploy_check.rs", 8),
                     (drill_factory_site, 4),
-                    ("maintenance/src/main.rs", 1),
                     ("maintenance/src/member.rs", 1),
-                    ("maintenance/src/projection_serve/bootstrap.rs", 1),
-                    ("maintenance/src/rebuild_cli.rs", 1),
                     ("maintenance/src/roles.rs", 2),
-                    ("maintenance/src/serve.rs", 4),
-                    ("private-worker/src/main.rs", 5),
-                    ("retrieval-worker/src/main.rs", 7),
+                    ("maintenance/src/serve.rs", 3),
+                    ("private-worker/src/main.rs", 4),
+                    (PRIVATE_WORKER_POOL_FACTORY_SITE, 1),
+                    ("retrieval-worker/src/main.rs", 6),
+                    (retrieval_factory_site, 1),
                 ]
                 .map(|(path, count)| (path.to_owned(), count))
             ),
             "deployed pool topology changed"
+        );
+        assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
+
+    fn assert_retention_executor_pool_topology(maintenance_factory: &str) {
+        let retention_connect = "RetentionExecutor::connect(";
+        assert_eq!(
+            (
+                include_str!("retention.rs")
+                    .matches(retention_connect)
+                    .count(),
+                maintenance_factory.matches(retention_connect).count(),
+            ),
+            (0, 1),
+            "one-shot retention executor topology changed"
+        );
+    }
+
+    const PRIVATE_WORKER_POOL_FACTORY_SITE: &str =
+        "../crates/adapters/src/postgres.rs::PrivateWorkerPoolConnector";
+
+    fn insert_private_worker_pool_site(postgres: &str, sites: &mut BTreeMap<String, usize>) {
+        let (_, private_factory) = postgres
+            .split_once("impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {")
+            .expect("private worker pool implementation");
+        let (private_factory, _) = private_factory
+            .split_once("\n}\n")
+            .expect("end of private worker pool implementation");
+        sites.insert(
+            PRIVATE_WORKER_POOL_FACTORY_SITE.to_owned(),
+            pool_site_count(private_factory),
+        );
+    }
+
+    fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {
+        let mut public_sites = BTreeMap::new();
+        pool_sites(root, &root.join("public-worker/src"), &mut public_sites);
+        let (_, public_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {")
+            .expect("public worker pool implementation");
+        let (public_factory, _) = public_factory
+            .split_once("\n}\n")
+            .expect("end of public worker pool implementation");
+        let public_factory_site = "../crates/adapters/src/postgres.rs::PublicWorkerPoolConnector";
+        public_sites.insert(
+            public_factory_site.to_owned(),
+            pool_site_count(public_factory),
+        );
+        assert_eq!(
+            public_sites,
+            BTreeMap::from([
+                ("public-worker/src/main.rs".to_owned(), 3),
+                (public_factory_site.to_owned(), 1),
+            ]),
+            "public worker pool topology changed"
+        );
+        assert_eq!(
+            deployed_site_count + public_sites.values().sum::<usize>(),
+            53,
+            "total binary pool topology changed"
         );
     }
 
@@ -2310,18 +2522,18 @@ mod tests {
         assert_eq!(
             sites,
             [
-                "async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {",
-                "connect_pool(&dsn).await.map_err(|e| {",
-                "let pool = connect_pool(dsn)",
-                "let embedder_pool = connect_pool(dsn).await.map_err(|_| {",
-                "let calls = connect_pool(&dsn).await.map_err(|_| {",
+                "async fn connect_pool(",
+                "connect_pool(&dsn, connector).await.map_err(|e| {",
+                "let pool = connect_pool(dsn, &self.factories.pool)",
+                "let embedder_pool = connect_pool(dsn, connector).await.map_err(|_| {",
+                "let calls = connect_pool(&dsn, connector).await.map_err(|_| {",
             ]
         );
         assert_eq!(
             source
                 .matches("RetrievalWorkerDbPool::connect_with(")
                 .count(),
-            1
+            0
         );
         assert_eq!(source.matches("RetrievalWorkerDbPool::connect(").count(), 0);
         assert_eq!(retained_pools("retrieval-worker"), 2);

@@ -1,0 +1,6 @@
+[[migration]]
+card = "M01-5-D27-PUBLIC / H2-072"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the original role-checked pool connector into public worker readiness and dispatch."
+old = { site = ["bins/public-worker/src/main.rs", "connect_pool", "humaux-public-worker/bin []", "body.s4.c0.n1", "call"], symbol = "humaux_adapters::postgres::PublicWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::PublicWorkerPoolConnector::connect", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::PublicWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }

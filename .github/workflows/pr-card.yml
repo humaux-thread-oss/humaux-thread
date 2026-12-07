@@ -34,3 +34,159 @@ jobs:
               sys.exit("fail: expected M\d{2}(-[A-Za-z0-9]+)+ in PR title (e.g. M24-REVIEW-BINDING), or no-card: prefix with a documentation/infrastructure reason in the body")
           PYTHON
 
+  card-policy-report:
+    name: Card titles and commit subjects (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise title and commit controls
+        run: python3 -I -B .github/scripts/test_pr_card_policy.py -v
+      - name: Report card titles and commit subjects
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '### Card titles and commit subjects (report only)\n\n' >> "$GITHUB_STEP_SUMMARY"
+          python3 -I -B .github/scripts/pr_card_policy.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  write-set-report:
+    name: Exact write set and exemptions (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check classifier fixtures
+        run: python3 -I -B .github/scripts/test_pr_write_set.py -v
+      - name: Report the net diff against the card
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRITE_SET_AUTHORITY: ${{ vars.HUMAUX_WRITE_SET_AUTHORITY }}
+        run: |
+          python3 -I -B .github/scripts/pr_write_set.py "$PR_BASE" "$PR_HEAD" > "$RUNNER_TEMP/write-set.json"
+          cat "$RUNNER_TEMP/write-set.json"
+          {
+            printf '### Exact write set and exemptions (report only)\n\n**%s**\n\n```json\n' \
+              "$(jq -er '.status' "$RUNNER_TEMP/write-set.json")"
+            cat "$RUNNER_TEMP/write-set.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mutation-receipts:
+    name: Mutation receipts (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise receipt controls
+        run: python3 -I -B .github/scripts/test_mutation_receipts.py -v
+      - name: Compare receipts and new gate admission with this PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          receipt="$RUNNER_TEMP/mutation-receipt-report.json"
+          python3 -I -B .github/scripts/mutation_receipts.py "$PR_HEAD" --base "$PR_BASE" \
+            --pr "$PR_NUMBER" --gate-admission --json-report "$receipt" <<< "$PR_BODY"
+          python3 -I -B .github/scripts/mutation_receipt_metrics.py --report "$receipt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-receipt-report-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutation-receipt-report.json
+
+  comment-report:
+    name: Rust comments (report only)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare Rust comments against the PR merge base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          report="$RUNNER_TEMP/comment-report.txt"
+          publish() {
+            cat "$report"
+            {
+              printf '### Rust comments (report only)\n\n'
+              sed 's/^/    /' "$report"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          args=()
+          if [[ "$PR_TITLE" =~ ^no-card:\ docs\(src\):\ trim\ comments\ in\ .+\ batch\ B[0-9]+$ ]]; then
+            printf 'CMT allowlist declared in the PR body, an untrusted source.\n' > "$report"
+            if ! awk '
+              { sub(/\r$/, "") }
+              $0 == "```cmt-files" { if (++blocks != 1) exit 1; open = 1; next }
+              $0 == "```" && open { open = 0; next }
+              open { print }
+              END { if (blocks != 1 || open) exit 1 }
+            ' <<< "$PR_BODY" > "$RUNNER_TEMP/cmt.files"; then
+              printf 'fail: comment-check (copy the card Bxx.files into one fenced cmt-files block in the PR body)\n' >> "$report"
+              publish
+              exit 1
+            fi
+            args=(--cmt-files "$RUNNER_TEMP/cmt.files")
+          else
+            if ! rust_diff=$(git diff --name-only --no-renames "$PR_BASE...$PR_HEAD" -- '*.rs'); then
+              printf 'fail: comment-check (cannot read the PR diff; fetch the base and head commits)\n' > "$report"
+              publish
+              exit 1
+            fi
+            if [[ -z "$rust_diff" ]]; then
+              printf 'not_applicable: comment-check (no Rust paths changed)\n' > "$report"
+              publish
+              exit 0
+            fi
+          fi
+
+          status=0
+          cargo run --quiet --locked -p xtask -- comment-check "$PR_BASE" "$PR_HEAD" "${args[@]}" >> "$report" 2>&1 || status=$?
+          if ! grep -Eq '^(pass|fail|not_applicable): comment-check' "$report"; then
+            printf 'fail: comment-check (checker produced no result; inspect the build output)\n' >> "$report"
+            status=1
+          fi
+          publish
+          exit "$status"

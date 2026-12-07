@@ -1,0 +1,26 @@
+{
+  "q01:dtc:fragrance:seed": [
+    {"id": "019f0000-0000-7000-8000-000000000001", "revision": "synthetic-r1:q01-target-01", "locator": "fixture://synthetic-r1:q01-target-01"},
+    {"id": "019f0000-0000-7000-8000-000000000002", "revision": "synthetic-r1:q01-target-02", "locator": "fixture://synthetic-r1:q01-target-02"},
+    {"id": "019f0000-0000-7000-8000-000000000003", "revision": "synthetic-r1:q01-target-03", "locator": "fixture://synthetic-r1:q01-target-03"},
+    {"id": "019f0000-0000-7000-8000-000000000004", "revision": "synthetic-r1:q01-target-04", "locator": "fixture://synthetic-r1:q01-target-04"}
+  ],
+  "q01:dtc:hearing:seed": [
+    {"id": "019f0000-0000-7000-8000-000000000005", "revision": "synthetic-r1:q01-target-05", "locator": "fixture://synthetic-r1:q01-target-05"},
+    {"id": "019f0000-0000-7000-8000-000000000006", "revision": "synthetic-r1:q01-target-06", "locator": "fixture://synthetic-r1:q01-target-06"},
+    {"id": "019f0000-0000-7000-8000-000000000007", "revision": "synthetic-r1:q01-target-07", "locator": "fixture://synthetic-r1:q01-target-07"},
+    {"id": "019f0000-0000-7000-8000-000000000008", "revision": "synthetic-r1:q01-target-08", "locator": "fixture://synthetic-r1:q01-target-08"}
+  ],
+  "q01:alibaba-international:fragrance:seed": [
+    {"id": "019f0000-0000-7000-8000-000000000009", "revision": "synthetic-r1:q01-target-09", "locator": "fixture://synthetic-r1:q01-target-09"},
+    {"id": "019f0000-0000-7000-8000-00000000000a", "revision": "synthetic-r1:q01-target-10", "locator": "fixture://synthetic-r1:q01-target-10"},
+    {"id": "019f0000-0000-7000-8000-00000000000b", "revision": "synthetic-r1:q01-target-11", "locator": "fixture://synthetic-r1:q01-target-11"},
+    {"id": "019f0000-0000-7000-8000-00000000000c", "revision": "synthetic-r1:q01-target-12", "locator": "fixture://synthetic-r1:q01-target-12"}
+  ],
+  "q01:alibaba-international:hearing:seed": [
+    {"id": "019f0000-0000-7000-8000-00000000000d", "revision": "synthetic-r1:q01-target-13", "locator": "fixture://synthetic-r1:q01-target-13"},
+    {"id": "019f0000-0000-7000-8000-00000000000e", "revision": "synthetic-r1:q01-target-14", "locator": "fixture://synthetic-r1:q01-target-14"},
+    {"id": "019f0000-0000-7000-8000-00000000000f", "revision": "synthetic-r1:q01-target-15", "locator": "fixture://synthetic-r1:q01-target-15"},
+    {"id": "019f0000-0000-7000-8000-000000000010", "revision": "synthetic-r1:q01-target-16", "locator": "fixture://synthetic-r1:q01-target-16"}
+  ]
+}

@@ -1,7 +1,7 @@
 //! `maintenance::projection_serve` — §16.2 blue/green switch: flips which projection version recall reads.
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, postgres, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, postgres, tokio, uuid];
 //!   services=[PostgreSQL(any), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_PG_DSN];
-//!   modules=[application::projection_maintenance, domain::ids, maintenance::projection_serve::bootstrap, maintenance::switch_visible, projection::serving]
+//!   modules=[adapters::postgres, application::projection_maintenance, domain::ids, maintenance::projection_serve::bootstrap, maintenance::switch_visible, projection::serving]
 //! Called-by: [maintenance::main, tests, xtask::projection_serve]
 //! Invariants: [runs under HUMAUX_MAINTENANCE_PG_DSN, the only role with UPDATE(serving, shadow) on the checkpoint row (§6.2.2)]
 //! Spec: Baseline §16.2; §16.3; §6.2.2
@@ -26,6 +26,7 @@
 
 mod bootstrap;
 
+use humaux_adapters::postgres::MaintenancePoolConnector;
 use humaux_application::projection_maintenance::{
     SwitchOutcome, VisibleStreamCountFactory, retire_failed, switch_projection_version,
 };
@@ -167,7 +168,7 @@ pub fn run(args: &[String], visible_factory: &dyn VisibleStreamCountFactory) -> 
         };
     println!("projection-serve: visible shadow={shadow:?} serving={serving:?}");
 
-    let port = match rt.block_on(bootstrap::connect(&dsn)) {
+    let port = match rt.block_on(bootstrap::connect(&dsn, &MaintenancePoolConnector {})) {
         Ok(port) => port,
         Err(e) => {
             eprintln!("projection-serve: {e}");

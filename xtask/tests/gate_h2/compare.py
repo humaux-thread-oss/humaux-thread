@@ -13,7 +13,8 @@ from zipfile import ZipFile
 from shadow import compiler_identity, dump, first_red, output, row_hashes
 
 
-MIGRATIONS = "xtask/tests/gate_h2/migrations.toml"
+MIGRATIONS = "xtask/tests/gate_h2/migrations.d"
+LEGACY_MIGRATIONS = "xtask/tests/gate_h2/migrations.toml"
 
 
 def git(*args):
@@ -86,10 +87,13 @@ def position_changed(before, after):
     return totals[0] != totals[1] or any(old[key] != new[key] for key in old.keys() & new.keys())
 
 
-def migration_declarations(document):
-    assert not document.keys() - {"migration"}, "H2 unknown migration declaration fields"
-    declarations = document.get("migration", [])
-    assert isinstance(declarations, list), "H2 migration declarations must be an array of tables"
+def migration_declarations(*documents):
+    declarations = []
+    for document in documents:
+        assert not document.keys() - {"migration"}, "H2 unknown migration declaration fields"
+        entries = document.get("migration", [])
+        assert isinstance(entries, list), "H2 migration declarations must be an array of tables"
+        declarations.extend(entries)
     seen = {"old": set(), "new": set()}
     for item in declarations:
         assert set(item) == {"card", "reason", "old", "new", "target_kind"}, "H2 incomplete migration declaration"
@@ -109,7 +113,7 @@ def migration_declarations(document):
                 "H2 malformed migration key"
             )
             site = tuple(key["site"])
-            assert site not in keys, "H2 duplicate migration endpoint"
+            assert site not in keys, f"H2 duplicate migration endpoint: {side} {site}"
             keys.add(site)
     return declarations
 
@@ -217,6 +221,18 @@ def verify_delta(payload):
     check(delta(payload["base"], payload["head"], maps, migrations))
 
 
+def migration_files(paths, read):
+    return migration_declarations(*(tomllib.loads(read(path)) for path in paths))
+
+
+def revision_declarations(revision, *, allow_legacy=False):
+    entries = git("ls-tree", "-r", "--name-only", "-z", revision, "--", MIGRATIONS, LEGACY_MIGRATIONS)
+    paths = [path for path in entries.split("\0") if path.endswith(".toml")]
+    if LEGACY_MIGRATIONS in paths:
+        assert allow_legacy and paths == [LEGACY_MIGRATIONS], "H2 use migrations.d/<card>.toml"
+    return migration_files(paths, lambda path: git("show", f"{revision}:{path}"))
+
+
 def migration_controls(evidence, base_rows, head_rows, maps, migrations):
     files = {item[side]["site"][0] for item in migrations for side in ("old", "new")}
     clean = {
@@ -265,15 +281,42 @@ def receipt(open_file, phase):
     return snapshot, rows
 
 
+def registered_sites(snapshot, rows):
+    sites = []
+    for row in rows:
+        registration = row.get("registration")
+        exact = (row["verdict"], row["reason"]) == ("ALLOW", "exact-registration")
+        assert exact == (registration is not None), f"invalid exact registration verdict at {row.get('span')}"
+        if registration is not None:
+            site = row.get("observer_key")
+            assert site == registration["key"], f"invalid exact registration receipt at {site}"
+            sites.append(site)
+    assert sorted(sites) == snapshot["registrations"] and len(sites) == len(set(map(tuple, sites))), (
+        "exact registration rows do not match the snapshot"
+    )
+    return set(map(tuple, sites))
+
+
+def registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report):
+    try:
+        before, after = registered_sites(old_snapshot, old_rows), registered_sites(new_snapshot, new_rows)
+        added, removed = after - before, before - after
+        migrated = {tuple(item["new"]["site"]) for item in report["migrations"]
+                    if item["target_kind"] == "exact-registration"}
+        assert not removed, f"pinned main registration removed or swapped: {sorted(removed)}"
+        assert not (added - migrated), f"new registrations without an exact migration: {sorted(added - migrated)}"
+        check(report)
+    except (AssertionError, KeyError, TypeError, ValueError) as exc:
+        return {"status": "fail", "reason": f"{exc}. Preserve pinned main registrations and verify the exact "
+                "migration through xtask/tests/gate_h2/migrations.d/<card>.toml and native H2 compare."}
+    return {"status": "pass", "added": [list(key) for key in sorted(added)], "removed": []}
+
+
 def compare(base_zip, evidence, base, head):
     assert re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
     assert git("rev-parse", "HEAD").strip() == head, "H2 checkout is not the candidate"
-    def declarations(revision):
-        if not git("ls-tree", revision, "--", MIGRATIONS):
-            return []
-        return migration_declarations(tomllib.loads(git("show", f"{revision}:{MIGRATIONS}")))
-
-    previous, declared = declarations(base), declarations(head)
+    previous = revision_declarations(base, allow_legacy=True)
+    declared = revision_declarations(head)
     assert all(item in declared for item in previous), "H2 prior migration declaration altered"
     migrations = [item for item in declared if item not in previous]
     read_head = lambda name: (evidence / name).read_bytes()
@@ -290,7 +333,9 @@ def compare(base_zip, evidence, base, head):
             old_snapshot, old_rows = receipt(artifact.open, phase)
             new_snapshot, new_rows = receipt(lambda name: (evidence / name).open("rb"), phase)
             report = delta(old_rows, new_rows, maps, migrations)
+            report["registration_audit"] = registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report)
             dump(evidence / f"{phase}-main-delta.json", {"base": base, "head": head, **report})
+            print(f"H2 {phase} registration audit: {json.dumps(report['registration_audit'])}", flush=True)
             check(report)
             if phase == "cold" and migrations:
                 migration_controls(evidence, old_rows, new_rows, maps, migrations)
@@ -337,11 +382,29 @@ def controls(evidence):
         check(delta(base, base, {}))
         print(f"RESTORED GREEN {name} EXIT=0", flush=True)
 
+    migration = """[[migration]]
+card = "demo"
+reason = "H2 control"
+target_kind = "exact-registration"
+old = { site = ["bins/demo/src/main.rs", "demo::main", "demo/bin []", "body.s0.c0.n1", "call"], symbol = "adapter::old", definition = "crates/adapter/src/lib.rs", facades = [] }
+new = { site = ["bins/demo/src/main.rs", "demo::main", "demo/bin []", "body.s0.c0.n0", "call"], symbol = "adapter::new", definition = "crates/adapter/src/lib.rs", facades = [] }
+"""
+    files = [str(evidence / f"migration-endpoint-{card}.toml") for card in ("a", "b")]
+    Path(files[0]).write_text(migration)
+    Path(files[1]).write_text(migration.replace('card = "demo"', 'card = "demo-b"')
+                             .replace("body.s0.c0.n1", "body.s0.c0.n2"))
+    first_red(evidence, "migration-cross-file-duplicate-endpoint", "verify-migration-files",
+              files[:1], files, "H2 duplicate migration endpoint", __file__)
+    assert all(len(migration_files([path], lambda name: Path(name).read_text())) == 1 for path in files)
+    print("RESTORED GREEN migration-cross-file-duplicate-endpoint EXIT=0", flush=True)
+
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "verify-delta":
         verify_delta(json.load(sys.stdin))
+    elif command == "verify-migration-files":
+        migration_files(json.load(sys.stdin), lambda path: Path(path).read_text())
     elif command == "controls":
         controls(Path(args[0]))
     else:

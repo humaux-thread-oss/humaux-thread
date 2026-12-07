@@ -909,7 +909,8 @@ pub(crate) async fn experience_lookup(
         embedding_version: &runtime.embedding_version,
         consistency_token: input.consistency_token.as_deref(),
     };
-    let reader: &dyn CrossBusinessReferenceReadPort = reads.pool.as_ref();
+    let postgres_reader = reads.experience_reader();
+    let reader: &dyn CrossBusinessReferenceReadPort = &postgres_reader;
     let batch = reader.qualify_indexed_references(&lookup, &route).await?;
     charge_attempt()?;
     if route.projection_version.is_none() && route.consistency_token.is_none() {

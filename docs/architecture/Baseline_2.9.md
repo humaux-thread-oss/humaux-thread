@@ -7460,7 +7460,7 @@ experience_lookup
 
 Tool name、input/output JSON Schema 有 contract lock + fingerprint，不为 OpenAI/Claude/Qwen/Cursor 分叉业务 schema。`memory` 聚合 get/enumerate/correct/supersede/pin/archive；`coordinate` 聚合 task/lease/lock/canvas/handoff；`code` 聚合 repository/index/search/impact。
 
-- `mcp_contract_lock_sha256` = `ff8884a89ee583a0ec7f3256c910aa194698a28a5e5d8d99a48036322d60c6f1`
+- `mcp_contract_lock_sha256` = `4a7947d0068adc370d2eacd2c55e46cd90ee73bd406e5c6250d1fc60d4152420`
 
 必需 CI 的 `mcp-contract-lock` 先验证 `contracts/mcp/contract-lock.json` 全文的 SHA-256，再验证其中固定的 manifest 和 schema 源文件，以及 ADR-0142 H2 的宿主开工 HTTP 路径和 OAuth audience 对应关系。两个 MCP HTTP profile 的 SDK 验收使用同一份经过冻结的工具清单散列。更新冻结值须符合 §78.6。
 
@@ -9945,6 +9945,9 @@ Trace / logs with protected access
 | `rate_limit_rejected_total{scope}` | §72 RATE LIMIT 判定点 · 1 | counter·次 | §72「三者独立计数器」 |
 | `budget_denied_total{budget}` | §72 COST BUDGET 判定点 · 1 | counter·次 | §72「三者独立计数器」 |
 | `cert_expiry_seconds{host}` ⊕ | §40 exporter 周期读证书有效期 · 1 | gauge·秒 | §1.9 P0-3；§42 |
+| `knowledge_export_last_verified_timestamp_seconds` | ADR-0121 D-J，`dr serve` 从持久化状态读取最新 VERIFIED 导出的时间戳（从未 = 0），`render_dr_schedule_metrics` · 1 | gauge·unix 秒 | §42 KnowledgeExportStale |
+| `knowledge_export_failed` | ADR-0121 D-J，`dr serve` 从同一状态读取导出失败标记（1 = 失败，0 = 未标记失败），`render_dr_schedule_metrics` · 1 | gauge·布尔 | §42 KnowledgeExportFailed |
+| `dr_running_drift` | ADR-0121 D-J，`dr serve` 从同一状态读取运行态观测（DRIFT = 1，PASS = 0，UNKNOWN/HOLD 无样本），`render_dr_schedule_metrics` · 1 | gauge·布尔 | §42 DRRunningDrift |
 | `backup_last_success_timestamp_seconds{target}` ⊕ | §44 `humaux-maintenance --serve` 的 DR_EVIDENCE 任务每次成功运行收尾，`telemetry::dr::publish` 内唯一 `.set()` · 1：最新一条回执为 VERIFIED 的备份集里最新的 `backup_stopped_at`（`ops.backup_receipts` 按 `backup_label` 取最新一条，表 CHECK 推导 VERIFIED；从未 = 0）；`target` 只有 `local`（`telemetry::dr::TARGET_LOCAL`，裁定 E17：卡 37 只有本机 posix 仓库，不能表达任何异地副本）；运行失败保留旧值、绝不 reset（ADR-0064 D-K / 10.11 D；只由 `--serve` 导出） | gauge·unix 秒 | §42 backup failure；§1.9 P0-2 的异地部分仍开放，归卡 37d |
 | `restore_drill_last_success_timestamp_seconds{target}` ⊕ | §44 同一次 DR_EVIDENCE 运行收尾，`telemetry::dr::publish` 内唯一 `.set()` · 1：表推导 `succeeded` 的最新演练的 `finished_at`（`ops.restore_drills`；从未 = 0；`target` 只有 `local`） | gauge·unix 秒 | §42 restore drill failure |
 | `backup_repo_bytes` | §44 同一次 DR_EVIDENCE 运行收尾，`telemetry::dr::publish` 内唯一 `.set()` · 1：最新一条带 `repo_bytes` 的备份回执（预算拒绝行也算，10.11 D）记下的仓库字节数；无回执 = 0 | gauge·字节 | runbook 磁盘表；`backup status` |
@@ -10073,6 +10076,9 @@ Prometheus + Alertmanager。
 | auth 暴力尝试 | `increase(mcp_auth_attempts_total{result="bad_credential"}[5m]) > 20` | WARN | 连续 21 次错凭据 ⇒ 计数越阈 |
 | 鉴权拒绝出现 | `increase(mcp_authz_denied_total[5m]) > 0` | WARN | 用无该 scope 的 grant 调一次 tool ⇒ 计数 +1 |
 | backup failure | `time() - backup_last_success_timestamp_seconds{target="local"} > 93600` | CRITICAL | 26 h 没有新的 VERIFIED 本地备份集：让 `backup run` 的校验失败（或不跑）⇒ 只写 FAILED 回执 ⇒ 时间戳不推进 ⇒ 26 h 后 firing（ADR-0064 D-K；卡 37 只有本机仓库，裁定 E17）。**时间戳只由表推导的 VERIFIED 回执推进**（verify 退出 0 且拉回的 manifest 等于该标签首次校验值），本地写完不算；§1.9 P0-2 的异地部分归卡 37d |
+| KnowledgeExportStale | `time() - knowledge_export_last_verified_timestamp_seconds > (26 * 60 * 60)` | CRITICAL | ADR-0121 D-J：超过 26 小时无新的 VERIFIED 知识导出 |
+| KnowledgeExportFailed | `knowledge_export_failed == 1` | WARNING | ADR-0121 D-J：知识导出失败标记已置位 |
+| DRRunningDrift | `dr_running_drift == 1` | WARNING | ADR-0121 D-J：运行态证据记录漂移 |
 | restore drill failure | `time() - restore_drill_last_success_timestamp_seconds > 691200` | CRITICAL | 跳过一次周演练 ⇒ 8 天后 firing |
 | backup not offsite | `label_replace(vector(0), "repo_class", "local_only", "", "")` | WARN | 常驻提示，不依赖任何序列：卡 37 的每一份备份都在数据库主机上（主机丢失 = 全部丢失），卡 37d 加 NAS 拉取镜像（ADR-0064 E17 / 10.11 F）。路由到 `humaux-log-sink-weekly`（`send_resolved: false`，`repeat_interval: 168h`）：每周一次、从不静默、不淹没磁盘告警的通道。注错：把表达式改成 `label_replace(vector(0) < 0, …)` ⇒ 不再 firing ⇒ promtool 红（mutation `not_offsite`） |
 | WAL archive failing | `wal_archive_failing > 0 for 15m` | CRITICAL | 仓库文件系统写满（T-J13：96 MiB tmpfs + 填充物）⇒ `archive-push` 失败 ⇒ DR_EVIDENCE 写一条 `ops.wal_archive_failures` ⇒ gauge 由 0 变 1，之后归档恢复、计数器被重置也保持 1，直到更晚开始的 VERIFIED 全量（ADR-0064 10.11 D）；PostgreSQL 不停（`archive-push-queue-max` 顶住 `pg_wal`） |

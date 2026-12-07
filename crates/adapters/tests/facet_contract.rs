@@ -3,12 +3,16 @@
 //!   (G-M04-14, migration 0262), the billing core's closed sets (G-M04-14, migration 0288), the M07 closed sets, note
 //!   kinds and epistemic status (G-M07-6, migration 0283), and the code-graph closed sets (G-M16-11, migrations 0284
 //!   and 0291).
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres]; services=[PostgreSQL(any)
+//! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde, serde_json, sha2, uuid]; services=[PostgreSQL(any)
 //!   r=[control.billing_customers, control.billing_inbox, control.billing_payments, control.plan_versions,
 //!   control.repositories, control.subscription_events, control.subscriptions, private.code_edges,
-//!   private.code_snapshots, private.code_symbols, private.context_bindings, private.memory_applicability, private.memory_records] x=[control.issue_quota_window]];
-//!   env=[HUMAUX_TEST_PG_DSN]; modules=[domain::applicability, domain::billing, domain::code, domain::context,
-//!   domain::memory, domain::note, domain::plan, humaux-testkit]
+//!   private.code_snapshots, private.code_symbols, private.context_bindings, private.memory_applicability, private.memory_records] x=[control.issue_quota_window],
+//!   PostgreSQL(owner) w=[control.users, private.memory_evidence, private.memory_records, projection.stream_checkpoints],
+//!   Qdrant(*)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::private_projection_registry, adapters::qdrant,
+//!   adapters::retrieve, adapters::tests::support::a2_fixture, adapters::tests::support::governance_ops,
+//!   adapters::tests::support::scratch_qdrant, adapters::tests::support::throwaway_db, application::recall_read,
+//!   domain::applicability, domain::billing, domain::code, domain::context, domain::ids,
+//!   domain::memory, domain::note, domain::plan, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [judges the expression the database computes (pg_get_expr), round-trips both closed label sets by set
 //!   equality, and checks REGISTRY columns exist; every closed set of control.plan_versions (currency, interval,
@@ -18,7 +22,7 @@
 //!   vocabularies by set equality and by count; `NoteKind::ALL` equals the note_kind CHECK, each kind's memory_type is the
 //!   pair the binding CHECK lists, and `EpistemicStatus::ALL` equals the epistemic_status CHECK whose column default is
 //!   Unknown; missing DB goes through skip_or_fail]
-//! Spec: Baseline §25.4; §71.1; §71.2; §78.1; §78.2; §79.2; ADR-0072; ADR-0124; ADR-0114 D-B, D-J
+//! Spec: Baseline §22.2; §23.4; §25.4; §71.1; §71.2; §78.1; §78.2; §79.2; ADR-0072; ADR-0124; ADR-0114 D-B, D-J
 //!
 //! Three things are pinned here, each with a different failure mode:
 //!
@@ -38,8 +42,19 @@
 //! that calls the production mapping cannot notice the production mapping changing. Mutant
 //! `Rejection -> NULL` in either half turns this file red.
 //!
-//! Read-only: this suite creates nothing and deletes nothing. Three-state per §79.2.
+//! The catalog tests are read-only. Q04 uses a throwaway PostgreSQL database and Qdrant container.
 
+use humaux_adapters::private_projection_registry::{
+    ProjectionPointId, resolve_private_memory_points,
+};
+use humaux_adapters::qdrant::{
+    DenseCandidate, DenseQuery, DenseQueryVersions, PointId, QdrantOperation, TenantPlacementRow,
+    ha_profile_for, query_dense,
+};
+use humaux_adapters::retrieve::{
+    materialize_private_read_serving, private_read_projection_selector,
+};
+use humaux_application::recall_read::MaterializedItem;
 use humaux_domain::applicability::{
     ApplicabilityProjectScope, ApplicabilityScope, ApplicabilityStatus, AssignmentMethod,
 };
@@ -48,16 +63,345 @@ use humaux_domain::code::{
     EdgeKind, EvidenceLevel, RepositoryProvider, SnapshotKind, SnapshotState, SymbolKind,
 };
 use humaux_domain::context::{REGISTRY, SelectorId};
+use humaux_domain::ids::WorkspaceId;
 use humaux_domain::memory::{EpistemicStatus, MandatoryContextFacet, MemoryType};
 use humaux_domain::note::NoteKind;
 use humaux_domain::plan::{
     BillingInterval, ChargePolicy, Currency, EntitlementKey, ProviderMode, QuotaPeriod,
 };
-use humaux_testkit::{ExternalDep, skip_or_fail};
+use humaux_projection::serving::StreamFamily;
+use humaux_testkit::{
+    DbFixtureSkipReason, DbIntegrationFixture, ExternalDep, run_db_fixture, skip_or_fail,
+};
 use postgres::{Client, NoTls};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[path = "support/a2_fixture.rs"]
+mod a2_fixture;
+#[path = "support/governance_ops.rs"]
+#[allow(dead_code)]
+mod governance_ops;
+#[path = "support/scratch_qdrant.rs"]
+mod scratch_qdrant;
+#[path = "support/throwaway_db.rs"]
+mod throwaway_db;
 
 const NAME: &str = "facet_contract";
+
+// CORE Q01 census-seed.json, frozen by Q01 ADJUDICATION.md.
+const Q04_STREAMS: [&str; 4] = [
+    "q01:dtc:fragrance:seed",
+    "q01:dtc:hearing:seed",
+    "q01:alibaba-international:fragrance:seed",
+    "q01:alibaba-international:hearing:seed",
+];
+// CORE Q01 snapshot.json, independently transcribed by target anchor order.
+const Q04_SNAPSHOT_PROJECTS: [&str; 4] = [
+    "q01:dtc:fragrance",
+    "q01:dtc:hearing",
+    "q01:alibaba-international:fragrance",
+    "q01:alibaba-international:hearing",
+];
+const Q04_PROCEDURES: [&str; 16] = [
+    "登记退件编号并由第二人核对封签",
+    "由复核人先确认公开页面的退换货说明",
+    "联系当前订单持有人并用工单记录改址确认",
+    "以当前项目公告的截止日为准",
+    "Record the reason code and request a second check before disposition.",
+    "Review the current product-page availability wording before publishing.",
+    "Use the approved escalation checklist for the current storefront.",
+    "Use the verified internal procedure to transfer ownership of the ticket.",
+    "记录样件状态、匿名批号与下一位负责人",
+    "登记报价修订并核对有效期",
+    "按当前 SKU 批准的内箱清单核对",
+    "按当前批次确认窗口并交接检查单",
+    "Close each sample handover with a named role and due date.",
+    "Check the active quote revision and notify the assigned role before expiry.",
+    "Route the current inspection exception using the clean log template.",
+    "Use the current schedule and document a second check.",
+];
+const Q04_PROJECTION: &str = "v1";
+const Q04_EMBEDDING: &str = "embed-v1";
+const Q04_CENSUS_SHA256: &str = "dad242d0f3e8336b96dbc307aa9c774b0c51345e54c6646a87fdcd9b0cfa0812";
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
+struct CensusObject {
+    id: Uuid,
+    revision: String,
+    locator: String,
+}
+
+fn q04_expected_census() -> BTreeMap<String, [CensusObject; 4]> {
+    let bytes = include_bytes!("fixtures/q04_census.json");
+    assert_eq!(
+        hex::encode(Sha256::digest(bytes)),
+        Q04_CENSUS_SHA256,
+        "Q04 frozen census bytes (#135)"
+    );
+    let census: BTreeMap<_, _> = serde_json::from_slice(bytes).expect("Q04 frozen census");
+    assert_eq!(census.len(), Q04_STREAMS.len());
+    census
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CensusFault {
+    None,
+    MissingObject,
+    MixedGeneration,
+}
+
+struct CensusFixture;
+
+impl DbIntegrationFixture for CensusFixture {
+    type Handle = a2_fixture::Handle;
+
+    fn isolate() -> Result<Self::Handle, DbFixtureSkipReason> {
+        let db = throwaway_db::create("core_q04")?;
+        let qdrant = scratch_qdrant::ScratchQdrant::start("core-q04")
+            .map_err(DbFixtureSkipReason::IsolationSetupFailed)?;
+        let port = qdrant.port;
+        a2_fixture::Handle::in_throwaway_at(db.dsn(), Box::new((qdrant, db)), port)
+    }
+}
+
+fn procedure_id(number: u8) -> Uuid {
+    Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0000 + u128::from(number))
+}
+
+fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str) {
+    let id = procedure_id(number);
+    let evidence = h.evidence(workspace, procedure);
+    let content = json!({
+        "title": procedure,
+        "key_claim": procedure,
+        "evidence_excerpt": procedure,
+        "source_revision": format!("synthetic-r1:q01-target-{number:02}"),
+        "source_locator": format!("fixture://synthetic-r1:q01-target-{number:02}"),
+    });
+    // dep: PostgreSQL(owner) — write the synthetic procedure and its PRIMARY link atomically
+    let mut txn = h.admin.transaction().expect("Q04 fixture transaction");
+    txn.execute(
+        "INSERT INTO private.memory_records
+           (memory_id, tenant_id, memory_type, content, visibility_class, authority_class,
+            confidence, status, asserted_at)
+         VALUES ($1, $2, 'PROCEDURE', $3, 'TENANT_SHARED', 'PrivateKnowledge', 0.9, 'active', now())",
+        &[&id, &h.tenant_id, &content],
+    )
+    .expect("seed Q04 procedure");
+    txn.execute(
+        "INSERT INTO private.memory_evidence (memory_id, evidence_id, role, ordinal)
+         VALUES ($1, $2, 'PRIMARY', 0)",
+        &[&id, &evidence],
+    )
+    .expect("link Q04 procedure to its evidence");
+    txn.commit().expect("commit Q04 procedure");
+}
+
+fn q04_candidates(
+    h: &a2_fixture::Handle,
+    workspace: Uuid,
+    placement: &TenantPlacementRow,
+    projection: &str,
+) -> Vec<DenseCandidate> {
+    let query = DenseQuery::new(
+        &h.scope(workspace),
+        placement,
+        DenseQueryVersions {
+            projection,
+            embedding: Q04_EMBEDDING,
+        },
+        vec![1.0, 0.0, 0.0, 0.0],
+        32,
+        Vec::new(),
+        ha_profile_for(QdrantOperation::ReadYourWriteStrict),
+    )
+    .expect("Q04 valid dense query")
+    .in_workspace_stream(WorkspaceId(workspace), Vec::new());
+    // dep: Qdrant(*) — normal dense lookup over the test-owned collection
+    h.rt.block_on(query_dense(h.transport.as_ref(), &h.permit(), &query))
+        .expect("Q04 dense candidates")
+}
+
+fn check_q04_stream(
+    h: &a2_fixture::Handle,
+    stream: &str,
+    workspace: Uuid,
+    fault: CensusFault,
+) -> Vec<CensusObject> {
+    let deps = h.deps(workspace, h.transport.clone());
+    let family: &StreamFamily = &deps.family;
+    let auth = h.scope(workspace);
+    let serving =
+        h.rt.block_on(private_read_projection_selector(&h.gateway, &auth, family))
+            .expect("Q04 serving selector")
+            .expect("Q04 serving generation exists");
+    assert_eq!(serving, Q04_PROJECTION, "{stream}: frozen generation 1");
+
+    let mut candidates = q04_candidates(h, workspace, &deps.placement, &serving);
+    if fault == CensusFault::MixedGeneration {
+        let shadow = q04_candidates(h, workspace, &deps.placement, "v2");
+        assert_eq!(shadow.len(), 1, "Q04 injection must mix one real v2 hit");
+        candidates.extend(shadow);
+    }
+    let point_ids: Vec<_> = candidates
+        .iter()
+        .map(|candidate| match candidate.point_id {
+            PointId::Uuid(id) => ProjectionPointId::new(id),
+            PointId::Num(_) => panic!("Q04 private point must have a UUID"),
+        })
+        .collect();
+    let resolved =
+        h.rt.block_on(resolve_private_memory_points(
+            &h.gateway,
+            &auth,
+            family,
+            &serving,
+            Q04_EMBEDDING,
+            &point_ids,
+        ))
+        .expect("Q04 same-stream generation registry");
+    let resolved_ids: Vec<_> = resolved.iter().map(|point| point.point_id).collect();
+    assert_eq!(
+        resolved_ids, point_ids,
+        "Q04 {stream}: dense point outside the serving stream/generation/authorization"
+    );
+
+    let result =
+        h.rt.block_on(materialize_private_read_serving(
+            &h.gateway,
+            None,
+            &auth,
+            family,
+            &serving,
+            Q04_EMBEDDING,
+            &candidates,
+        ))
+        .expect("Q04 normal private read");
+    let mut actual: Vec<_> = result
+        .bodies
+        .items
+        .into_iter()
+        .map(|item| {
+            let MaterializedItem::Memory { memory_id, content } = item else {
+                panic!("Q04 indexed read emitted a non-memory item");
+            };
+            CensusObject {
+                id: memory_id,
+                revision: content["source_revision"]
+                    .as_str()
+                    .expect("revision")
+                    .to_owned(),
+                locator: content["source_locator"]
+                    .as_str()
+                    .expect("locator")
+                    .to_owned(),
+            }
+        })
+        .collect();
+    actual.sort_unstable();
+    println!("Q04 {stream} {workspace} {serving}: {actual:?}");
+    actual
+}
+
+fn q04_census(name: &str, streams: &[&str], fault: CensusFault) {
+    let census = q04_expected_census();
+    run_db_fixture::<CensusFixture, _>(name, |mut h| {
+        // dep: PostgreSQL(owner) — seed the non-reader's private object owner
+        let other_user: Uuid = h
+            .admin
+            .query_one(
+                "INSERT INTO control.users DEFAULT VALUES RETURNING user_id",
+                &[],
+            )
+            .expect("seed an unauthorized reader's private object owner")
+            .get(0);
+        let mut prepared = Vec::new();
+        for &stream in streams {
+            let workspace = h.workspace();
+            let expected = &census[stream];
+            let project = stream.strip_suffix(":seed").expect("Q01 stream key");
+            let group = Q04_SNAPSHOT_PROJECTS
+                .iter()
+                .position(|&input| input == project)
+                .expect("project in Q01 source snapshot");
+            for (index, procedure) in Q04_PROCEDURES.iter().enumerate().skip(group * 4).take(4) {
+                let number = u8::try_from(index + 1).expect("Q01 anchor number");
+                seed_procedure(&mut h, workspace, number, procedure);
+            }
+            let excluded = h.evidence(workspace, "Q04 private decoy");
+            let excluded_id = h.memory(
+                excluded,
+                "Q04 private decoy",
+                ("USER_PRIVATE", Some(other_user), None),
+            );
+            let shadow = h.evidence_at(workspace, "Q04 v2 decoy", "v2");
+            h.memory(shadow, "Q04 v2 decoy", a2_fixture::TENANT_SHARED);
+            h.drain(workspace);
+            h.drain_at(workspace, "v2");
+            assert_eq!(
+                h.points_of(excluded_id),
+                1,
+                "Q04 fixture indexed the private decoy"
+            );
+            // dep: PostgreSQL(owner) — fix the serving selector for this isolated stream
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "UPDATE projection.stream_checkpoints SET serving = true
+                     WHERE tenant_id = $1 AND scope_id = $2 AND projection_version = $3",
+                        &[&h.tenant_id, &workspace, &Q04_PROJECTION],
+                    )
+                    .expect("select the fixture serving generation"),
+                1
+            );
+            if fault == CensusFault::MissingObject {
+                h.delete_point_of(expected[0].id);
+            }
+            prepared.push((stream, workspace, expected));
+        }
+        let mismatches: Vec<_> = prepared
+            .into_iter()
+            .filter_map(|(stream, workspace, expected)| {
+                let actual = check_q04_stream(&h, stream, workspace, fault);
+                (actual != expected.as_slice()).then_some((stream, actual, expected))
+            })
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "Q04 authorized id/revision/locator census (stream, actual, expected): {mismatches:?}"
+        );
+    });
+}
+
+#[test]
+fn q04_census_missing_object() {
+    q04_census(
+        "q04_census_missing_object",
+        &Q04_STREAMS[..1],
+        CensusFault::None,
+    );
+}
+
+#[test]
+fn q04_census_mixed_generation() {
+    q04_census(
+        "q04_census_mixed_generation",
+        &Q04_STREAMS[1..2],
+        CensusFault::None,
+    );
+}
+
+#[test]
+fn q04_census_same_count_wrong_locator() {
+    q04_census(
+        "q04_census_same_count_wrong_locator",
+        &Q04_STREAMS[2..],
+        CensusFault::None,
+    );
+}
 
 /// §78.1 registered GOLDEN — the 12 (MemoryType, facet) pairs of §25.4.A(2), verbatim.
 const GOLDEN: [(&str, Option<&str>); 12] = [

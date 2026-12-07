@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use humaux_adapters::postgres::{PoolInitError, RetentionExecutor};
+use humaux_adapters::postgres::{ConnectMaintenancePool, PoolInitError, RetentionExecutor};
 use humaux_application::partition_retention::{
     self as retention, DropOutcome, DropRequest, RetentionAdmin,
 };
@@ -32,15 +32,18 @@ const MIGRATOR_DSN: &str = "HUMAUX_MIGRATOR_PG_DSN";
 
 /// ADR-0063 D-H: the checked superuser connect. A role mismatch (a §6.2.0 role such as the maintenance DSN, or a
 /// non-superuser) is a configuration refusal, exit 2; an unreachable database is infrastructure, exit 1.
-async fn executor() -> Result<RetentionExecutor> {
+async fn executor(connector: &impl ConnectMaintenancePool) -> Result<RetentionExecutor> {
     let dsn = env(MIGRATOR_DSN)?;
-    // dep: PostgreSQL(owner) — the superuser executor principal, one command, never a standing pool
-    RetentionExecutor::connect(&dsn).await.map_err(|e| match e {
-        PoolInitError::RoleMismatch { .. } => {
-            Failure::Usage(format!("connect {MIGRATOR_DSN}: {e}"))
-        }
-        PoolInitError::Connect(_) => Failure::Infra(format!("connect {MIGRATOR_DSN}: {e}")),
-    })
+    // dep: PostgreSQL(owner) — ADR-0063 D-H one-shot SUPERUSER executor
+    connector
+        .retention_executor(&dsn)
+        .await
+        .map_err(|e| match e {
+            PoolInitError::RoleMismatch { .. } => {
+                Failure::Usage(format!("connect {MIGRATOR_DSN}: {e}"))
+            }
+            PoolInitError::Connect(_) => Failure::Infra(format!("connect {MIGRATOR_DSN}: {e}")),
+        })
 }
 
 fn audit(admin: &Admin) -> RetentionAdmin<'_> {
@@ -65,7 +68,10 @@ fn lock_timeout(args: &Args) -> Result<Duration> {
 }
 
 /// `retention approve --table KEY --months <n|forever> --effective-at <rfc3339> --lock-timeout-ms MS`.
-pub(crate) async fn approve(args: &Args) -> Result<Output> {
+pub(crate) async fn approve(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
     let key = args.required("--table")?;
     let table = PartitionTable::parse(&key)
@@ -82,7 +88,7 @@ pub(crate) async fn approve(args: &Args) -> Result<Output> {
     let effective_at = OffsetDateTime::parse(&args.required("--effective-at")?, &Rfc3339)
         .map_err(|_| Failure::Usage("--effective-at must be RFC 3339".to_owned()))?;
     let timeout = lock_timeout(args)?;
-    let exec = crate::bootstrap::partition_retention(executor().await?);
+    let exec = crate::bootstrap::partition_retention(executor(connector).await?);
     let receipt = retention::approve(&exec, table, months, effective_at, timeout, audit(&admin))
         .await
         .map_err(crate::bootstrap::retention_failure)?;
@@ -102,7 +108,10 @@ const MONTHS_AHEAD: std::ops::RangeInclusive<i32> = 2..=24;
 
 /// `retention create-partitions --months-ahead N --lock-timeout-ms MS` (N in [`MONTHS_AHEAD`]; the runbook runs 3
 /// monthly). The range is checked before any connection is made.
-pub(crate) async fn create_partitions(args: &Args) -> Result<Output> {
+pub(crate) async fn create_partitions(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
     let months_ahead: i32 = args.parsed("--months-ahead")?;
     if !MONTHS_AHEAD.contains(&months_ahead) {
@@ -113,7 +122,7 @@ pub(crate) async fn create_partitions(args: &Args) -> Result<Output> {
         )));
     }
     let timeout = lock_timeout(args)?;
-    let exec = crate::bootstrap::partition_retention(executor().await?);
+    let exec = crate::bootstrap::partition_retention(executor(connector).await?);
     let receipt = retention::create_partitions(&exec, months_ahead, timeout, audit(&admin))
         .await
         .map_err(crate::bootstrap::retention_failure)?;
@@ -130,7 +139,10 @@ pub(crate) async fn create_partitions(args: &Args) -> Result<Output> {
 
 /// `retention execute --policy ID --registry-id ID --export-dir DIR --lock-timeout-ms MS [--dry-run]`; `--dry-run`
 /// without `--registry-id` lists the due leaves with their verdicts.
-pub(crate) async fn execute(args: &Args) -> Result<Output> {
+pub(crate) async fn execute(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
     let policy_id = uuid_flag(args, "--policy")?;
     let dry_run = args.0.iter().any(|a| a == "--dry-run");
@@ -154,7 +166,7 @@ pub(crate) async fn execute(args: &Args) -> Result<Output> {
         lock_timeout: lock_timeout(args)?,
         dry_run,
     };
-    let exec = crate::bootstrap::partition_retention(executor().await?);
+    let exec = crate::bootstrap::partition_retention(executor(connector).await?);
     let mut out = match retention::execute(&exec, &request, audit(&admin))
         .await
         .map_err(crate::bootstrap::retention_failure)?

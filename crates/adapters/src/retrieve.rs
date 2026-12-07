@@ -2,8 +2,8 @@
 //!   delta overlay `recall`/`context` fall back to when serving Qdrant has not yet caught up to a token's write
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.evidence_objects, private.memory_evidence,
-//!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
+//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence,
+//!   private.memory_records, private.observations, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
@@ -1048,7 +1048,7 @@ async fn materialize_recall_snapshot(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *txn)
         .await?;
-    let (bodies, point_slots, key, customer_scoped, startup_point_ids) =
+    let (mut bodies, mut point_slots, key, customer_scoped, startup_point_ids) =
         materialize_private_read_serving_in_txn(
             &mut txn,
             consistency_token,
@@ -1063,6 +1063,8 @@ async fn materialize_recall_snapshot(
             affect,
             startup_reference.map(|(target, _)| target),
         )
+        .await?;
+    gate_recall_sources_in_txn(&mut txn, authorization, &key, &mut bodies, &mut point_slots)
         .await?;
     let gated_texts = match read_texts {
         None => BTreeMap::new(),
@@ -1354,6 +1356,129 @@ async fn materialize_private_read_serving_in_txn(
         customer.is_some(),
         startup_point_ids,
     ))
+}
+
+async fn gate_recall_sources_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    key: &StreamKey,
+    bodies: &mut MaterializedBodies,
+    point_slots: &mut PointSlots,
+) -> Result<(), RetrieveError> {
+    let mut materialized_memories = Vec::new();
+    let mut materialized_evidence = Vec::new();
+    for item in &bodies.items {
+        match item {
+            MaterializedItem::Memory { memory_id, .. } => materialized_memories.push(*memory_id),
+            MaterializedItem::TemporaryEvidence { evidence_id, .. }
+            | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
+                materialized_evidence.push(*evidence_id);
+            }
+        }
+    }
+    let refused = refused_recall_sources_in_txn(
+        txn,
+        authorization,
+        (key.scope_kind == "workspace").then_some(key.scope_id),
+        &materialized_memories,
+        &materialized_evidence,
+    )
+    .await?;
+    bodies.items.retain_mut(|item| match item {
+        MaterializedItem::Memory { memory_id, .. } => !refused.contains(memory_id),
+        MaterializedItem::TemporaryEvidence {
+            evidence_id,
+            linked_memory_ids,
+            ..
+        }
+        | MaterializedItem::ArtifactUnavailable {
+            evidence_id,
+            linked_memory_ids,
+            ..
+        } => {
+            linked_memory_ids.retain(|id| !refused.contains(id));
+            !refused.contains(evidence_id)
+        }
+    });
+    bodies.freshness.retain(|id, _| !refused.contains(id));
+    point_slots.retain(|id, _| !refused.contains(id));
+    Ok(())
+}
+
+/// Roots rejected by the explicit Evidence lineage of already materialized Recall items.
+async fn refused_recall_sources_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    workspace: Option<Uuid>,
+    memory_ids: &[Uuid],
+    evidence_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if memory_ids.is_empty() && evidence_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|allowed| allowed.0)
+        .filter(|allowed| workspace.is_none_or(|workspace| workspace == *allowed))
+        .collect();
+    // RLS hides inaccessible Evidence; keeping its ID from the child edge lets the left
+    // join reject that branch. Track cycles and never treat a truncated lineage as a root.
+    let refused = sqlx::query_scalar(
+        r#"
+        WITH RECURSIVE seeds(item_id, evidence_id) AS (
+            SELECT id, id FROM unnest($3::uuid[]) AS roots(id)
+            UNION
+            SELECT me.memory_id, me.evidence_id FROM private.memory_evidence me
+            WHERE me.memory_id = ANY($2)
+        ), lineage(item_id, evidence_id, ancestor) AS (
+            SELECT item_id, evidence_id, false FROM seeds
+            UNION ALL
+            SELECT lineage.item_id, edge.parent_evidence_id, true
+            FROM lineage
+            JOIN private.evidence_edges edge ON edge.child_evidence_id = lineage.evidence_id
+        ) CYCLE evidence_id SET is_cycle USING path
+        SELECT DISTINCT lineage.item_id
+        FROM lineage
+        LEFT JOIN private.evidence_objects evidence
+          ON evidence.evidence_id = lineage.evidence_id AND evidence.tenant_id = $1
+        WHERE lineage.is_cycle
+           OR NOT COALESCE(evidence.visibility_class <> 'WORKSPACE_SHARED'
+                           OR evidence.visibility_workspace_id = ANY($4), false)
+           OR evidence.data_class = 'SECRET_MATERIAL'
+           OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
+               SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
+           ))
+           OR EXISTS (
+               SELECT 1 FROM ops.outbox ob
+               JOIN projection.stream_log sl
+                 ON sl.tenant_id = ob.tenant_id AND sl.commit_seq = ob.commit_seq
+               WHERE ob.tenant_id = $1 AND ob.evidence_id = lineage.evidence_id
+                 AND sl.state = 'TOMBSTONED'
+           )
+        UNION
+        SELECT observation.memory_id
+        FROM private.observations observation
+        JOIN private.evidence_objects source
+          ON source.tenant_id = observation.tenant_id AND source.evidence_id = observation.evidence_id
+        WHERE observation.tenant_id = $1 AND observation.memory_id = ANY($2)
+          AND source.evidence_kind = 'EVENT'
+          AND NOT EXISTS (
+              SELECT 1 FROM private.memory_evidence link
+              WHERE link.memory_id = observation.memory_id AND link.evidence_id = source.evidence_id
+                AND link.role = 'PRIMARY' AND link.grounding_mode = 'IMMUTABLE'
+                AND observation.source_revision = source.payload_sha256
+                AND link.recorded_version = encode(observation.source_revision, 'hex')
+          )
+        "#,
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(memory_ids)
+    .bind(evidence_ids)
+    .bind(workspaces)
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(refused.into_iter().collect())
 }
 
 async fn resolve_ranked_memories_in_txn(

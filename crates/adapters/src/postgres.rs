@@ -1,6 +1,6 @@
 //! `adapters::postgres` — role-checked pools and shared PostgreSQL composition (§6.2.3; ADR-0130 D5).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-testkit, postgres, sqlx, time, tokio, uuid]; services=[PostgreSQL(any) r=[private.events, private.ingest_tickets, private.memory_consolidation_inputs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) x=[ops.gateway_missing_migration], PostgreSQL(role_maintenance) x=[control.maintenance_tenant_page], PostgreSQL(role_private_worker), PostgreSQL(role_public_worker), PostgreSQL(role_retrieval_worker), PostgreSQL(owner)]; env=[HUMAUX_BUILD_REQUIRED_MIGRATIONS, HUMAUX_TEST_PG_DSN]; modules=[adapters::outbox_repo, adapters::public_outbox_port, adapters::quota_repo, adapters::quota_reservation_port, application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, domain::error, domain::identity]
-//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::audited_read_quota, adapters::billing_processor_repo, adapters::billing_repo, adapters::candidate_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::contribution_entry_repo, adapters::contribution_execution_ingress, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_repo, adapters::coord_repo, adapters::coord_task_repo, adapters::credential_repo, adapters::disclosure, adapters::distill_reasoner, adapters::distill_repo, adapters::egress_policy, adapters::email::outbox, adapters::entitlement_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::health, adapters::independent_audit, adapters::ingest_ticket_repo, adapters::jobs, adapters::knowledge_backup_repo, adapters::login_repo, adapters::maintenance_repo, adapters::mechanism_observation, adapters::membership_repo, adapters::memory_governance_repo, adapters::model_call_ledger, adapters::oauth_repo, adapters::operation_receipt, adapters::placement_repo, adapters::plan_repo, adapters::private_inference_rpc, adapters::private_projection_registry, adapters::processing_status, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::read_materialize, adapters::reasoning_route_admission, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::remember, adapters::request_guard_repo, adapters::retrieval_embedding_rpc, adapters::retrieval_provisioning, adapters::retrieval_query_reservation, adapters::retrieval_query_source, adapters::retrieve, adapters::role_hygiene, adapters::scheduler, adapters::selection_repo, adapters::serving_repo, adapters::session_repo, adapters::stream_repo, adapters::subject_repo, admin::mechanism, billing-worker::process, consolidation-worker::bootstrap, consolidation-worker::inference_client, gateway::bootstrap, gateway::retrieval_embedding_client, maintenance::bootstrap, maintenance::main, maintenance::member, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::retention, maintenance::roles, maintenance::serve, private-worker::bootstrap, private-worker::main, private-worker::route_providers, public-pool::bootstrap, public-pool::public_projection, public-pool::public_provenance, public-pool::public_repo, public-pool::vocab, public-worker::main, retrieval-provider::adapters, retrieval-worker::main, tests, xtask::e2e_seed, xtask::mechanism_registry]
+//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::audited_read_quota, adapters::billing_processor_repo, adapters::billing_repo, adapters::candidate_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::contribution_entry_repo, adapters::contribution_execution_ingress, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_repo, adapters::coord_repo, adapters::coord_task_repo, adapters::credential_repo, adapters::disclosure, adapters::distill_reasoner, adapters::distill_repo, adapters::egress_policy, adapters::email::outbox, adapters::entitlement_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::health, adapters::independent_audit, adapters::ingest_ticket_repo, adapters::jobs, adapters::knowledge_backup_repo, adapters::login_repo, adapters::maintenance_repo, adapters::mechanism_observation, adapters::membership_repo, adapters::memory_governance_repo, adapters::model_call_ledger, adapters::oauth_repo, adapters::operation_receipt, adapters::placement_repo, adapters::plan_repo, adapters::private_inference_rpc, adapters::private_projection_registry, adapters::processing_status, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::read_materialize, adapters::reasoning_route_admission, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::remember, adapters::request_guard_repo, adapters::retrieval_embedding_rpc, adapters::retrieval_provisioning, adapters::retrieval_query_reservation, adapters::retrieval_query_source, adapters::retrieve, adapters::role_hygiene, adapters::scheduler, adapters::selection_repo, adapters::serving_repo, adapters::session_repo, adapters::stream_repo, adapters::subject_repo, admin::main, admin::mechanism, billing-worker::process, consolidation-worker::bootstrap, consolidation-worker::inference_client, gateway::bootstrap, gateway::retrieval_embedding_client, maintenance::bootstrap, maintenance::main, maintenance::member, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::retention, maintenance::roles, maintenance::serve, private-worker::bootstrap, private-worker::main, public-pool::bootstrap, public-pool::public_projection, public-pool::public_provenance, public-pool::public_repo, public-pool::vocab, public-worker::main, retrieval-provider::adapters, retrieval-worker::main, tests, xtask::e2e_seed, xtask::mechanism_registry]
 //! Invariants: [the only file that names sqlx::PgPool: eight typed pools, one per role (§6.2.3), each connect checks
 //!   current_user and fails with PoolInitError::RoleMismatch on a wrong role; `raw_pool()` leaves the crate only behind `cloud-raw-pool`, which only humaux-public-pool may enable, pinned by G-M01-9;
 //!   the ninth, MigratorDbPool, refuses every §6.2.0 role and any principal without CREATEROLE (ADR-0059 D-E);
@@ -447,6 +447,26 @@ impl BatchIssuerDbPool {
 /// `role_consolidation_worker`, 连接池=`consolidation（独立进程/独立池）`).
 pub struct ConsolidationDbPool(PgPool);
 
+pub trait ConnectConsolidationPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<ConsolidationDbPool, PoolInitError>> + Send;
+}
+
+pub struct ConsolidationPoolConnector {}
+
+impl ConnectConsolidationPool for ConsolidationPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<ConsolidationDbPool, PoolInitError> {
+        ConsolidationDbPool::connect_with(dsn, settings).await
+    }
+}
+
 impl ConsolidationDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_consolidation_worker"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
@@ -472,6 +492,26 @@ impl ConsolidationDbPool {
 
 /// `role_private_worker`'s worker pool (§6.2.1 row `role_private_worker`).
 pub struct PrivateWorkerDbPool(PgPool);
+
+pub trait ConnectPrivateWorkerPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<PrivateWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct PrivateWorkerPoolConnector {}
+
+impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<PrivateWorkerDbPool, PoolInitError> {
+        PrivateWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
 
 impl PrivateWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_private_worker"`.
@@ -560,6 +600,26 @@ fn public_outbox_target(release: Uuid, anonymous: Option<(Uuid, Vec<u8>)>) -> Pu
 /// `MaintenanceDbPool` (whose transition set doesn't include this edge).
 pub struct RetrievalWorkerDbPool(PgPool);
 
+pub trait ConnectRetrievalPool: Send + Sync {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<RetrievalWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct RetrievalPoolConnector {}
+
+impl ConnectRetrievalPool for RetrievalPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<RetrievalWorkerDbPool, PoolInitError> {
+        RetrievalWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
+
 pub struct RetrievalPostgresReadinessProbe {
     dsn: String,
     read_pool_ceiling: fn() -> Result<Option<String>, String>,
@@ -637,6 +697,77 @@ impl RetrievalWorkerDbPool {
 /// never handed to a request-path handler.
 pub struct MaintenanceDbPool(PgPool);
 
+pub trait ConnectMaintenancePool {
+    fn health_snapshot(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+
+    fn cli(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+
+    fn projection_serve(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+
+    fn projection_rebuild(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<RetrievalWorkerDbPool, PoolInitError>> + Send;
+
+    fn retention_executor(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<RetentionExecutor, PoolInitError>> + Send;
+
+    fn resident(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+}
+
+pub struct MaintenancePoolConnector {}
+
+impl ConnectMaintenancePool for MaintenancePoolConnector {
+    async fn health_snapshot(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D health snapshot session
+        MaintenanceDbPool::connect(dsn).await
+    }
+
+    async fn cli(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — §4.2 operator-write session
+        MaintenanceDbPool::connect(dsn).await
+    }
+
+    async fn projection_serve(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — §6.2.2 grants the serving switch to this role
+        MaintenanceDbPool::connect(dsn).await
+    }
+
+    async fn projection_rebuild(&self, dsn: &str) -> Result<RetrievalWorkerDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-E projector-view reads
+        RetrievalWorkerDbPool::connect(dsn).await
+    }
+
+    async fn retention_executor(&self, dsn: &str) -> Result<RetentionExecutor, PoolInitError> {
+        // dep: PostgreSQL(owner) — ADR-0063 D-H one-shot SUPERUSER executor
+        RetentionExecutor::connect(dsn).await
+    }
+
+    async fn resident(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D sized pool with the cycle statement bound
+        MaintenanceDbPool::connect_with(dsn, settings).await
+    }
+}
+
 struct DrillRead<'a, F> {
     pool: &'a MaintenanceDbPool,
     read: F,
@@ -688,6 +819,17 @@ impl AdminDbPool {
     pub(crate) fn pool(&self) -> &PgPool {
         &self.0
     }
+}
+
+type AdminPoolFuture<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<AdminDbPool, PoolInitError>> + Send + 'a>>;
+
+pub type AdminPoolFactory = for<'a> fn(&'a str, &'a PoolSettings) -> AdminPoolFuture<'a>;
+pub const ADMIN_POOL_FACTORY: AdminPoolFactory = admin_pool;
+
+fn admin_pool<'a>(dsn: &'a str, settings: &'a PoolSettings) -> AdminPoolFuture<'a> {
+    let connect = AdminDbPool::connect_with(dsn, settings);
+    Box::pin(connect)
 }
 
 impl MaintenanceDbPool {
@@ -745,6 +887,26 @@ impl MaintenanceDbPool {
 
 /// `role_public_worker`'s independent public-contribution worker pool (§6.2.1).
 pub struct PublicWorkerDbPool(PgPool);
+
+pub trait ConnectPublicWorkerPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<PublicWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct PublicWorkerPoolConnector {}
+
+impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<PublicWorkerDbPool, PoolInitError> {
+        PublicWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
 
 impl PublicWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_public_worker"`.

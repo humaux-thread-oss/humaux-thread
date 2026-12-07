@@ -2,8 +2,7 @@
 //!   tenant + AuthorizationScope visibility filter；业务层不得手写可选 filter。
 //! Depends-on: crates=[]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[]
 //! Called-by: [cargo-test]
-//! Invariants: [source scan: outside dense.rs no code builds a Condition tree or a DenseQueryFilter literal; an
-//!   unlocatable workspace root prints SKIP rather than passing silently]
+//! Invariants: [source scan: outside dense.rs no code builds a Condition tree or a DenseQueryFilter literal]
 //! Spec: none
 //!
 //! "
@@ -14,35 +13,58 @@
 //! `Condition::And`/`Or` 树的地方）之外，没有第二处直接构造 `Condition` 的变体，也没有第二处
 //! 直接写 `DenseQueryFilter(`（tuple-struct literal，唯一的字段本来就是私有的，这里只是把「没
 //! 有绕过」钉成一条会随源码演进持续跑的断言，而不是只在当下这次审查成立）。
-//!
-//! 三态：workspace 根目录（`CARGO_MANIFEST_DIR/../..`）找不到就 `eprintln!` 缺失对象名后
-//! `return`（skip），不静默 pass；扫描本身在 CI 环境下总能找到 workspace 根，所以这条通常总
-//! 是跑到断言阶段。
-
 use std::path::{Path, PathBuf};
 
-fn workspace_root() -> Option<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")); // crates/projection
-    let root = manifest_dir.parent()?.parent()?; // repo root
-    root.join("crates").is_dir().then(|| root.to_path_buf())
+fn workspace_root() -> Result<PathBuf, String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .ancestors()
+        .nth(2)
+        .ok_or_else(|| format!("no workspace root above {}", manifest_dir.display()))?;
+    let crates = root.join("crates");
+    if !crates.is_dir() {
+        return Err(format!(
+            "missing or inaccessible workspace source root {}",
+            crates.display()
+        ));
+    }
+    Ok(root.to_path_buf())
 }
 
 /// 递归收集 `dir` 下所有 `.rs` 文件，跳过 `target/`。
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            errors.push(format!("cannot read {}: {err}", dir.display()));
+            return;
+        }
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(err) => {
+                errors.push(format!("cannot read an entry in {}: {err}", dir.display()));
+                continue;
+            }
+        };
         if path.is_dir() {
             if path.file_name().and_then(|n| n.to_str()) == Some("target") {
                 continue;
             }
-            collect_rs_files(&path, out);
+            collect_rs_files(&path, out, errors);
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             out.push(path);
         }
     }
+}
+
+fn report_scan_failure(detail: &str) {
+    eprintln!(
+        "TEXT-AUDIT P2-FILTER workspace-scan-coverage: fail ({detail}). Run `cargo test -p \
+         humaux-projection --test no_handwritten_filter_scan -- --nocapture` from a complete, \
+         readable workspace checkout."
+    );
 }
 
 /// 判别「构造」与「模式匹配」：`Condition::And(x)` 在 `match` 里是**消费**（把已建好的
@@ -93,11 +115,12 @@ fn construction_hits(source: &str, pattern: &str) -> usize {
 
 #[test]
 fn no_source_file_outside_dense_rs_constructs_condition_directly() {
-    let Some(root) = workspace_root() else {
-        eprintln!(
-            "SKIP no_source_file_outside_dense_rs_constructs_condition_directly: workspace root not found from CARGO_MANIFEST_DIR"
-        );
-        return;
+    let root = match workspace_root() {
+        Ok(root) => root,
+        Err(detail) => {
+            report_scan_failure(&detail);
+            return;
+        }
     };
 
     let allowed_file = root.join("crates/projection/src/dense.rs");
@@ -114,22 +137,30 @@ fn no_source_file_outside_dense_rs_constructs_condition_directly() {
     ];
 
     let mut rs_files = Vec::new();
+    let mut errors = Vec::new();
     for top in ["crates", "bins", "xtask"] {
-        collect_rs_files(&root.join(top), &mut rs_files);
+        let dir = root.join(top);
+        let previous = (rs_files.len(), errors.len());
+        collect_rs_files(&dir, &mut rs_files, &mut errors);
+        if previous == (rs_files.len(), errors.len()) {
+            errors.push(format!("no Rust sources found under {}", dir.display()));
+        }
     }
-    assert!(
-        !rs_files.is_empty(),
-        "scan found zero .rs files under {root:?} — the walker is broken, not that the workspace is empty"
-    );
 
+    let mut scanned = 0;
     let mut offenders = Vec::new();
     for path in &rs_files {
         if path == &allowed_file || path == &this_file {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(path) else {
-            continue;
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(err) => {
+                errors.push(format!("cannot read {}: {err}", path.display()));
+                continue;
+            }
         };
+        scanned += 1;
         for pattern in banned_patterns {
             let hits = construction_hits(&source, pattern);
             if hits > 0 {
@@ -141,6 +172,16 @@ fn no_source_file_outside_dense_rs_constructs_condition_directly() {
         }
     }
 
+    if errors.is_empty() {
+        eprintln!("TEXT-AUDIT P2-FILTER workspace-scan-coverage: pass ({scanned} Rust sources)");
+    } else {
+        report_scan_failure(&errors.join("; "));
+    }
+
+    assert!(
+        !rs_files.is_empty(),
+        "scan found zero .rs files under {root:?} — the walker is broken, not that the workspace is empty"
+    );
     assert!(
         offenders.is_empty(),
         "§17.1: only projection::dense::build_dense_filter may construct a Condition/DenseQueryFilter \
@@ -154,13 +195,7 @@ fn no_source_file_outside_dense_rs_constructs_condition_directly() {
 /// 构造——检测器一旦被改成恒返回「这是模式」，这里立刻红。
 #[test]
 fn construction_detector_still_finds_the_real_constructions_in_dense_rs() {
-    let Some(root) = workspace_root() else {
-        eprintln!(
-            "SKIP construction_detector_still_finds_the_real_constructions_in_dense_rs: workspace root not found"
-        );
-        return;
-    };
-    let dense = root.join("crates/projection/src/dense.rs");
+    let dense = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/dense.rs");
     let Ok(source) = std::fs::read_to_string(&dense) else {
         panic!("missing object: {} (§17.1 注入点本体)", dense.display());
     };

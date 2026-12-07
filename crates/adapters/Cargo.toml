@@ -92,7 +92,7 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 # as `serde_json::Value` (sqlx's `json` feature above only enables the Encode/Decode impls,
 # it does not re-export the crate or its `json!` macro).
 # why: jsonb binding; used-by: [adapters::jobs, adapters::consolidate_repo, adapters::forget_repo]
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # why: timestamptz column binding; used-by: [adapters::affect_repo, adapters::distill_repo]
 time = { version = "0.3", features = ["formatting", "parsing"] }
 # why: serializable adapter responses; used-by: [adapters::plan_repo, adapters::processing_status, adapters::project_rollup]

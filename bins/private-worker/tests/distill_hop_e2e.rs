@@ -5,14 +5,15 @@
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway)
 //!   r=[control.current_reasoning_route_binding, control.deletion_requests, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
-//!   ops.data_disclosures, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
-//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.processing_runs]
-//!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users,
-//!   control.workspace_memberships, control.workspaces, ops.outbox,
-//!   ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
+//!   ops.data_disclosures, ops.deletion_plan_steps, ops.distill_calls, ops.memory_lifecycle_events, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
+//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.observations, private.processing_runs]
+//!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.memory_automation_policies, control.private_reasoning_domains, control.reasoning_profiles, control.tenants, control.users,
+//!   control.workspace_memberships, control.workspaces, ops.distill_calls, ops.outbox,
+//!   ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
 //!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
 //!   projection.stream_log, ops.jobs, ops.provider_slots] x=[control.current_reasoning_route_binding, control.purge_deletion_request,
-//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
+//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker) x=[ops.claim_derived_work, ops.claim_derived_work_v2],
+//!   PostgreSQL(role_consolidation_worker) x=[ops.claim_derived_work], PostgreSQL(owner) r=[private.observations], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), MiniMax, subprocess(gitleaks)]; env=[HUMAUX_MINIMAX_DNS_PINS,
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf, adapters::confirm_token_repo,
@@ -189,8 +190,16 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
     setup_db_for(test_name, &descriptor())
 }
 
-#[allow(clippy::too_many_lines)]
 fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Option<Fixture> {
+    setup_db_for_domain(test_name, descriptor, None)
+}
+
+#[allow(clippy::too_many_lines)]
+fn setup_db_for_domain(
+    test_name: &str,
+    descriptor: &ReasoningProviderDescriptor,
+    domain: Option<Uuid>,
+) -> Option<Fixture> {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // ADR-0026: the distill producer reads the candidate TTL from env (§78.1, no literal). Every
     // distill test that reaches a rejection needs it; set it here for all of them.
@@ -216,14 +225,21 @@ fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Op
         );
         return None;
     };
-    let migrated: bool = admin
-        .query_one(
-            "SELECT to_regprocedure('control.current_reasoning_route_binding(uuid,text)') IS NOT NULL \
-                AND to_regprocedure('ops.claim_derived_work_v2(text,double precision,double precision)') IS NOT NULL",
-            &[],
-        )
-        .ok()?
-        .get(0);
+    if domain.is_some() {
+        humaux_testkit::disposable::require_disposable(&mut admin)
+            .expect("D01S requires disposable Postgres");
+    }
+    let migrated: bool = match admin.query_one(
+        "SELECT to_regprocedure('control.current_reasoning_route_binding(uuid,text)') IS NOT NULL \
+            AND to_regprocedure('ops.claim_derived_work_v2(text,double precision,double precision)') IS NOT NULL",
+        &[],
+    ) {
+        Ok(row) => row.get(0),
+        Err(error) => {
+            skip_or_fail(test_name, &format!("migration lookup: {error}"), ExternalDep::Postgres);
+            return None;
+        }
+    };
     if !migrated {
         skip_or_fail(
             test_name,
@@ -267,9 +283,9 @@ fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Op
         .expect("membership");
     let reasoning_domain_id: Uuid = admin
         .query_one(
-            "INSERT INTO control.private_reasoning_domains (tenant_id, name, owner_user_id, status) \
-             VALUES ($1, $2, $3, 'ACTIVE') RETURNING reasoning_domain_id",
-            &[&tenant_id, &format!("{NAME} domain"), &user_id],
+            "INSERT INTO control.private_reasoning_domains (tenant_id, name, owner_user_id, status, reasoning_domain_id) \
+             VALUES ($1, $2, $3, 'ACTIVE', coalesce($4, uuidv7())) RETURNING reasoning_domain_id",
+            &[&tenant_id, &format!("{NAME} domain"), &user_id, &domain],
         )
         .expect("reasoning domain")
         .get(0);
@@ -323,7 +339,12 @@ fn seed_evidence(f: &mut Fixture, text: &str) -> (Uuid, i64, i64) {
 
 /// [`seed_evidence`] with another `origin_class` (the DB CHECK literal).
 fn seed_evidence_as(f: &mut Fixture, text: &str, origin_class: &str) -> (Uuid, i64, i64) {
-    seed_evidence_in_state(f, text, origin_class, "ISSUED")
+    seed_evidence_in_state(f, text, origin_class, "ISSUED", false, None)
+}
+
+struct FrozenEvidence {
+    id: Uuid,
+    occurred_at: &'static str,
 }
 
 // §37 / ADR-0092 D-C: a forgotten fixture starts terminal before its first dispatcher claim.
@@ -332,6 +353,8 @@ fn seed_evidence_in_state(
     text: &str,
     origin_class: &str,
     state: &str,
+    gateway_enqueue: bool,
+    frozen: Option<&FrozenEvidence>,
 ) -> (Uuid, i64, i64) {
     let payload = serde_json::json!({ "text": text });
     // `gateway::remember` hashes the request's raw JSON bytes without normalizing them
@@ -348,9 +371,9 @@ fn seed_evidence_in_state(
         .query_one(
             "INSERT INTO private.evidence_objects \
                (tenant_id, evidence_kind, payload_sha256, data_class, origin_class, \
-                origin_principal_id, visibility_class, visibility_workspace_id, reasoning_domain_id, occurred_at) \
+                origin_principal_id, visibility_class, visibility_workspace_id, reasoning_domain_id, occurred_at, evidence_id) \
              VALUES ($1, 'EVENT', decode($2, 'hex'), 'PRIVATE', $6, $3, \
-                     'WORKSPACE_SHARED', $4, $5, now()) \
+                     'WORKSPACE_SHARED', $4, $5, coalesce($7::text::timestamptz, now()), coalesce($8, uuidv7())) \
              RETURNING evidence_id",
             &[
                 &f.tenant_id,
@@ -359,6 +382,8 @@ fn seed_evidence_in_state(
                 &f.workspace_id,
                 &f.reasoning_domain_id,
                 &origin_class,
+                &frozen.map(|e| e.occurred_at),
+                &frozen.map(|e| e.id),
             ],
         )
         .expect("insert evidence")
@@ -414,6 +439,16 @@ fn seed_evidence_in_state(
         ],
     )
     .expect("insert stream_log ticket");
+    if gateway_enqueue {
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+            &[&f.tenant_id.to_string(), &f.user_id.to_string()],
+        )
+        .expect("set gateway scope");
+        // dep: PostgreSQL(role_gateway) — normal outbox writer
+        txn.batch_execute("SET LOCAL ROLE role_gateway")
+            .expect("use the gateway outbox role");
+    }
     txn.execute(
         "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id) \
          VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4)",
@@ -1100,6 +1135,23 @@ fn observe_provider_health(f: &mut Fixture, verdict: &str) {
         .expect("append provider health observation");
 }
 
+fn restore_credential_health(admin: &mut Client, tenant: Uuid) {
+    let restored = admin
+        .execute(
+            "INSERT INTO ops.reasoning_account_health_observations \
+               (tenant_id,provider_account_id,credential_ref,billing_account_id,billing_instrument_id, \
+                source_kind,reason_code,account_verdict,credential_verdict,billing_account_verdict, \
+                billing_instrument_verdict,observed_at,valid_until) \
+             SELECT tenant_id,provider_account_id,credential_ref,billing_account_id,billing_instrument_id, \
+                    'TEST',NULL,'HEALTHY','VALID',NULL,NULL,clock_timestamp(),clock_timestamp()+interval '30 minutes' \
+             FROM ops.reasoning_account_health_observations WHERE tenant_id=$1 \
+             ORDER BY observed_at DESC,observation_id DESC LIMIT 1",
+            &[&tenant],
+        )
+        .expect("restore synthetic health on the same credential");
+    assert_eq!(restored, 1);
+}
+
 /// `(rows, completed rows)` of `private.processing_runs` for one Evidence.
 fn processing_runs(f: &mut Fixture, evidence_id: Uuid) -> (i64, i64) {
     let row = f
@@ -1467,6 +1519,23 @@ fn assert_r62_worker_retry(
     assert_eq!(report.memories, 1);
 }
 
+fn r62_gateway_observation_count(f: &mut Fixture, memory: Uuid) -> i64 {
+    let mut txn = f.admin.transaction().unwrap();
+    // dep: PostgreSQL(role_gateway) — use the real gateway RLS policy on the disposable fixture.
+    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+        &[&f.tenant_id.to_string(), &f.user_id.to_string()],
+    )
+    .unwrap();
+    txn.query_one(
+        "SELECT count(raw_payload) FROM private.observations WHERE tenant_id=$1 AND memory_id=$2",
+        &[&f.tenant_id, &memory],
+    )
+    .unwrap()
+    .get(0)
+}
+
 #[test]
 fn r62_worker_retries_only_the_unerased_output() {
     let Some(mut f) = setup_db("r62_worker_retries_only_the_unerased_output") else {
@@ -1481,10 +1550,25 @@ fn r62_worker_retries_only_the_unerased_output() {
         panic!("expected one published output, got {published:?}");
     };
     let memory = *memory;
+    assert_eq!(r62_gateway_observation_count(&mut f, memory), 1);
     let request = confirm_r62_memory(&rt, &mut f, memory);
+    assert_eq!(
+        r62_gateway_observation_count(&mut f, memory),
+        0,
+        "D08 raw payload hidden immediately after erasure confirmation"
+    );
     assert_eq!(purge_r62_memory(&rt, &f, request), "PG_PURGED");
     rearm_r62_output(&mut f, source);
     assert_r62_worker_retry(&rt, &mut f, source, R62_ERASED, R62_OTHER);
+    let observations: Vec<String> = f.admin.query(
+        "SELECT content->>'content' FROM private.observations WHERE tenant_id=$1 AND evidence_id=$2",
+        &[&f.tenant_id, &source],
+    ).unwrap().iter().map(|row| row.get(0)).collect();
+    assert_eq!(
+        observations,
+        [R62_OTHER],
+        "D08 purge and retry leave only the unerased Observation"
+    );
     let row = f.admin.query_one(
         "SELECT original_successor_id, live_memory_id, live_derivation_identity, erased_derivation_identity,
                 EXISTS (SELECT FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2),
@@ -2724,7 +2808,16 @@ fn d7_declared_subjects_reach_the_distilled_memory_with_spans() {
 /// REAL `OpenAiCompatibleProvider` (tool body + tool-call parse) sits between the worker and it.
 struct ScriptedTransport {
     replies: Mutex<Vec<ScriptedReply>>,
-    sent: Arc<Mutex<Vec<serde_json::Value>>>,
+    sent: Sent,
+}
+
+#[derive(Clone)]
+struct ScriptedSend {
+    url: String,
+    body: serde_json::Value,
+    request_sha256: String,
+    status: Option<u16>,
+    retry_after: Option<Duration>,
 }
 
 enum ScriptedReply {
@@ -2740,16 +2833,23 @@ impl OpenAiCompatTransport for ScriptedTransport {
         request: OpenAiHttpRequest,
         _policy: &ssrf::CustomEndpointPolicy,
     ) -> Result<OpenAiHttpOutcome, ReasoningProviderError> {
-        self.sent
-            .lock()
-            .expect("sent")
-            .push(serde_json::from_slice(&request.body).expect("the request body is JSON"));
         let reply = self
             .replies
             .lock()
             .expect("replies")
             .pop()
             .expect("scripted transport has a reply for every send");
+        let (status, retry_after) = match &reply {
+            ScriptedReply::Http(outcome) => (Some(outcome.status), outcome.retry_after),
+            ScriptedReply::Timeout | ScriptedReply::NoReceipt => (None, None),
+        };
+        self.sent.lock().expect("sent").push(ScriptedSend {
+            url: request.url,
+            body: serde_json::from_slice(&request.body).expect("the request body is JSON"),
+            request_sha256: hex::encode(Sha256::digest(&request.body)),
+            status,
+            retry_after,
+        });
         match reply {
             ScriptedReply::Http(outcome) => Ok(outcome),
             ScriptedReply::Timeout => Err(ReasoningProviderError::RetryWait { retry_after: None }),
@@ -2758,8 +2858,7 @@ impl OpenAiCompatTransport for ScriptedTransport {
     }
 }
 
-/// The bodies this provider's transport was sent, in order.
-type Sent = Arc<Mutex<Vec<serde_json::Value>>>;
+type Sent = Arc<Mutex<Vec<ScriptedSend>>>;
 
 fn scripted_provider(
     bodies: Vec<&'static str>,
@@ -2767,13 +2866,15 @@ fn scripted_provider(
     Arc<OpenAiCompatibleProvider<ScriptedTransport, EnvKeyDecryptor>>,
     Sent,
 ) {
-    scripted_http_provider(bodies.into_iter().map(|body| {
-        ScriptedReply::Http(OpenAiHttpOutcome {
-            status: 200,
-            retry_after: None,
-            body: body.as_bytes().to_vec(),
-        })
-    }))
+    scripted_http_provider(bodies.into_iter().map(scripted_answer))
+}
+
+fn scripted_answer(body: &str) -> ScriptedReply {
+    ScriptedReply::Http(OpenAiHttpOutcome {
+        status: 200,
+        retry_after: None,
+        body: body.as_bytes().to_vec(),
+    })
 }
 
 fn scripted_http_provider(
@@ -3312,6 +3413,507 @@ fn job_retry_epoch(f: &mut Fixture, job: Uuid) -> f64 {
         .get(0)
 }
 
+type Json = serde_json::Value;
+
+#[derive(Debug, PartialEq)]
+struct D02Snapshot {
+    job: (String, i32, i32, Option<String>),
+    outbox: (String, Option<String>),
+    retry_at: f64,
+    memories: i64,
+    sends: Vec<Json>,
+    budget_used: i64,
+    ledger: Vec<Json>,
+}
+
+struct D02Case<'a> {
+    fixture: &'a mut Fixture,
+    rt: &'a tokio::runtime::Runtime,
+    pool: PrivateWorkerDbPool,
+    provider: Arc<OpenAiCompatibleProvider<ScriptedTransport, EnvKeyDecryptor>>,
+    sent: Sent,
+    config: DistillDispatchConfig,
+    evidence: Uuid,
+    job: Uuid,
+    profile: Uuid,
+    initial_budget: i64,
+    initial_ledger: usize,
+    name: &'static str,
+}
+
+impl<'a> D02Case<'a> {
+    fn new<const N: usize>(
+        fixture: &'a mut Fixture,
+        rt: &'a tokio::runtime::Runtime,
+        name: &'static str,
+        replies: [ScriptedReply; N],
+    ) -> Self {
+        let (evidence, _, _) = seed_evidence(fixture, &format!("D02 {name}. {EVIDENCE_TEXT}"));
+        let job = job_of(fixture, evidence);
+        let pool = private_pool(rt, fixture);
+        let (provider, sent) = scripted_http_provider(replies.into_iter());
+        let profile = fixture
+            .admin
+            .query_one(
+                "SELECT profile_id FROM control.reasoning_profiles WHERE tenant_id = $1",
+                &[&fixture.tenant_id],
+            )
+            .expect("one registered profile")
+            .get(0);
+        let mut config = dispatch_config("d02-single-route", 30.0);
+        config.budget.window_seconds = 3600.0;
+        let initial_budget = d02_budget_used(fixture, config.budget.window_seconds);
+        let initial_ledger = usize::try_from(distill_ledger_count(fixture)).expect("ledger count");
+        Self {
+            fixture,
+            rt,
+            pool,
+            provider,
+            sent,
+            config,
+            evidence,
+            job,
+            profile,
+            initial_budget,
+            initial_ledger,
+            name,
+        }
+    }
+
+    fn pass(&mut self, step: &str) -> (D02Snapshot, DistillDispatchReport) {
+        let report = self
+            .rt
+            .block_on(dispatch_pass(
+                &self.pool,
+                &routes(&self.provider),
+                contribution_config(),
+                &self.config,
+            ))
+            .expect("distill dispatch pass");
+        let f = &mut self.fixture;
+        let ledger = f.admin.query(
+            "SELECT jsonb_build_object( \
+               'call',l.model_call_id, 'request',l.request_id, 'profile',l.profile_id, \
+               'binding',l.binding_id, 'policy',l.route_policy_id, 'model',l.model, \
+               'status',l.status, 'error',l.error_class, 'payer',l.billing_responsibility, \
+               'tokens',jsonb_build_array(l.input_tokens,l.output_tokens,l.billable_tokens), \
+               'costs',jsonb_build_array(l.estimated_cost,l.actual_cost), \
+               'disclosure',d.disclosure_id, 'outcome',d.outcome, 'finalized_at',d.finalized_at, \
+               'payload_sha256',encode(d.payload_sha256,'hex'), \
+               'job',c.job_id, 'generation',c.claim_generation, 'attempt',c.attempt, 'begun_at',c.begun_at) \
+             FROM ops.model_call_ledger l \
+             LEFT JOIN ops.distill_calls c USING (tenant_id, model_call_id) \
+             LEFT JOIN ops.data_disclosures d USING (tenant_id, model_call_id) \
+             WHERE l.tenant_id=$1 ORDER BY l.called_at,l.model_call_id",
+            &[&f.tenant_id],
+        ).expect("D02 model/disclosure/attempt ledger");
+        let sends = self
+            .sent
+            .lock()
+            .expect("sent")
+            .iter()
+            .map(|receipt| {
+                serde_json::json!({
+                    "url": receipt.url,
+                    "http_status": receipt.status,
+                    "retry_after_ms": receipt.retry_after.map(|delay| delay.as_millis()),
+                    "model": receipt.body["model"],
+                    "tool": receipt.body["tools"][0]["function"]["name"],
+                    "request_sha256": receipt.request_sha256,
+                })
+            })
+            .collect();
+        let snapshot = D02Snapshot {
+            job: job_state(f, self.evidence),
+            outbox: outbox_lease(f, self.evidence),
+            retry_at: job_retry_epoch(f, self.job),
+            memories: f
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM private.memory_evidence WHERE evidence_id = $1",
+                    &[&self.evidence],
+                )
+                .expect("D02 memory count")
+                .get(0),
+            sends,
+            budget_used: d02_budget_used(f, self.config.budget.window_seconds),
+            ledger: ledger
+                .into_iter()
+                .skip(self.initial_ledger)
+                .map(|row| row.get(0))
+                .collect(),
+        };
+        println!(
+            "D02 {} {step} tenant={} profile={} job={} budget_limit={} window_seconds={} {} snapshot={snapshot:?}",
+            self.name,
+            f.tenant_id,
+            self.profile,
+            self.job,
+            self.config.budget.max_calls,
+            self.config.budget.window_seconds,
+            report.summary_line(),
+        );
+        (snapshot, report)
+    }
+
+    fn due(&mut self) {
+        ready_now(self.fixture, self.evidence);
+    }
+
+    fn assert_idle(&mut self, state: &D02Snapshot) {
+        let (next, report) = self.pass("rerun");
+        assert_eq!(report.claimed, 0);
+        assert_eq!(&next, state, "D02 rerun must not send or settle again");
+    }
+
+    fn assert_calls(
+        &self,
+        state: &D02Snapshot,
+        statuses: &[u16],
+        expected: &[(Option<i32>, Option<&str>)],
+        expired: i64,
+    ) {
+        let actual: Vec<_> = state
+            .sends
+            .iter()
+            .map(|r| r["http_status"].as_u64())
+            .collect();
+        assert!(
+            actual
+                .iter()
+                .copied()
+                .eq(statuses.iter().map(|s| Some(u64::from(*s))))
+        );
+        assert_eq!(state.ledger.len(), expected.len());
+        assert_eq!(
+            state.budget_used - self.initial_budget + expired,
+            i64::try_from(statuses.len()).expect("send count"),
+        );
+        for send in &state.sends {
+            assert_eq!(send["url"], MINIMAX_CHAT_URL);
+            assert_eq!(send["model"], MINIMAX_MODEL);
+            assert_eq!(send["tool"], "emit_distillation");
+        }
+        assert!(
+            state
+                .sends
+                .iter()
+                .map(|send| &send["request_sha256"])
+                .eq(state
+                    .ledger
+                    .iter()
+                    .filter(|row| !row["attempt"].is_null())
+                    .map(|row| &row["payload_sha256"])),
+            "D02 every send must match the corresponding admitted disclosure"
+        );
+        for (index, (row, (attempt, error))) in state.ledger.iter().zip(expected).enumerate() {
+            assert_eq!(row["profile"], self.profile.to_string());
+            assert_eq!(row["model"], MINIMAX_MODEL);
+            assert_eq!(row["attempt"], serde_json::json!(attempt));
+            assert_eq!(row["error"], serde_json::json!(error));
+            assert_eq!(row["payer"], "USER");
+            assert_eq!(row["costs"], serde_json::json!([null, null]));
+            assert!(!row["finalized_at"].is_null());
+            assert!(state.ledger[..index].iter().all(|old| {
+                old["call"] != row["call"]
+                    && old["request"] != row["request"]
+                    && old["disclosure"] != row["disclosure"]
+            }));
+            if attempt.is_some() {
+                assert_eq!(row["job"], self.job.to_string());
+            }
+            let (status, outcome, tokens) = match (attempt, error) {
+                (None, _) => ("FAILED", "DENIED", serde_json::json!([null, null, null])),
+                (_, Some(_)) => ("FAILED", "FAILED", serde_json::json!([null, null, null])),
+                (_, None) => ("SUCCEEDED", "SUCCESS", serde_json::json!([10, 5, 10])),
+            };
+            assert_eq!(row["status"], status);
+            assert_eq!(row["outcome"], outcome);
+            assert_eq!(row["tokens"], tokens);
+        }
+    }
+}
+
+fn d02_budget_used(f: &mut Fixture, window_seconds: f64) -> i64 {
+    f.admin
+        .query_one(
+            "SELECT count(*) FROM ops.distill_calls WHERE tenant_id=$1 \
+         AND begun_at > clock_timestamp() - make_interval(secs => $2)",
+            &[&f.tenant_id, &window_seconds],
+        )
+        .expect("D02 budget window")
+        .get(0)
+}
+
+fn d02_waiting_key(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
+    let mut case = D02Case::new(
+        f,
+        rt,
+        "401",
+        [
+            http_failure(408, Some(Duration::from_secs(17))),
+            http_failure(401, None),
+            scripted_answer(TOOL_CHANNEL_CONTENT_ANSWER),
+        ],
+    );
+    let (prior, _) = case.pass("earlier-transient");
+    assert_eq!(prior.job.1, 1);
+    case.assert_calls(&prior, &[408], &[(Some(1), Some("PROVIDER_ERROR"))], 0);
+    case.due();
+    let before = database_epoch(case.fixture);
+    let (parked, report) = case.pass("key-rejected");
+    assert_eq!(
+        (parked.job.0.as_str(), parked.job.1),
+        ("WAITING_KEY", 1),
+        "D02 401 refunds only its own attempt"
+    );
+    assert_eq!(
+        (report.parked, parked.job.3.as_deref()),
+        (1, Some("WAITING_KEY"))
+    );
+    assert_eq!(parked.outbox, ("PENDING".to_owned(), None));
+    let after = database_epoch(case.fixture);
+    assert!((before + 600.0..=after + 600.0).contains(&parked.retry_at));
+    let failures = [
+        (Some(1), Some("PROVIDER_ERROR")),
+        (Some(2), Some("PROVIDER_ERROR")),
+    ];
+    case.assert_calls(&parked, &[408, 401], &failures, 0);
+    case.assert_idle(&parked);
+
+    case.due();
+    let (denied, report) = case.pass("invalid-key-readmission");
+    assert_eq!(
+        (report.not_ready, denied.job.1, denied.job.3.as_deref()),
+        (1, 1, Some("ROUTE_HEALTH_DENIED"))
+    );
+    assert_eq!(denied.ledger, parked.ledger);
+    case.assert_calls(&denied, &[408, 401], &failures, 0);
+    restore_credential_health(&mut case.fixture.admin, case.fixture.tenant_id);
+    case.due();
+    let (done, report) = case.pass("key-restored");
+    assert_eq!(
+        (
+            report.completed,
+            done.job.0.as_str(),
+            done.job.1,
+            done.memories
+        ),
+        (1, "DONE", 2, 1)
+    );
+    assert_eq!(done.outbox.0, "DONE");
+    case.assert_calls(
+        &done,
+        &[408, 401, 200],
+        &[failures[0], failures[1], (Some(2), None)],
+        0,
+    );
+    case.assert_idle(&done);
+}
+
+fn d02_transient(f: &mut Fixture, rt: &tokio::runtime::Runtime, status: u16) {
+    let (name, hint, delay) = if status == 429 {
+        ("429", Some(Duration::from_secs(17)), (17.0, 17.0))
+    } else {
+        ("503", None, (22.5, 37.5))
+    };
+    let mut case = D02Case::new(
+        f,
+        rt,
+        name,
+        [http_failure(status, hint), http_failure(status, hint)],
+    );
+    case.config.max_attempts = 2;
+    let before = database_epoch(case.fixture);
+    let (first, report) = case.pass("first-response");
+    let after = database_epoch(case.fixture);
+    let (early, early_report) = case.pass("before-retry-due");
+    case.due();
+    let due = job_retry_epoch(case.fixture, case.job);
+    let (last, terminal_report) = case.pass("attempts-exhausted");
+    assert_eq!(
+        (last.sends.len(), last.ledger.len()),
+        (2, 2),
+        "D02 {name} must retry with a second recorded send and ledger row"
+    );
+    assert_eq!(
+        (
+            first.job.0.as_str(),
+            first.job.1,
+            first.job.3.as_deref(),
+            report.deferred
+        ),
+        ("PENDING", 1, Some("RETRY_WAIT"), 1)
+    );
+    assert_eq!(first.outbox, ("PENDING".to_owned(), None));
+    assert!((before + delay.0..=after + delay.1).contains(&first.retry_at));
+    assert_eq!(early_report.claimed, 0);
+    assert_eq!(early, first);
+    assert_eq!(
+        (
+            last.job.0.as_str(),
+            last.job.1,
+            last.job.3.as_deref(),
+            terminal_report.dead
+        ),
+        ("DEAD", 2, Some("RETRY_WAIT"), 1)
+    );
+    assert_eq!(last.outbox, ("FAILED".to_owned(), None));
+    assert_eq!(last.retry_at, due);
+    let calls = [
+        (Some(1), Some("PROVIDER_ERROR")),
+        (Some(2), Some("PROVIDER_ERROR")),
+    ];
+    case.assert_calls(&first, &[status], &calls[..1], 0);
+    case.assert_calls(&last, &[status, status], &calls, 0);
+    case.assert_idle(&last);
+}
+
+fn d02_schema(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
+    let invalid = r#"{"choices":[{"message":{"content":"{\"memories\":7}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+    let mut case = D02Case::new(
+        f,
+        rt,
+        "schema-invalid",
+        [scripted_answer(invalid), scripted_answer(TOOL_TWO_CALLS)],
+    );
+    let (dead, report) = case.pass("re-ask-exhausted");
+    assert_eq!(
+        (
+            dead.sends.len(),
+            dead.ledger.len(),
+            report.malformed_retries
+        ),
+        (2, 2, 1),
+        "D02 invalid output must re-ask exactly once"
+    );
+    assert_eq!(
+        (
+            dead.job.0.as_str(),
+            dead.job.1,
+            dead.job.3.as_deref(),
+            dead.memories
+        ),
+        ("DEAD", 2, Some("FAILED_OUTPUT_SCHEMA"), 0)
+    );
+    assert_eq!(dead.outbox, ("FAILED".to_owned(), None));
+    case.assert_calls(
+        &dead,
+        &[200, 200],
+        &[(Some(1), None), (Some(2), Some("PROVIDER_ERROR"))],
+        0,
+    );
+    case.assert_idle(&dead);
+}
+
+fn d02_budget(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
+    let mut case = D02Case::new(
+        f,
+        rt,
+        "budget",
+        [
+            http_failure(408, Some(Duration::from_secs(17))),
+            scripted_answer(TOOL_CHANNEL_CONTENT_ANSWER),
+        ],
+    );
+    case.config.budget.max_calls = i32::try_from(case.initial_budget + 1).expect("fixture budget");
+    let (spent, _) = case.pass("last-available-call");
+    let transient = (Some(1), Some("PROVIDER_ERROR"));
+    case.assert_calls(&spent, &[408], &[transient], 0);
+    case.due();
+    let (denied, report) = case.pass("budget-refused");
+    assert_eq!(
+        (denied.sends.len(), denied.budget_used, denied.ledger.len()),
+        (1, spent.budget_used, 2),
+        "D02 budget refusal must finalize one denied reservation and send nothing"
+    );
+    assert_eq!(
+        (
+            denied.job.0.as_str(),
+            denied.job.1,
+            denied.job.3.as_deref(),
+            report.attempts,
+            report.not_ready
+        ),
+        ("PENDING", 1, Some("PROVIDER_BUDGET"), 0, 1)
+    );
+    assert_eq!(denied.outbox, ("PENDING".to_owned(), None));
+    let refusal = (None, Some("DISPATCH_REFUSED"));
+    case.assert_calls(&denied, &[408], &[transient, refusal], 0);
+    case.assert_idle(&denied);
+
+    let age = case.config.budget.window_seconds + 1.0;
+    assert_eq!(case.fixture.admin.execute(
+        "UPDATE ops.distill_calls SET begun_at=clock_timestamp()-make_interval(secs => $2) WHERE job_id=$1",
+        &[&case.job, &age],
+    ).expect("age the synthetic budget debit"), 1);
+    case.due();
+    let (done, report) = case.pass("budget-window-reopened");
+    assert_eq!(
+        (
+            report.completed,
+            done.job.0.as_str(),
+            done.job.1,
+            done.memories
+        ),
+        (1, "DONE", 2, 1)
+    );
+    assert_eq!(done.outbox.0, "DONE");
+    case.assert_calls(
+        &done,
+        &[408, 200],
+        &[transient, refusal, (Some(2), None)],
+        1,
+    );
+    case.assert_idle(&done);
+}
+
+#[test]
+fn d02_single_registered_route() {
+    let Some(mut f) = setup_db("d02_single_registered_route") else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    d02_waiting_key(&mut f, &rt);
+    d02_transient(&mut f, &rt, 429);
+    d02_transient(&mut f, &rt, 503);
+    d02_schema(&mut f, &rt);
+    d02_budget(&mut f, &rt);
+}
+
+// Each mutation can reach its own first assertion on the same red CI run.
+#[test]
+fn d02_429_retries_with_a_counted_send() {
+    let Some(mut f) = setup_db("d02_429_retries_with_a_counted_send") else {
+        return;
+    };
+    d02_transient(&mut f, &tokio::runtime::Runtime::new().expect("rt"), 429);
+}
+
+#[test]
+fn d02_503_retries_with_a_counted_send() {
+    let Some(mut f) = setup_db("d02_503_retries_with_a_counted_send") else {
+        return;
+    };
+    d02_transient(&mut f, &tokio::runtime::Runtime::new().expect("rt"), 503);
+}
+
+#[test]
+fn d02_invalid_schema_reasks_once() {
+    let Some(mut f) = setup_db("d02_invalid_schema_reasks_once") else {
+        return;
+    };
+    d02_schema(&mut f, &tokio::runtime::Runtime::new().expect("rt"));
+}
+
+#[test]
+fn d02_budget_refusal_has_no_send() {
+    let Some(mut f) = setup_db("d02_budget_refusal_has_no_send") else {
+        return;
+    };
+    d02_budget(&mut f, &tokio::runtime::Runtime::new().expect("rt"));
+}
+
 const TOOL_OVER_CEILING: &str = r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"emit_distillation","arguments":"{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"ProjectConstraint\",\"confidence\":0.9}]}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":5},"base_resp":{"status_code":0,"status_msg":""}}"#;
 const TOOL_TWO_CALLS: &str = r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"emit_distillation","arguments":"{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"PrivateKnowledge\",\"confidence\":0.9}]}"}},{"id":"c2","type":"function","function":{"name":"emit_distillation","arguments":"{\"memories\":[]}"}}]}}],"base_resp":{"status_code":0,"status_msg":""}}"#;
 
@@ -3349,11 +3951,14 @@ fn d8_tool_call_reply_goes_through_the_fail_closed_parser() {
     assert_eq!(requested, "ProjectConstraint");
     let sent = sent.lock().expect("sent").clone();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["tools"][0]["function"]["name"], "emit_distillation");
+    assert_eq!(
+        sent[0].body["tools"][0]["function"]["name"],
+        "emit_distillation"
+    );
     // ADR-0060 research amendment 1: a vendor field comes only from the Profile's request_extras
     // (none here); REASONING_SPLIT selects nothing.
-    assert!(sent[0].get("reasoning_split").is_none());
-    assert!(sent[0].get("tool_choice").is_none(), "W1: never sent");
+    assert!(sent[0].body.get("reasoning_split").is_none());
+    assert!(sent[0].body.get("tool_choice").is_none(), "W1: never sent");
 
     let (two, _, _) = seed_evidence(&mut f, "two tool calls evidence");
     let (provider, sent) = scripted_provider(vec![TOOL_TWO_CALLS, TOOL_TWO_CALLS]);
@@ -3664,6 +4269,401 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 /// valid answer object (ADR-0058 R9).
 const TOOL_CHANNEL_CONTENT_ANSWER: &str = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>one decision</think>{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"PrivateKnowledge\",\"confidence\":0.9}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5},"base_resp":{"status_code":0,"status_msg":""}}"#;
 
+const D01_TEST: &str = "d01_shadow_single_writer_after_rollback";
+const D01_COMMITTED: [i64; 9] = [1, 1, 1, 1, 1, 1, 0, 0, 0];
+
+#[test]
+fn d01_shadow_single_writer_after_rollback() {
+    let domain = Uuid::new_v4();
+    let frozen = FrozenEvidence {
+        id: Uuid::new_v4(),
+        occurred_at: "2026-01-01T00:00:00Z",
+    };
+    let Some(direct) = setup_db_for_domain(D01_TEST, &descriptor(), Some(domain)) else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let expected = d01_run(direct, &rt, &frozen, false);
+    let replay = setup_db_for_domain(D01_TEST, &descriptor(), Some(domain))
+        .expect("second disposable fixture");
+    let actual = d01_run(replay, &rt, &frozen, true);
+    assert_eq!(actual, expected, "D01S current-v2 replay parity");
+}
+
+fn d01_check_claim_doors(f: &Fixture, job: Uuid, rollback: bool) {
+    for (role, sqlstate) in [
+        ("role_consolidation_worker", "23514"),
+        ("role_private_worker", "42501"),
+    ] {
+        // dep: PostgreSQL(any) — v1 claim probes log in as consolidation and private worker.
+        let mut conn = Client::connect(&dsn_as_role(&f.dsn, role), NoTls).expect("runtime login");
+        let mut tx = conn.transaction().expect("v1 claim transaction");
+        let result = tx.query(
+            "SELECT job_id FROM ops.claim_derived_work(ARRAY['DERIVED_DISTILL'], 'd01-v1', 30, 1)",
+            &[],
+        );
+        let actual = result.as_ref().err().and_then(postgres::Error::as_db_error);
+        let claimed = result
+            .as_ref()
+            .ok()
+            .map(|rows| rows.iter().map(|r| r.get::<_, Uuid>(0)).collect::<Vec<_>>());
+        tx.rollback().expect("v1 probe rollback");
+        assert_eq!(
+            actual.map(|error| error.code().code()),
+            Some(sqlstate),
+            "D01S double-writer guard for {role}: job={job} claimed={claimed:?} error={actual:?}"
+        );
+        if role == "role_consolidation_worker" {
+            assert_eq!(
+                actual.expect("v1 refusal").message(),
+                "DERIVED_DISTILL is claimed only by ops.claim_derived_work_v2 (ADR-0058)"
+            );
+        }
+        println!("D01S double-writer guard: {role} SQLSTATE {sqlstate}");
+
+        if rollback && role == "role_private_worker" {
+            let mut tx = conn
+                .transaction()
+                .expect("provisional v2 claim transaction");
+            let claimed: Uuid = tx
+                .query_one(
+                    "SELECT job_id FROM ops.claim_derived_work_v2('d01-provisional', 30, 70)",
+                    &[],
+                )
+                .expect("provisional v2 claim")
+                .get(0);
+            assert_eq!(claimed, job);
+            tx.rollback().expect("provisional v2 claim rollback");
+        }
+    }
+}
+
+fn d01_counts(f: &mut Fixture) -> Vec<i64> {
+    f.admin
+        .query_one(
+            "SELECT ARRAY[ \
+               (SELECT count(*) FROM private.memory_records WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.processing_runs WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.distill_calls WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.observations WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.distill_candidates WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.provider_slots s JOIN ops.jobs j USING (job_id) WHERE j.tenant_id=$1)]",
+            &[&f.tenant_id],
+        )
+        .expect("D01S per-tenant write counts")
+        .get(0)
+}
+
+fn d01_run(
+    mut f: Fixture,
+    rt: &tokio::runtime::Runtime,
+    frozen: &FrozenEvidence,
+    rollback: bool,
+) -> Json {
+    let (evidence, commit_seq, _) = seed_evidence_in_state(
+        &mut f,
+        EVIDENCE_TEXT,
+        "AuthenticatedAgent",
+        "ISSUED",
+        true,
+        Some(frozen),
+    );
+    assert_eq!(evidence, frozen.id);
+    let job = job_of(&mut f, evidence);
+    ready_now(&mut f, evidence);
+    let initial = job_state(&mut f, evidence);
+    assert_eq!(d01_counts(&mut f), [0; 9]);
+    d01_check_claim_doors(&f, job, rollback);
+    assert_eq!(
+        job_state(&mut f, evidence),
+        initial,
+        "claim rollback restores the pending job"
+    );
+    assert_eq!(
+        d01_counts(&mut f),
+        [0; 9],
+        "the claim probes persist no rows"
+    );
+
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let report = run_pass(rt, &f, &provider, "d01-current");
+    assert_eq!(
+        (report.claimed, report.completed, report.memories),
+        (1, 1, 1)
+    );
+    let terminal = job_state(&mut f, evidence);
+    assert_eq!(terminal, ("DONE".to_owned(), 1, 1, None));
+    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
+    assert_eq!(
+        d01_counts(&mut f),
+        D01_COMMITTED,
+        "unique commits and zero off-path writes"
+    );
+    assert_fingerprint_recomputes(&mut f, evidence);
+
+    let send = sent.lock().expect("sent")[0].clone();
+    let snapshot = d01_receipt(&mut f, evidence, job, commit_seq, &send);
+    let rerun = run_pass(rt, &f, &provider, "d01-rerun");
+    assert_eq!((rerun.claimed, rerun.completed, rerun.memories), (0, 0, 0));
+    assert_eq!(sent.lock().expect("sent").len(), 1);
+    assert_eq!(job_state(&mut f, evidence), terminal);
+    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
+    assert_eq!(d01_counts(&mut f), D01_COMMITTED);
+    println!(
+        "D01S rollback={rollback} evidence={evidence} job={terminal:?} outbox=DONE rerun_sends=0 snapshot={snapshot}"
+    );
+    snapshot
+}
+
+fn d01_receipt(
+    f: &mut Fixture,
+    evidence: Uuid,
+    job: Uuid,
+    commit_seq: i64,
+    send: &ScriptedSend,
+) -> Json {
+    let receipt = f.admin.query_one(
+        "SELECT jsonb_build_object( \
+             'input', jsonb_build_array(e.reasoning_domain_id, encode(e.payload_sha256,'hex'), e.occurred_at, \
+                 r.processor_kind,r.processor_version,r.model_provider,r.model_id,r.model_revision, \
+                 r.prompt_version,r.prompt_hash,r.parser_version,r.profile_version), \
+             'memory', jsonb_build_array(m.content,m.memory_type,m.authority_class,m.epistemic_status, \
+                 m.visibility_class,me.role,me.ordinal,me.grounding_mode,me.recorded_version), \
+             'observation', jsonb_build_array(o.content,encode(o.payload_sha256,'hex'),encode(o.source_revision,'hex')), \
+             'output', jsonb_build_array(r.output_count,encode(r.output_digest,'hex')), \
+             'ledger', jsonb_build_array(l.purpose,l.model,l.binding_version,l.route_policy_version,l.profile_version, \
+                 l.billing_responsibility,l.status,l.input_tokens,l.output_tokens,l.billable_tokens, \
+                 l.estimated_cost,l.actual_cost,d.outcome,c.attempt,c.claim_generation)), \
+             encode(d.payload_sha256,'hex'), encode(r.source_hash,'hex'), r.context_snapshot_seq \
+         FROM private.evidence_objects e \
+         JOIN private.processing_runs r USING (tenant_id,evidence_id) \
+         JOIN private.memory_evidence me ON me.evidence_id=e.evidence_id \
+         JOIN private.memory_records m ON m.tenant_id=e.tenant_id AND m.memory_id=me.memory_id \
+         JOIN private.observations o ON o.tenant_id=e.tenant_id AND o.evidence_id=e.evidence_id \
+             AND o.processing_run_id=r.processing_run_id AND o.memory_id=m.memory_id \
+         JOIN ops.distill_calls c ON c.tenant_id=e.tenant_id AND c.job_id=$2 \
+         JOIN ops.model_call_ledger l ON l.tenant_id=c.tenant_id AND l.model_call_id=c.model_call_id \
+         JOIN ops.data_disclosures d ON d.tenant_id=l.tenant_id AND d.model_call_id=l.model_call_id \
+         WHERE e.evidence_id=$1 AND r.completed_at IS NOT NULL AND d.finalized_at IS NOT NULL",
+        &[&evidence, &job],
+    ).expect("one completed Evidence→Memory→call receipt");
+    let mut snapshot: Json = receipt.get(0);
+    let disclosure_hash: String = receipt.get(1);
+    let source_hash: String = receipt.get(2);
+    assert_eq!(receipt.get::<_, i64>(3), commit_seq);
+    assert_eq!(send.url, MINIMAX_CHAT_URL);
+    assert_eq!(send.request_sha256, disclosure_hash);
+    assert_eq!(send.status, Some(200));
+    assert_eq!(
+        snapshot["memory"][0]["key_claim"],
+        "Health endpoint before traffic."
+    );
+    assert_eq!(snapshot["memory"][4], "WORKSPACE_SHARED");
+    assert_eq!(
+        snapshot["observation"][0]["content"],
+        snapshot["memory"][0]["key_claim"]
+    );
+    assert_eq!(snapshot["observation"][2], snapshot["input"][1]);
+    assert_eq!(
+        snapshot["ledger"],
+        serde_json::json!([
+            "PRIVATE_DISTILL_TEXT",
+            MINIMAX_MODEL,
+            1,
+            1,
+            1,
+            "USER",
+            "SUCCEEDED",
+            10,
+            5,
+            10,
+            null,
+            null,
+            "SUCCESS",
+            1,
+            1
+        ])
+    );
+    snapshot["request_sha256"] = disclosure_hash.into();
+    snapshot["reply_sha256"] = hex::encode(Sha256::digest(TOOL_CHANNEL_CONTENT_ANSWER)).into();
+    println!(
+        "D01S evidence={evidence} context_snapshot_seq={commit_seq} source_hash={source_hash}"
+    );
+    snapshot
+}
+
+fn d03_user_enabled(f: &mut Fixture, enabled: bool) {
+    f.admin
+        .execute(
+            "INSERT INTO control.memory_automation_policies(tenant_id,user_id,auto_distill_enabled) \
+             VALUES ($1,$2,$3) ON CONFLICT (tenant_id,user_id) \
+             DO UPDATE SET auto_distill_enabled = EXCLUDED.auto_distill_enabled",
+            &[&f.tenant_id, &f.user_id, &enabled],
+        )
+        .expect("fixture owner's automation policy");
+}
+
+fn d03_profile_enabled(f: &mut Fixture, enabled: bool) {
+    let changed = f
+        .admin
+        .execute(
+            "UPDATE control.reasoning_profiles SET enabled = $2 WHERE tenant_id = $1",
+            &[&f.tenant_id, &enabled],
+        )
+        .expect("fixture profile administrative state");
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn d03_scheduler_does_not_enqueue_disabled_distill() {
+    let Some(mut f) = setup_db("d03_scheduler_does_not_enqueue_disabled_distill") else {
+        return;
+    };
+    d03_user_enabled(&mut f, false);
+    d03_assert_no_enqueue(&mut f, "owner disabled auto distill");
+
+    d03_user_enabled(&mut f, true);
+    d03_profile_enabled(&mut f, false);
+    d03_assert_no_enqueue(&mut f, "operator disabled the profile");
+
+    d03_profile_enabled(&mut f, true);
+    let (allowed, _, _) = seed_evidence_in_state(
+        &mut f,
+        EVIDENCE_TEXT,
+        "AuthenticatedAgent",
+        "ISSUED",
+        true,
+        None,
+    );
+    let job = job_of(&mut f, allowed);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let report = run_pass(&rt, &f, &provider, "d03-allowed");
+    let observed = observe(&mut f, allowed);
+    let sends = sent.lock().expect("sent").len();
+    assert_eq!((report.completed, sends, observed.ledger.rows), (1, 1, 1));
+    assert_eq!(observed.outbox_status, "DONE");
+    assert_eq!(observed.disclosure_outcomes, ["SUCCESS"]);
+    println!(
+        "D03 allowed: job={job} completed=1 transport={sends} ledger={}",
+        observed.ledger.rows
+    );
+}
+
+fn d03_assert_no_enqueue(f: &mut Fixture, case: &str) {
+    let (evidence, _, _) =
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true, None);
+    let receipt = f.admin.query_one(
+        "SELECT (SELECT count(*) FROM ops.jobs WHERE tenant_id = $2 AND job_type = 'DERIVED_DISTILL' \
+                  AND payload->>'evidence_id' = $1::uuid::text), status, distill_schedule_result \
+         FROM ops.outbox WHERE evidence_id = $1 AND tenant_id = $2 AND event_type = 'EVIDENCE_ACCEPTED'",
+        &[&evidence, &f.tenant_id],
+    ).expect("outbox scheduling receipt");
+    assert_eq!(
+        receipt.get::<_, i64>(0),
+        0,
+        "D03 scheduler enqueued a disabled job: {case}"
+    );
+    assert_eq!(receipt.get::<_, String>(1), "DONE", "{case}");
+    assert_eq!(receipt.get::<_, String>(2), "SKIP_DISABLED", "{case}");
+    println!("D03 scheduler: {case}, jobs=0 outbox=DONE result=SKIP_DISABLED");
+}
+
+#[test]
+fn d03_worker_rechecks_policy_after_claim() {
+    for revoke_profile in [false, true] {
+        let Some(mut f) = setup_db("d03_worker_rechecks_policy_after_claim") else {
+            return;
+        };
+        d03_assert_claimed_revocation(&mut f, revoke_profile);
+    }
+}
+
+fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
+    use humaux_application::distill_execution::{Dispatcher, DistillJobPort, JobOutcome, work_job};
+
+    let (evidence, _, _) =
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true, None);
+    let job = job_of(f, evidence);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let pool = private_pool(&rt, f);
+    let config = dispatch_config("d03-revocation", 30.0);
+    let providers = routes(&provider);
+    let runtime = distill_lane::distill_runtime(&pool, &providers, contribution_config(), &config)
+        .expect("Distill runtime");
+    let dispatcher = Dispatcher {
+        runtime: &runtime,
+        sleep_until: |deadline| Box::pin(tokio::time::sleep_until(deadline.into())),
+        retry_jitter: || 1.0,
+        dispatch: &config,
+    };
+    let claim = rt
+        .block_on(runtime.claim(&config))
+        .expect("claim")
+        .expect("job due");
+    assert_eq!(claim.job_id, job);
+    assert_eq!(job_state(f, evidence).0, "PROCESSING");
+    let before = distill_ledger_count(f);
+    let (case, refusal) = if revoke_profile {
+        d03_profile_enabled(f, false);
+        (
+            "operator disabled the profile after claim",
+            "reasoning route not admitted",
+        )
+    } else {
+        d03_user_enabled(f, false);
+        (
+            "owner withdrew automation permission after claim",
+            "DISTILL_DISABLED",
+        )
+    };
+    let mut attempt = claim.attempt;
+    let mut report = DistillDispatchReport::default();
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs_f64(config.hard_deadline_seconds);
+    let settled = rt
+        .block_on(work_job(
+            &dispatcher,
+            &claim,
+            &DistillLease::of(&claim, &config.lease_owner),
+            deadline,
+            &mut attempt,
+            &mut String::new(),
+            &mut report,
+        ))
+        .expect("settle claimed work");
+    let delta = (
+        sent.lock().expect("sent").len(),
+        distill_ledger_count(f) - before,
+    );
+    assert_eq!(
+        delta,
+        (0, 0),
+        "D03 revoked claim added transport or ledger: {case}"
+    );
+    assert_eq!(settled.outcome, JobOutcome::NotReady, "{case}");
+    assert_eq!(settled.class, Some(refusal), "{case}");
+    assert_eq!((attempt, report.attempts), (0, 0), "{case}");
+    println!(
+        "D03 worker: {case}, job={job} generation={} transport=0 ledger=0",
+        claim.claim_generation
+    );
+}
+
+fn distill_ledger_count(f: &mut Fixture) -> i64 {
+    f.admin
+        .query_one(
+            "SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id = $1",
+            &[&f.tenant_id],
+        )
+        .expect("ledger count for fixture tenant")
+        .get(0)
+}
+
 /// ADR-0058 R9 (main-line ruling after chain run 2): on the tool channel, a reply with no tool call
 /// whose `content` is a valid answer object goes through the same ADR-0048 parser and is accepted
 /// on the first call — no re-ask, the memory written, `channel_fallback=1` on the dispatch line.
@@ -3729,6 +4729,8 @@ fn forgotten_evidence_finishes_without_provider_call() {
         "forgotten fixture",
         "AuthenticatedAgent",
         "TOMBSTONED",
+        false,
+        None,
     );
     let provider = FakeProvider::new(vec![]);
     let rt = tokio::runtime::Runtime::new().expect("rt");

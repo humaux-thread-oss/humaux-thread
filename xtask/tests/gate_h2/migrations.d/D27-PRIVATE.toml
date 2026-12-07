@@ -1,0 +1,6 @@
+[[migration]]
+card = "M01-5-D27-PRIVATE / H2-065"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the role-checked private worker pool connector into the shared RPC and Distill bootstrap, probe, and readiness."
+old = { site = ["bins/private-worker/src/main.rs", "connect_pool", "humaux-private-worker/bin []", "body.s4.c0.n1", "call"], symbol = "humaux_adapters::postgres::PrivateWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::PrivateWorkerPoolConnector::connect", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::PrivateWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }

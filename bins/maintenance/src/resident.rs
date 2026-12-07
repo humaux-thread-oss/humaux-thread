@@ -4,7 +4,7 @@
 //! Depends-on: crates=[humaux-telemetry, serde_json, tokio]; services=[HTTP(loopback)]; env=[CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA,
 //!   HUMAUX_MIGRATOR_PG_DSN];
 //!   modules=[telemetry::degrade, telemetry::metrics, maintenance::main]
-//! Called-by: [maintenance::bootstrap, maintenance::health_serve, maintenance::serve]
+//! Called-by: [maintenance::bootstrap, maintenance::dr_serve, maintenance::health_serve, maintenance::serve]
 //! Invariants: [a resident mode whose environment defines HUMAUX_MIGRATOR_PG_DSN at all (even empty) exits 2 before
 //!   it installs a handler, reads a DSN or binds a port, and never reads or prints the value; both signal handlers
 //!   are installed before any work; a failed or stale last outcome answers 503 with

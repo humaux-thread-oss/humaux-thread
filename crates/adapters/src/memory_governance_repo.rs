@@ -1,7 +1,7 @@
 //! `adapters::memory_governance_repo` — §36 `memory.supersede`, the first confirm-gated governance write (ADR-0018,
 //!   D-C).
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time, uuid]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, projection.stream_checkpoints, projection.stream_log] w=[private.memory_records] x=[ops.append_memory_lifecycle]]; env=[]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::memory_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::archive, application::confirm, application::correct, application::lifecycle_execution, application::supersede, domain::affect, domain::audit, domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::lifecycle, domain::memory, domain::subject, projection::stream]
-//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::operation_receipt, gateway::bootstrap, tests]
+//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::consolidate_repo, adapters::operation_receipt, gateway::bootstrap, tests]
 //! Invariants: [one role_gateway transaction: BMO reserve -> confirm token consume -> visibility -> successor rule ->
 //!   conditional UPDATE -> lifecycle ticket; the UPDATE's WHERE is the only status judge (0 rows = Conflict); any
 //!   failure rolls back everything; every status change carries a lifecycle ticket on the target's home stream
@@ -225,7 +225,10 @@ fn status(wire: &str) -> Result<AuthorityStatus, ErrorCode> {
 /// Pure input contract: the claim must be this operation on exactly this (target, successor)
 /// pair, the stream family must be the caller's tenant, and the success audit must describe
 /// exactly this operation as an executed write (never carrying the mint tag).
-fn validate(auth: &AuthorizationScope, request: &SupersedeRequest) -> Result<(), ErrorCode> {
+pub(crate) fn validate(
+    auth: &AuthorizationScope,
+    request: &SupersedeRequest,
+) -> Result<(), ErrorCode> {
     if auth.tenant_id().0.is_nil() || auth.principal().0.is_nil() || auth.user_id().is_none() {
         return Err(ErrorCode::Unauthorized);
     }
@@ -478,8 +481,6 @@ impl ConfirmationNotePort for RuntimeDbPool {
 }
 
 /// D-C, atomically. See the module doc for the step order.
-#[allow(clippy::too_many_lines)]
-// one confirmed supersede transaction read top to bottom; ADR-0067 D-J's note refusal is its first step
 /// Only the composition root supplies the trusted [quota port](QuotaReservationPort).
 pub async fn supersede_atomically(
     pool: &RuntimeDbPool,
@@ -490,10 +491,25 @@ pub async fn supersede_atomically(
     validate(auth, &request)?;
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    confirm_token_repo::set_authorization_local(&mut txn, auth).await?;
+    let outcome = supersede_in_txn(&mut txn, quota, auth, request).await?;
+    // A COMMIT error cannot establish rollback (§34.0.1); the caller reports retryable.
+    txn.commit()
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn supersede_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    quota: &dyn QuotaReservationPort,
+    auth: &AuthorizationScope,
+    request: SupersedeRequest,
+) -> Result<SupersedeOutcome, ErrorCode> {
+    confirm_token_repo::set_authorization_local(txn, auth).await?;
     // ADR-0067 D-J (G26): neither operand may be a note.
     if any_note_in_txn(
-        &mut txn,
+        txn,
         auth.tenant_id().0,
         &[request.target.0, request.successor.0],
     )
@@ -504,7 +520,7 @@ pub async fn supersede_atomically(
 
     let reservation = quota
         .reserve(
-            &mut txn,
+            txn,
             auth,
             request.request_id,
             OP.operation_key(),
@@ -517,25 +533,24 @@ pub async fn supersede_atomically(
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
     request_guard_repo::audit_event_insert_in_txn(
-        &mut txn,
+        txn,
         AuditTenant::Authenticated(auth),
         &quota_audit,
     )
     .await?;
 
     // Token first: a replayed/expired/misbound token must never reach the row lookup.
-    confirm_token_repo::consume_in_txn(&mut txn, auth, &request.claim).await?;
+    confirm_token_repo::consume_in_txn(txn, auth, &request.claim).await?;
 
-    let successor_status =
-        successor_status(&mut txn, auth, request.target, request.successor).await?;
+    let successor_status = successor_status(txn, auth, request.target, request.successor).await?;
     humaux_application::supersede::check_pair(request.target, request.successor, successor_status)?;
 
     // The MEMORY_LIFECYCLE ticket and the append run before the arbiter UPDATE; a 0-row
     // UPDATE (already superseded / lost the concurrent race) rolls both back with the txn.
     let (stream_seq, commit_seq, _) =
-        issue_lifecycle_ticket(&mut txn, &request.stream, request.target).await?;
+        issue_lifecycle_ticket(txn, &request.stream, request.target).await?;
     let event_id = append_lifecycle_event(
-        &mut txn,
+        txn,
         auth,
         LifecycleOp::Supersede,
         Some(LifecycleReason::ExplicitSupersede),
@@ -562,39 +577,35 @@ pub async fn supersede_atomically(
     .bind(request.successor.0)
     .bind(auth.tenant_id().0)
     .bind(event_id)
-    .fetch_optional(&mut *txn)
+    .fetch_optional(&mut **txn)
     .await
     .map_err(db_error)?;
     let superseded_at = superseded_at.ok_or(ErrorCode::Conflict)?;
 
-    if !reservation.consume(&mut txn, auth).await? {
+    if !reservation.consume(txn, auth).await? {
         return Err(ErrorCode::Conflict);
     }
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaConsumed.as_str().to_owned();
     request_guard_repo::audit_event_insert_in_txn(
-        &mut txn,
+        txn,
         AuditTenant::Authenticated(auth),
         &quota_audit,
     )
     .await?;
     request_guard_repo::audit_event_insert_in_txn(
-        &mut txn,
+        txn,
         AuditTenant::Authenticated(auth),
         &request.finished_audit,
     )
     .await?;
     let finalized_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut *txn)
+        .fetch_one(&mut **txn)
         .await
         .map_err(db_error)?;
     if finalized_at >= reservation.expires_at() {
         return Err(ErrorCode::Conflict);
     }
-    // A COMMIT error cannot establish rollback (§34.0.1); the caller reports retryable.
-    txn.commit()
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
     Ok(SupersedeOutcome {
         superseded_at,
         stream_seq,
@@ -1913,6 +1924,23 @@ fn lifecycle_stream(stream: humaux_application::lifecycle_execution::LifecycleSt
         projection_version: stream.projection_version,
     }
 }
+pub(crate) fn supersede_request(
+    command: humaux_application::lifecycle_execution::SupersedeRequest,
+) -> Result<SupersedeRequest, ErrorCode> {
+    let (audit, claim) = lifecycle_parts(command.finished_audit, command.claim)?;
+    Ok(SupersedeRequest {
+        request_id: command.request_id,
+        request_fingerprint: command.request_fingerprint,
+        reservation_ttl: command.reservation_ttl,
+        target: command.target,
+        successor: command.successor,
+        stream: lifecycle_stream(command.stream),
+        claim,
+        finished_audit: audit,
+        undo_window: command.undo_window,
+    })
+}
+
 #[async_trait::async_trait]
 impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecycleStore<'_> {
     async fn supersede(
@@ -1920,24 +1948,7 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
         auth: &AuthorizationScope,
         command: humaux_application::lifecycle_execution::SupersedeRequest,
     ) -> Result<SupersedeOutcome, ErrorCode> {
-        let (audit, claim) = lifecycle_parts(command.finished_audit, command.claim)?;
-        supersede_atomically(
-            self.pool,
-            self.quota,
-            auth,
-            SupersedeRequest {
-                request_id: command.request_id,
-                request_fingerprint: command.request_fingerprint,
-                reservation_ttl: command.reservation_ttl,
-                target: command.target,
-                successor: command.successor,
-                stream: lifecycle_stream(command.stream),
-                claim,
-                finished_audit: audit,
-                undo_window: command.undo_window,
-            },
-        )
-        .await
+        supersede_atomically(self.pool, self.quota, auth, supersede_request(command)?).await
     }
     async fn restore(
         &self,

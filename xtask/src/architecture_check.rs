@@ -1,7 +1,7 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
 //! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh), subprocess(shasum)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER, RUNNER_TEMP]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
-//! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
+//! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff a blocking sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
 //! dep-map: allow table-undeclared — the G-M23-3 / G-M23-3b fixtures name schema objects in strings
 //!
@@ -733,10 +733,14 @@ pub fn scan_outcome_fallback_violations(display_path: &str, source: &str) -> Vec
 
 // Private syntax implementation shared by rule1 and rule3 through the public scanner.
 mod outcome_fallback {
+    use super::{DEGRADE_HOME, HexRefs, hex_imports, hex_test_attrs};
     use syn::{
+        ext::IdentExt,
         parse::Parser,
         visit::{self, Visit},
     };
+
+    const CANONICAL: [&str; 3] = ["humaux_telemetry", "degrade", "abstain"];
 
     #[derive(Default)]
     struct SignatureScope(bool);
@@ -758,9 +762,6 @@ mod outcome_fallback {
     fn named(expr: &syn::Expr, name: &str) -> bool {
         matches!(expr, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == name))
     }
-    fn abstain(expr: &syn::Expr) -> bool {
-        matches!(expr, syn::Expr::Call(c) if named(&c.func, "abstain"))
-    }
     fn empty_value(expr: &syn::Expr) -> bool {
         named(expr, "None")
             || matches!(expr, syn::Expr::Call(c)
@@ -773,8 +774,55 @@ mod outcome_fallback {
         in_abstain: bool,
         hits: std::collections::BTreeSet<usize>,
         unknown: std::collections::BTreeSet<usize>,
+        bindings: Option<HexRefs>,
+        definitions: Vec<usize>,
     }
     impl Scanner {
+        fn abstain(&self, expr: &syn::Expr) -> bool {
+            let Some(bindings) = &self.bindings else {
+                return named(expr, "abstain");
+            };
+            let syn::Expr::Path(path) = expr else {
+                return false;
+            };
+            if path.qself.is_some() {
+                return false;
+            }
+            let parts: Vec<_> = path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.unraw().to_string())
+                .collect();
+            let absolute = path.path.leading_colon.is_some();
+            (!absolute
+                && parts == ["abstain"]
+                && bindings.scope == CANONICAL[..2]
+                && !bindings.locals.contains_key("abstain")
+                && !bindings.aliases.contains_key("abstain"))
+                || bindings.resolve_path(&parts, absolute) == CANONICAL
+        }
+
+        fn items(&mut self, items: &[syn::Item]) {
+            for item in items {
+                let (Some(bindings), syn::Item::Use(item)) = (&mut self.bindings, item) else {
+                    continue;
+                };
+                if hex_test_attrs(&item.attrs) {
+                    continue;
+                }
+                let mut imports = Vec::new();
+                hex_imports(&item.tree, Vec::new(), &mut imports);
+                for (name, path) in imports {
+                    let path = bindings.resolve_path(&path, item.leading_colon.is_some());
+                    bindings.aliases.insert(name, path);
+                }
+            }
+            for item in items {
+                self.visit_item(item);
+            }
+        }
+
         fn hit(&mut self, span: proc_macro2::Span) {
             if self.active && !self.in_abstain {
                 self.hits.insert(span.start().line);
@@ -829,12 +877,84 @@ mod outcome_fallback {
             let old = (self.active, self.in_abstain);
             self.active = scoped(sig);
             self.in_abstain = false;
+            let locals = self
+                .bindings
+                .as_ref()
+                .map(|bindings| bindings.locals.clone());
+            for arg in &sig.inputs {
+                if let syn::FnArg::Typed(arg) = arg
+                    && locals.is_some()
+                {
+                    self.visit_pat(&arg.pat);
+                }
+            }
             self.visit_block(block);
+            if let Some((bindings, locals)) = self.bindings.as_mut().zip(locals) {
+                bindings.locals = locals;
+            }
             (self.active, self.in_abstain) = old;
         }
     }
     impl<'ast> Visit<'ast> for Scanner {
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            let Some(bindings) = &mut self.bindings else {
+                visit::visit_item_mod(self, node);
+                return;
+            };
+            if let Some((_, items)) = &node.content
+                && !hex_test_attrs(&node.attrs)
+            {
+                bindings.scope.push(node.ident.unraw().to_string());
+                let aliases = std::mem::take(&mut bindings.aliases);
+                let locals = std::mem::take(&mut bindings.locals);
+                self.items(items);
+                let bindings = self.bindings.as_mut().expect("canonical scanner");
+                bindings.aliases = aliases;
+                bindings.locals = locals;
+                bindings.scope.pop();
+            }
+        }
+        fn visit_block(&mut self, node: &'ast syn::Block) {
+            let locals = self.bindings.as_mut().map(|bindings| {
+                let locals = bindings.locals.clone();
+                bindings.block_imports(node, |item| !hex_test_attrs(&item.attrs));
+                bindings.paths.clear();
+                locals
+            });
+            visit::visit_block(self, node);
+            if let Some((bindings, locals)) = self.bindings.as_mut().zip(locals) {
+                bindings.locals = locals;
+            }
+        }
+        fn visit_local(&mut self, node: &'ast syn::Local) {
+            if self.bindings.is_none() {
+                visit::visit_local(self, node);
+                return;
+            }
+            if let Some(init) = &node.init {
+                self.visit_expr(&init.expr);
+                if let Some((_, diverge)) = &init.diverge {
+                    self.visit_expr(diverge);
+                }
+            }
+            self.visit_pat(&node.pat);
+        }
+        fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+            if let Some(bindings) = &mut self.bindings {
+                let name = node.ident.unraw().to_string();
+                bindings.locals.insert(name.clone(), vec![name]);
+            }
+            visit::visit_pat_ident(self, node);
+        }
         fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+            if self.bindings.is_some() {
+                if hex_test_attrs(&node.attrs) {
+                    return;
+                }
+                if entry_signature(&node.sig) {
+                    self.definitions.push(node.sig.ident.span().start().line);
+                }
+            }
             self.body(&node.sig, &node.block);
         }
         fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -847,7 +967,10 @@ mod outcome_fallback {
         }
         fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
             if (node.method == "unwrap_or_default" || node.method == "unwrap_or")
-                && !node.args.iter().any(abstain)
+                && !node
+                    .args
+                    .iter()
+                    .any(|expr| matches!(expr, syn::Expr::Call(call) if self.abstain(&call.func)))
             {
                 self.hit(node.method.span());
             }
@@ -869,7 +992,7 @@ mod outcome_fallback {
                 );
             }
             let old = self.in_abstain;
-            self.in_abstain |= named(&node.func, "abstain");
+            self.in_abstain |= self.abstain(&node.func);
             visit::visit_expr_call(self, node);
             self.in_abstain = old;
         }
@@ -887,23 +1010,90 @@ mod outcome_fallback {
             }
         }
     }
+    fn entry_signature(signature: &syn::Signature) -> bool {
+        let named_type = |ty: &syn::Type, name: &str| matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name));
+        signature.ident.unraw() == "abstain"
+            && signature.inputs.len() == 2
+            && matches!(signature.inputs.first(), Some(syn::FnArg::Typed(arg)) if named_type(&arg.ty, "DegradeCode"))
+            && matches!(&signature.output, syn::ReturnType::Type(_, ty) if named_type(ty, "Outcome"))
+    }
+
     pub(super) fn scan(display_path: &str, source: &str) -> Vec<String> {
+        let (hits, _, _) = scan_file(display_path, source, None);
+        hits
+    }
+
+    pub(super) fn scan_canonical(
+        display_path: &str,
+        source: &str,
+    ) -> (Vec<String>, Vec<usize>, Option<usize>) {
+        let mut scope = vec!["other".into()];
+        if let Some(module) = display_path.strip_prefix("crates/telemetry/src/") {
+            scope[0] = "humaux_telemetry".into();
+            if module != "lib.rs" {
+                scope.extend(
+                    module
+                        .trim_end_matches(".rs")
+                        .trim_end_matches("/mod")
+                        .split('/')
+                        .map(str::to_owned),
+                );
+            }
+        }
+        scan_file(
+            display_path,
+            source,
+            Some(HexRefs {
+                scope,
+                paths: Vec::new(),
+                exports: Vec::new(),
+                aliases: Default::default(),
+                locals: Default::default(),
+            }),
+        )
+    }
+
+    fn scan_file(
+        display_path: &str,
+        source: &str,
+        bindings: Option<HexRefs>,
+    ) -> (Vec<String>, Vec<usize>, Option<usize>) {
         let file = match syn::parse_file(source) {
             Ok(file) => file,
             Err(error) => {
-                return vec![format!(
-                    "{display_path}:{}: coverage UNKNOWN: Rust parse error: {error}",
-                    error.span().start().line
-                )];
+                return (
+                    vec![format!(
+                        "{display_path}:{}: coverage UNKNOWN: Rust parse error: {error}",
+                        error.span().start().line
+                    )],
+                    Vec::new(),
+                    None,
+                );
             }
         };
+        let canonical = (display_path == DEGRADE_HOME)
+            .then(|| {
+                file.items.iter().find_map(|item| match item {
+                    syn::Item::Fn(func)
+                        if entry_signature(&func.sig)
+                            && !hex_test_attrs(&func.attrs)
+                            && matches!(func.vis, syn::Visibility::Public(_)) =>
+                    {
+                        Some(func.sig.ident.span().start().line)
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
         let mut scanner = Scanner {
             active: false,
             in_abstain: false,
             hits: Default::default(),
             unknown: Default::default(),
+            bindings,
+            definitions: Vec::new(),
         };
-        scanner.visit_file(&file);
+        scanner.items(&file.items);
         let mut violations: Vec<_> = scanner
             .hits
             .into_iter()
@@ -912,8 +1102,45 @@ mod outcome_fallback {
         violations.extend(scanner.unknown.into_iter().map(|line| {
             format!("{display_path}:{line}: coverage UNKNOWN: opaque macro fallback candidate")
         }));
-        violations
+        (violations, scanner.definitions, canonical)
     }
+}
+
+fn p2_arch_abstain(root: &Path) -> Verdict {
+    let mut found = false;
+    let mut findings = Vec::new();
+    for file in walk_files(root, &["rs"]) {
+        let path = display(root, &file);
+        if path == SELF_FILE || door_is_test_tree(&path) {
+            continue;
+        }
+        let source = match fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(error) => {
+                findings.push(format!("{path}: {error}"));
+                continue;
+            }
+        };
+        if path != DEGRADE_HOME && !source.contains("abstain") && !source.contains("Outcome") {
+            continue;
+        }
+        let (fallbacks, definitions, canonical) = outcome_fallback::scan_canonical(&path, &source);
+        found |= canonical.is_some();
+        for line in definitions
+            .into_iter()
+            .filter(|line| Some(*line) != canonical)
+        {
+            findings.push(format!("{path}:{line}: duplicate degrade entry; use humaux_telemetry::degrade::abstain ({DEGRADE_HOME})"));
+        }
+        findings.extend(fallbacks.into_iter().map(|site| format!(
+            "{site}: fallback outside the canonical abstain call chain; use humaux_telemetry::degrade::abstain"
+        )));
+    }
+    if !found {
+        findings.push(format!("{DEGRADE_HOME}: missing canonical public abstain(DegradeCode, T) -> Outcome<T>; restore humaux_telemetry::degrade::abstain here"));
+    }
+    findings.sort();
+    verdict_from_violations(findings)
 }
 
 /// §53.3 规则1: no `crates/**/*.rs` function returning `Outcome<_>` may fall back to a
@@ -1540,6 +1767,24 @@ fn dependency_rule_check(root: &Path) -> Verdict {
         Ok(json) => dependency_rule_from_metadata_json(&json),
         Err(e) => Verdict::Fail(vec![e]),
     }
+}
+
+fn p2_arch_domain_serde_json(root: &Path) -> Verdict {
+    let packages = match workspace_metadata_json(root).and_then(|json| metadata_packages(&json)) {
+        Ok(packages) => packages,
+        Err(error) => return Verdict::Fail(vec![error]),
+    };
+    let mut findings = Vec::new();
+    check_package_deps(
+        &packages,
+        "humaux-domain",
+        &["serde_json"],
+        |_| false,
+        &mut findings,
+    );
+    verdict_from_violations(findings.into_iter().map(|finding| format!(
+        "crates/domain/Cargo.toml: {finding}; parse JSON in the owning application or adapter boundary (NORMALIZE precedent: application::remember, #805)"
+    )).collect())
 }
 
 // ============================================================================
@@ -6555,11 +6800,11 @@ fn direction_h3c_startup_facts(
         }
         let point = match (fields[5], fields[9], fields[19]) {
             (
-                "bins/gateway/src/main.rs:161:33",
+                "bins/gateway/src/main.rs:116:33",
                 "method",
                 "humaux_gateway::bootstrap::GatewayBootstrap::build",
             ) => "build",
-            ("bins/gateway/src/main.rs:184:20", "call", "tokio::net::TcpListener::bind") => {
+            ("bins/gateway/src/main.rs:139:20", "call", "tokio::net::TcpListener::bind") => {
                 "listener"
             }
             _ => continue,
@@ -6913,12 +7158,12 @@ fn direction_h2_apply(
         } else {
             let async_serve =
                 kind == DirectionRegistration::WiringItem && (wiring || deferred) && startup;
-            let guard_factory = kind == DirectionRegistration::WiringItem
+            let maintenance_factory = kind == DirectionRegistration::WiringItem
                 && wiring
-                && direction_h3c_guard_factory(compiler) == Some((true, true));
+                && direction_h2_maintenance_factory(&key, compiler);
             legacy
                 || async_serve
-                || guard_factory
+                || maintenance_factory
                 || direction_h2_native_use(
                     root,
                     compiler,
@@ -6948,6 +7193,56 @@ fn direction_h2_apply(
             "unproved-associated-call",
         ));
         println!("compiler-decision\t{row}");
+    }
+}
+
+fn direction_h2_maintenance_factory(key: &[&str; 5], compiler: &serde_json::Value) -> bool {
+    if let Some((guard, port)) = direction_h3c_guard_factory(compiler) {
+        return guard && port;
+    }
+    let [
+        "bins/maintenance/src/bootstrap.rs",
+        item,
+        "humaux-maintenance/bin []",
+        _,
+        "call",
+    ] = *key
+    else {
+        return false;
+    };
+    let native = &compiler["native"];
+    if native[24] != "-" {
+        return false;
+    }
+    match (item, compiler["registration_symbol"].as_str().unwrap_or("")) {
+        (
+            "bootstrap::Qdrant::activation_port",
+            "humaux_adapters::retrieval_provisioning::workspace_activation_port",
+        ) => {
+            native[30] == native[0]
+                && native[35]
+                    == "humaux_application::operator_provisioning::WorkspaceActivationPort"
+        }
+        (
+            "bootstrap::reasoning_routes",
+            "humaux_adapters::reasoning_route_onboarding::operator_route_port",
+        ) => {
+            native[30] == native[0]
+                && native[35] == "humaux_application::reasoning_route_admin::ReasoningRoutePort"
+        }
+        (
+            "bootstrap::qdrant",
+            "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face",
+        )
+        | ("bootstrap::drill_target", "humaux_adapters::rebuild::drill_qdrant_face") => {
+            native[59]
+                == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
+        }
+        (
+            "bootstrap::DrillTarget::closed_pass",
+            "humaux_adapters::rebuild::drill_recovery_inputs",
+        ) => native[59] == "core::result::Result<humaux_adapters::rebuild::ClosedDeps>",
+        _ => false,
     }
 }
 
@@ -8397,7 +8692,7 @@ fn magic_name_branch(source: &str, start: usize, end: usize) -> bool {
 
 /// §78.1: mechanical URL/host/model/provider patterns; G-M04-1 exclusively owns catalogue keys and numeric quotas.
 // ponytail: text patterns cannot resolve macros, named constants, aliases or arbitrary model names; use token/semantic analysis
-// if review finds such escapes. TTL/threshold numbers require ConfigEntry/config-check (M01 D7), not numeric grep.
+// if review finds such escapes. Unlabelled numbers require ConfigEntry/config-check (M01 D7), not numeric grep.
 fn magic_literal_hits(path: &str, source: &str, plans: &BTreeSet<String>) -> Vec<(String, String)> {
     let source = magic_production(source);
     let bytes = source.as_bytes();
@@ -8459,6 +8754,62 @@ fn magic_literal_hits(path: &str, source: &str, plans: &BTreeSet<String>) -> Vec
     hits
 }
 
+fn magic_business_constant_hits(path: &str, source: &str) -> Result<Vec<String>, String> {
+    use syn::visit::{self, Visit};
+
+    #[derive(Default)]
+    struct Constants(Vec<(String, usize)>);
+    impl<'ast> Visit<'ast> for Constants {
+        fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+            let name = node.ident.to_string();
+            let suffix = |suffix: &str| name == suffix || name.ends_with(&format!("_{suffix}"));
+            let integer = |expr: &syn::Expr| matches!(expr, syn::Expr::Lit(value) if matches!(value.lit, syn::Lit::Int(_)));
+            let duration = |expr: &syn::Expr| {
+                let syn::Expr::Call(call) = expr else {
+                    return false;
+                };
+                let syn::Expr::Path(path) = &*call.func else {
+                    return false;
+                };
+                let mut parts = path.path.segments.iter().rev();
+                parts
+                    .next()
+                    .is_some_and(|part| part.ident == "from_secs" || part.ident == "from_millis")
+                    && parts.next().is_some_and(|part| part.ident == "Duration")
+                    && call.args.len() == 1
+                    && integer(&call.args[0])
+            };
+            let ttl = ["TTL_SECONDS", "TTL_SECS", "TTL_MS"]
+                .into_iter()
+                .any(suffix)
+                && integer(&node.expr)
+                || suffix("TTL") && duration(&node.expr);
+            let kind = if ttl {
+                Some("TTL")
+            } else if ["MODEL", "MODEL_ID", "MODEL_NAME"].into_iter().any(suffix)
+                && matches!(&*node.expr, syn::Expr::Lit(value) if matches!(value.lit, syn::Lit::Str(_)))
+            {
+                Some("model")
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.0
+                    .push((format!("{name} ({kind})"), node.ident.span().start().line));
+            }
+            visit::visit_item_const(self, node);
+        }
+    }
+
+    let file =
+        syn::parse_file(&magic_production(source)).map_err(|error| format!("{path}: {error}"))?;
+    let mut constants = Constants::default();
+    constants.visit_file(&file);
+    Ok(constants.0.into_iter().map(|(name, line)| format!(
+        "{path}:line {line}: hard-coded {name}; read the Typed Config Registry / Policy at the application boundary"
+    )).collect())
+}
+
 /// G-M01-11 (§78.1): strict input reads; a missing catalogue/source tree is a failure, never not_applicable.
 pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>, String> {
     let catalogue = fs::read_to_string(root.join(M04_CATALOGUE_FILE))
@@ -8467,6 +8818,15 @@ pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>,
     if plans.is_empty() {
         return Err(format!("{M04_CATALOGUE_FILE}: no plan keys"));
     }
+    scan_magic_sources(root, |path, source| {
+        Ok(magic_literal_hits(path, source, &plans))
+    })
+}
+
+fn scan_magic_sources<T>(
+    root: &Path,
+    scan: impl Fn(&str, &str) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
     let paths =
         m03_2_code_files(root, &root.join("crates")).map_err(|e| format!("crates/: {e}"))?;
     let mut scanned = 0;
@@ -8478,7 +8838,7 @@ pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>,
         }
         let source = fs::read_to_string(&path).map_err(|e| format!("{disp}: {e}"))?;
         scanned += 1;
-        hits.extend(magic_literal_hits(&disp, &source, &plans));
+        hits.extend(scan(&disp, &source)?);
     }
     if scanned == 0 {
         return Err("crates/: no runtime Rust source scanned".into());
@@ -8496,6 +8856,25 @@ fn m01_7_magic_literal_ratchet(root: &Path) -> Verdict {
     match reds {
         Ok(reds) if reds.is_empty() => Verdict::Pass,
         Ok(reds) => Verdict::Fail(reds),
+        Err(error) => Verdict::Fail(vec![error]),
+    }
+}
+
+fn p2_arch_business_constants(root: &Path) -> Verdict {
+    let findings = scan_magic_sources(root, |path, source| {
+        if matches!(
+            path.split('/').nth(1),
+            Some("application" | "domain" | "retrieval")
+        ) && source.contains("const")
+            && (source.contains("TTL") || source.contains("MODEL"))
+        {
+            magic_business_constant_hits(path, source)
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    match findings {
+        Ok(hits) => verdict_from_violations(hits),
         Err(error) => Verdict::Fail(vec![error]),
     }
 }
@@ -13865,6 +14244,873 @@ fn report(name: &str, verdict: &Verdict) -> bool {
         }
     }
 }
+
+const P2_TEST_REPORT: &str =
+    "TEXT-AUDIT P2-TEST report-only (test bodies and new lint suppressions)";
+
+const P2_TEST_APPROVED_SUPPRESSIONS: &[(&str, usize, &str, &str)] = &[];
+
+fn p2_test_literal(expr: &syn::Expr) -> Option<(&'static str, String)> {
+    let syn::Expr::Lit(expr) = expr else {
+        return None;
+    };
+    match &expr.lit {
+        syn::Lit::Bool(value) => Some(("bool", value.value.to_string())),
+        syn::Lit::Int(value) => Some(("int", value.base10_digits().to_owned())),
+        syn::Lit::Str(value) => Some(("str", value.value())),
+        syn::Lit::Char(value) => Some(("char", value.value().to_string())),
+        _ => None,
+    }
+}
+
+fn p2_test_tautology(mac: &syn::Macro) -> bool {
+    use syn::{Expr, Token, punctuated::Punctuated};
+    let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    let mut args = args.iter();
+    let Some(left) = args.next().and_then(p2_test_literal) else {
+        return false;
+    };
+    match mac
+        .path
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .as_deref()
+    {
+        Some("assert") => left.0 == "bool" && left.1 == "true",
+        Some(op @ ("assert_eq" | "assert_ne")) => args
+            .next()
+            .and_then(p2_test_literal)
+            .is_some_and(|right| left.0 == right.0 && (left.1 == right.1) == (op == "assert_eq")),
+        _ => false,
+    }
+}
+
+fn p2_test_suppressions(meta: &syn::Meta) -> Vec<String> {
+    use syn::{Meta, Token, punctuated::Punctuated};
+    let Meta::List(list) = meta else {
+        return Vec::new();
+    };
+    let Ok(args) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return Vec::new();
+    };
+    if list.path.is_ident("cfg_attr") {
+        return args.iter().skip(1).flat_map(p2_test_suppressions).collect();
+    }
+    if list.path.is_ident("allow") || list.path.is_ident("expect") {
+        return args
+            .iter()
+            .filter_map(|arg| match arg {
+                Meta::Path(path) => Some(
+                    path.segments
+                        .iter()
+                        .map(|part| part.ident.to_string())
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                ),
+                _ => None,
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn p2_test_source(
+    path: &str,
+    source: &str,
+    touched: &BTreeSet<usize>,
+) -> Result<Vec<String>, String> {
+    use syn::visit::{self, Visit};
+
+    struct Check<'a> {
+        path: &'a str,
+        touched: &'a BTreeSet<usize>,
+        test: Option<String>,
+        issues: Vec<String>,
+    }
+    impl Check<'_> {
+        fn issue(&mut self, start: proc_macro2::Span, end: proc_macro2::Span, reason: &str) {
+            let line = start.start().line;
+            if self.touched.range(line..=end.end().line).next().is_some() {
+                self.issues.push(format!("{}:{line}: {reason}", self.path));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Check<'_> {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            let previous = self.test.take();
+            if item.attrs.iter().any(|attribute| attribute.path().is_ident("test")
+                || matches!(attribute.path().segments.last(), Some(segment) if segment.ident == "test"
+                    && attribute.path().segments.first().is_some_and(|prefix| prefix.ident == "tokio" || prefix.ident == "async_std")))
+            {
+                let name = item.sig.ident.to_string();
+                if item.block.stmts.is_empty() {
+                    self.issue(item.attrs[0].pound_token.span, item.block.brace_token.span.close(), &format!("{name}: empty test body; exercise the real path and assert its observed result"));
+                }
+                self.test = Some(name);
+            }
+            visit::visit_item_fn(self, item);
+            self.test = previous;
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if let Some(name) = &self.test
+                && p2_test_tautology(mac)
+            {
+                self.issue(mac.path.segments[0].ident.span(), mac.delimiter.span().close(), &format!("{name}: always-true literal assertion; assert a result from the path under test"));
+            }
+            visit::visit_macro(self, mac);
+        }
+
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            for lint in p2_test_suppressions(&attribute.meta) {
+                let start = attribute.pound_token.span;
+                let line = start.start().line;
+                if P2_TEST_APPROVED_SUPPRESSIONS.iter().any(
+                    |&(path, approved_line, approved_lint, authority)| {
+                        path == self.path
+                            && approved_line == line
+                            && approved_lint == lint
+                            && !authority.is_empty()
+                    },
+                ) {
+                    continue;
+                }
+                self.issue(start, attribute.bracket_token.span.close(), &format!("new allow/expect for {lint}; fix the lint or obtain a named authorization for this site"));
+            }
+        }
+    }
+
+    let syntax = syn::parse_file(source)
+        .map_err(|error| format!("{path}: cannot parse Rust source: {error}"))?;
+    let mut check = Check {
+        path,
+        touched,
+        test: None,
+        issues: Vec::new(),
+    };
+    check.visit_file(&syntax);
+    Ok(check.issues)
+}
+
+fn p2_test_diff(root: &Path, base: &str) -> Result<Verdict, String> {
+    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "expected the full comparison SHA from contract-impact --print-base".to_owned(),
+        );
+    }
+    let git_diff = |args: &[&str]| -> Result<String, String> {
+        // dep: subprocess(git) — read only the changed Rust files and their new line ranges.
+        let output = Command::new("git")
+            .current_dir(root)
+            .arg("diff")
+            .args(["--no-ext-diff", "--no-textconv"])
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "git diff failed against {base}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let paths = git_diff(&[
+        "--name-only",
+        "-z",
+        "--diff-filter=AMR",
+        base,
+        "HEAD",
+        "--",
+        "*.rs",
+    ])?;
+    if paths.is_empty() {
+        return Ok(Verdict::NotApplicable("changed Rust source".to_owned()));
+    }
+    let mut issues = Vec::new();
+    for path in paths.split_terminator('\0') {
+        let diff = git_diff(&["--unified=0", base, "HEAD", "--", path])?;
+        let mut touched = BTreeSet::new();
+        for range in diff.lines().filter_map(|line| {
+            line.strip_prefix("@@ ")?
+                .split_whitespace()
+                .nth(1)?
+                .strip_prefix('+')
+        }) {
+            let (start, len) = range.split_once(',').unwrap_or((range, "1"));
+            let start = start
+                .parse::<usize>()
+                .map_err(|error| error.to_string())?
+                .max(1);
+            let len = len
+                .parse::<usize>()
+                .map_err(|error| error.to_string())?
+                .max(1);
+            touched.extend(start..start + len);
+        }
+        let source =
+            fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+        issues.extend(p2_test_source(path, &source, &touched)?);
+    }
+    Ok(if issues.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(issues)
+    })
+}
+
+fn p2_arch_reports(root: &Path) -> [(&'static str, Verdict); 3] {
+    [
+        (
+            "TEXT-AUDIT P2-ARCH report-only (§53.1 canonical abstain and §53.3 call chain)",
+            p2_arch_abstain(root),
+        ),
+        (
+            "TEXT-AUDIT P2-ARCH report-only (NORMALIZE / #805 Domain serde_json dependency)",
+            p2_arch_domain_serde_json(root),
+        ),
+        (
+            "TEXT-AUDIT P2-ARCH report-only (§78.1 explicit business TTL and model constants)",
+            p2_arch_business_constants(root),
+        ),
+    ]
+}
+
+const ENUM_CONTRACTS: &str = "docs/architecture/enum_contracts.toml";
+const ENUM_CONTRACT_FLOOR: u32 = 344;
+const ENUM_CONTRACT_WITNESS: (&str, &str) = (
+    "0167_retired_failed_ticket.sql",
+    "projection.stream_log/stream_log_state_check",
+);
+
+enum EnumDdl {
+    Define(BTreeSet<String>),
+    Add(String),
+    Rename(String, String),
+    Drop,
+    Review(String),
+}
+
+fn enum_sql_tokens(mut sql: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    while let Some(first) = sql.trim_start().chars().next() {
+        sql = sql.trim_start();
+        if sql.starts_with("--") {
+            sql = sql.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        if let Some(rest) = sql.strip_prefix("/*") {
+            sql = enum_sql_skip_comment(rest);
+            continue;
+        }
+        if let Some((tag, rest)) = sql.strip_prefix('$').and_then(|s| s.split_once('$'))
+            && tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && let Some((_, tail)) = rest.split_once(&format!("${tag}$"))
+        {
+            tokens.push("<dollar-quoted SQL>");
+            sql = tail;
+            continue;
+        }
+        let end = match first {
+            '\'' | '"' => enum_sql_quote_end(sql, first),
+            c if c.is_ascii_alphanumeric() || c == '_' => sql
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+                .unwrap_or(sql.len()),
+            _ => first.len_utf8(),
+        };
+        tokens.push(&sql[..end]);
+        sql = &sql[end..];
+    }
+    tokens
+}
+
+fn enum_sql_skip_comment(mut sql: &str) -> &str {
+    let mut depth = 1;
+    while let Some(at) = sql.find(['/', '*']) {
+        sql = &sql[at..];
+        if let Some(rest) = sql.strip_prefix("/*") {
+            depth += 1;
+            sql = rest;
+        } else if let Some(rest) = sql.strip_prefix("*/") {
+            depth -= 1;
+            if depth == 0 {
+                return rest;
+            }
+            sql = rest;
+        } else {
+            sql = &sql[1..];
+        }
+    }
+    ""
+}
+
+fn enum_sql_quote_end(sql: &str, quote: char) -> usize {
+    let mut rest = &sql[1..];
+    while let Some(end) = rest.find(quote) {
+        rest = &rest[end + 1..];
+        if let Some(tail) = rest.strip_prefix(quote) {
+            rest = tail;
+        } else {
+            return sql.len() - rest.len();
+        }
+    }
+    sql.len()
+}
+
+fn enum_sql_name(token: &str) -> String {
+    token
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .map_or_else(|| token.to_ascii_lowercase(), |s| s.replace("\"\"", "\""))
+}
+
+fn enum_sql_literal(token: &str) -> Option<String> {
+    Some(
+        token
+            .strip_prefix('\'')?
+            .strip_suffix('\'')?
+            .replace("''", "'"),
+    )
+}
+
+fn enum_sql_labels(tokens: &[&str]) -> Option<BTreeSet<String>> {
+    if tokens.len().is_multiple_of(2) || tokens.iter().skip(1).step_by(2).any(|t| *t != ",") {
+        return None;
+    }
+    tokens
+        .iter()
+        .step_by(2)
+        .map(|t| enum_sql_literal(t))
+        .collect()
+}
+
+fn enum_sql_group<'a>(
+    tokens: &'a [&'a str],
+    open: &str,
+    close: &str,
+) -> Option<(&'a [&'a str], &'a [&'a str])> {
+    let [head, rest @ ..] = tokens else {
+        return None;
+    };
+    if *head != open {
+        return None;
+    }
+    let mut depth = 1;
+    for (i, token) in rest.iter().enumerate() {
+        if *token == open {
+            depth += 1;
+        }
+        if *token == close {
+            depth -= 1;
+        }
+        if depth == 0 {
+            return Some((&rest[..i], &rest[i + 1..]));
+        }
+    }
+    None
+}
+
+fn enum_check_labels<'a>(tokens: &'a [&'a str]) -> Option<(&'a str, BTreeSet<String>)> {
+    let (expr, _) = enum_sql_group(tokens, "(", ")")?;
+    let (column, values) = match expr {
+        [column, op, values @ ..] if op.eq_ignore_ascii_case("in") => {
+            let (values, []) = enum_sql_group(values, "(", ")")? else {
+                return None;
+            };
+            (*column, values)
+        }
+        [column, "=", any, "(", array, values @ .., ")"]
+            if any.eq_ignore_ascii_case("any") && array.eq_ignore_ascii_case("array") =>
+        {
+            let (values, cast) = enum_sql_group(values, "[", "]")?;
+            if !matches!(cast, [] | [":", ":", "text" | "varchar", "[", "]"]) {
+                return None;
+            }
+            (*column, values)
+        }
+        _ => return None,
+    };
+    Some((column, enum_sql_labels(values)?))
+}
+
+fn enum_type_changes(object: String, verb: &str, tokens: &[&str]) -> Option<(String, EnumDdl)> {
+    let keywords: Vec<_> = tokens
+        .iter()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let words: Vec<_> = keywords.iter().map(String::as_str).collect();
+    let action = match (verb, words.as_slice()) {
+        ("create", ["as", "enum", ..]) => enum_sql_group(&tokens[2..], "(", ")")
+            .and_then(|(values, _)| enum_sql_labels(values))
+            .map(EnumDdl::Define),
+        ("alter", ["add", "value", rest @ ..]) => {
+            let index = if rest.starts_with(&["if", "not", "exists"]) {
+                5
+            } else {
+                2
+            };
+            tokens
+                .get(index)
+                .and_then(|t| enum_sql_literal(t))
+                .map(EnumDdl::Add)
+        }
+        ("alter", ["rename", "value", _, "to", _]) => enum_sql_literal(tokens[2])
+            .zip(enum_sql_literal(tokens[4]))
+            .map(|(from, to)| EnumDdl::Rename(from, to)),
+        ("drop", _) => return Some((object, EnumDdl::Drop)),
+        _ => return None,
+    };
+    Some((
+        object,
+        action.unwrap_or_else(|| EnumDdl::Review("enum labels".into())),
+    ))
+}
+
+fn enum_statement(tokens: &[&str]) -> Vec<(String, EnumDdl)> {
+    let [verb, kind, name @ ..] = tokens else {
+        return Vec::new();
+    };
+    let mut name = name;
+    let verb = verb.to_ascii_lowercase();
+    let kind = kind.to_ascii_lowercase();
+    if !matches!(verb.as_str(), "create" | "alter" | "drop")
+        || !matches!(kind.as_str(), "table" | "type")
+    {
+        return Vec::new();
+    }
+    for prefix in [&["if", "not", "exists"][..], &["if", "exists"], &["only"]] {
+        if name
+            .iter()
+            .zip(prefix)
+            .all(|(t, k)| t.eq_ignore_ascii_case(k))
+            && name.len() >= prefix.len()
+        {
+            name = &name[prefix.len()..];
+        }
+    }
+    let (object, body) = match name {
+        [schema, ".", object, body @ ..] => (
+            format!("{}.{}", enum_sql_name(schema), enum_sql_name(object)),
+            body,
+        ),
+        [object, body @ ..] => (enum_sql_name(object), body),
+        [] => return Vec::new(),
+    };
+    if kind == "type" {
+        return enum_type_changes(object, &verb, body).into_iter().collect();
+    }
+    enum_table_checks(&object, body)
+}
+
+fn enum_table_checks(table: &str, tokens: &[&str]) -> Vec<(String, EnumDdl)> {
+    let mut out = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if i >= 2
+            && tokens[i - 2].eq_ignore_ascii_case("drop")
+            && tokens[i - 1].eq_ignore_ascii_case("constraint")
+        {
+            let name = if token.eq_ignore_ascii_case("if") {
+                tokens.get(i + 2).unwrap_or(token)
+            } else {
+                token
+            };
+            out.push((format!("{table}/{}", enum_sql_name(name)), EnumDdl::Drop));
+        }
+        if !token.eq_ignore_ascii_case("check") || tokens.get(i + 1) != Some(&"(") {
+            continue;
+        }
+        let name = (i >= 2 && tokens[i - 2].eq_ignore_ascii_case("constraint"))
+            .then(|| enum_sql_name(tokens[i - 1]));
+        if let Some((column, labels)) = enum_check_labels(&tokens[i + 1..]) {
+            let name = name.unwrap_or_else(|| format!("@{}", enum_sql_name(column)));
+            out.push((format!("{table}/{name}"), EnumDdl::Define(labels)));
+        } else {
+            let predicate = enum_sql_group(&tokens[i + 1..], "(", ")").map_or(&[][..], |(p, _)| p);
+            let name = name.unwrap_or_else(|| format!("@CHECK#{}", i + 1));
+            let excerpt = predicate
+                .iter()
+                .take(12)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push((format!("{table}/{name}"), EnumDdl::Review(excerpt)));
+        }
+    }
+    out
+}
+
+fn enum_rust_file(root: &Path, path: &str, prefix: &str) -> Result<syn::File, String> {
+    if !path.starts_with(prefix)
+        || !path.ends_with(".rs")
+        || !Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "{path}: expected a repo-relative Rust source under {prefix}"
+        ));
+    }
+    let text = fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+    syn::parse_file(&text).map_err(|error| format!("{path}: {error}"))
+}
+
+fn enum_rust_variant(path: &syn::Path) -> Option<String> {
+    let mut parts = path.segments.iter();
+    let (owner, variant) = (parts.next()?, parts.next()?);
+    (owner.ident == "Self" && parts.next().is_none()).then(|| variant.ident.to_string())
+}
+
+fn enum_rust_mapping(method: &syn::ImplItemFn) -> Option<BTreeMap<String, String>> {
+    let [syn::Stmt::Expr(syn::Expr::Match(m), None)] = &method.block.stmts[..] else {
+        return None;
+    };
+    if !matches!(&*m.expr, syn::Expr::Path(p) if p.path.is_ident("self")) {
+        return None;
+    }
+    m.arms
+        .iter()
+        .map(|arm| {
+            let (syn::Pat::Path(pat), syn::Expr::Lit(value), None) =
+                (&arm.pat, &*arm.body, &arm.guard)
+            else {
+                return None;
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                return None;
+            };
+            Some((enum_rust_variant(&pat.path)?, value.value()))
+        })
+        .collect()
+}
+
+fn enum_rust_all(items: &[&syn::ImplItem]) -> Option<BTreeSet<String>> {
+    let all = items.iter().find_map(|item| match item {
+        syn::ImplItem::Const(item) if item.ident == "ALL" => Some(&item.expr),
+        _ => None,
+    })?;
+    let syn::Expr::Array(array) = all else {
+        return None;
+    };
+    array
+        .elems
+        .iter()
+        .map(|expr| match expr {
+            syn::Expr::Path(path) => enum_rust_variant(&path.path),
+            _ => None,
+        })
+        .collect()
+}
+
+fn enum_rust_values(root: &Path, entry: &str) -> Result<BTreeSet<String>, String> {
+    let mut parts = entry.rsplitn(3, "::");
+    let (Some(method), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!(
+            "{entry}: expected source.rs::Enum::db_label_method"
+        ));
+    };
+    let source = enum_rust_file(root, path, "crates/")?;
+    let variants: BTreeSet<_> = source
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Enum(item) if item.ident == name => Some(item.variants.iter()),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{path}: enum {name} was not found"))?
+        .map(|variant| variant.ident.to_string())
+        .collect();
+    let items: Vec<_> = source
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.trait_.is_none()
+                    && matches!(&*item.self_ty, syn::Type::Path(ty) if ty.path.is_ident(name)) =>
+            {
+                Some(&item.items)
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mapping = items
+        .iter()
+        .find_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident == method => enum_rust_mapping(item),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{entry}: expected direct Self::Variant => \"DB_LABEL\" arms"))?;
+    if mapping.keys().cloned().collect::<BTreeSet<_>>() != variants
+        || enum_rust_all(&items).as_ref() != Some(&variants)
+    {
+        return Err(format!(
+            "{entry}: enum variants, db_label_method and ALL must cover the same variants"
+        ));
+    }
+    let values: BTreeSet<_> = mapping.into_values().collect();
+    if values.len() != variants.len() {
+        return Err(format!(
+            "{entry}: distinct enum variants must have distinct database labels"
+        ));
+    }
+    Ok(values)
+}
+
+fn enum_contract_fixture(root: &Path, fixture: &str) -> Result<(), String> {
+    let (path, name) = fixture
+        .rsplit_once("::")
+        .ok_or_else(|| format!("{fixture}: expected tests/file.rs::test_name"))?;
+    let source = enum_rust_file(root, path, "crates/adapters/tests/")?;
+    if source.items.iter().any(|item| {
+        matches!(item, syn::Item::Fn(f)
+            if f.sig.ident == name && f.attrs.iter().any(|a| a.path().is_ident("test"))
+            && !f.attrs.iter().any(|a| a.path().is_ident("ignore") || a.path().is_ident("cfg"))
+        )
+    }) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{fixture}: named deployed pg_catalog #[test] was not found"
+        ))
+    }
+}
+
+#[derive(Default)]
+struct EnumMigrationSet {
+    sites: BTreeSet<String>,
+    values: Option<BTreeSet<String>>,
+    requires_review: bool,
+}
+
+impl EnumMigrationSet {
+    fn paths(&self) -> String {
+        self.sites
+            .iter()
+            .map(|file| format!("migrations/{file}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn apply(&mut self, file: &str, object: &str, change: EnumDdl) -> Option<String> {
+        self.sites.insert(file.to_owned());
+        match change {
+            EnumDdl::Define(_) if object.contains("/@") && self.values.is_some() => {
+                self.requires_review = true;
+                return Some(
+                    "multiple unnamed closed-set CHECKs on this column; name the constraints"
+                        .into(),
+                );
+            }
+            EnumDdl::Define(values) => {
+                self.values = Some(values);
+                self.requires_review = false;
+            }
+            EnumDdl::Drop => {
+                self.values = None;
+                self.requires_review = false;
+            }
+            EnumDdl::Review(_) => {
+                self.values = None;
+                self.requires_review = true;
+            }
+            EnumDdl::Add(value) => {
+                if let Some(values) = &mut self.values {
+                    values.insert(value);
+                }
+            }
+            EnumDdl::Rename(from, to) => {
+                if let Some(values) = &mut self.values
+                    && values.remove(&from)
+                {
+                    values.insert(to);
+                } else {
+                    self.values = None;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn enum_migration_sets(
+    root: &Path,
+    contracts: &toml::Table,
+) -> Result<(BTreeMap<String, EnumMigrationSet>, Vec<String>), String> {
+    let mut paths: Vec<_> = fs::read_dir(root.join("migrations"))
+        .and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect())
+        .map_err(|error| format!("migrations/: {error}"))?;
+    paths.sort_unstable();
+    let mut sets = BTreeMap::<String, EnumMigrationSet>::new();
+    let mut review = Vec::new();
+    for path in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
+    {
+        let number = m04_migration_number(path)
+            .ok_or_else(|| format!("{}: expected numbered SQL migration", display(root, path)))?;
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("migration file name")?;
+        let sql =
+            fs::read_to_string(path).map_err(|error| format!("migrations/{file}: {error}"))?;
+        for (object, change) in enum_sql_tokens(&sql)
+            .split(|t| *t == ";")
+            .flat_map(enum_statement)
+        {
+            let in_scope = number > ENUM_CONTRACT_FLOOR
+                || (file == ENUM_CONTRACT_WITNESS.0 && object == ENUM_CONTRACT_WITNESS.1)
+                || contracts
+                    .get(&object)
+                    .and_then(|entry| entry.get("migrations"))
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|sites| sites.iter().any(|site| site.as_str() == Some(file)));
+            if !in_scope {
+                continue;
+            }
+            match &change {
+                EnumDdl::Review(predicate) => {
+                    review.push(format!("migrations/{file} {object} ({predicate})"))
+                }
+                EnumDdl::Drop
+                    if !sets.contains_key(&object)
+                        && !contracts.contains_key(&object)
+                        && object != ENUM_CONTRACT_WITNESS.1 =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            if !matches!(change, EnumDdl::Review(_))
+                || sets.contains_key(&object)
+                || contracts.contains_key(&object)
+            {
+                let set = sets.entry(object.clone()).or_default();
+                if let Some(reason) = set.apply(file, &object, change) {
+                    review.push(format!("migrations/{file} {object} ({reason})"));
+                }
+            }
+        }
+    }
+    Ok((sets, review))
+}
+
+fn enum_compare_registration(
+    root: &Path,
+    object: &str,
+    sql: &EnumMigrationSet,
+    entry: &toml::Value,
+) -> Result<(), String> {
+    let sites: BTreeSet<_> = entry
+        .get("migrations")
+        .and_then(toml::Value::as_array)
+        .and_then(|sites| {
+            sites
+                .iter()
+                .map(|site| site.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or("expected migrations = [\"numbered_name.sql\"]")?;
+    if sites != sql.sites {
+        return Err(format!(
+            "migration registration drift for {object}: unregistered SQL {:?}, stale entries {:?}; update {ENUM_CONTRACTS}",
+            sql.sites.difference(&sites).collect::<Vec<_>>(),
+            sites.difference(&sql.sites).collect::<Vec<_>>()
+        ));
+    }
+    let fixture = entry
+        .get("fixture")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing named deployed pg_catalog fixture")?;
+    enum_contract_fixture(root, fixture)?;
+    if sql.requires_review {
+        return Ok(());
+    }
+    let rust = entry
+        .get("rust")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing Rust enum binding")?;
+    let values = enum_rust_values(root, rust)?;
+    let expected = sql
+        .values
+        .as_ref()
+        .ok_or("migration does not leave a recognized active closed set; review the DDL")?;
+    if *expected != values {
+        return Err(format!(
+            "SQL-only {:?}; Rust-only {:?}; align {} with {rust}, then run {fixture}",
+            expected.difference(&values).collect::<Vec<_>>(),
+            values.difference(expected).collect::<Vec<_>>(),
+            sql.paths()
+        ));
+    }
+    Ok(())
+}
+
+fn enum_contract_report(root: &Path) -> Result<Verdict, String> {
+    let source = fs::read_to_string(root.join(ENUM_CONTRACTS))
+        .map_err(|e| format!("{ENUM_CONTRACTS}: {e}"))?;
+    let parsed = source
+        .parse::<toml::Table>()
+        .map_err(|e| format!("{ENUM_CONTRACTS}: {e}"))?;
+    let empty = toml::Table::new();
+    let contracts = match parsed.get("contract") {
+        None => &empty,
+        Some(value) => value
+            .as_table()
+            .ok_or("expected [contract.<database object>] entries")?,
+    };
+    let (sets, review) = enum_migration_sets(root, contracts)?;
+    let mut errors = Vec::new();
+    if !sets
+        .get(ENUM_CONTRACT_WITNESS.1)
+        .is_some_and(|s| s.sites.contains(ENUM_CONTRACT_WITNESS.0))
+    {
+        errors.push(format!(
+            "migrations/{}: missing closed-set witness {}",
+            ENUM_CONTRACT_WITNESS.0, ENUM_CONTRACT_WITNESS.1
+        ));
+    }
+    for (object, sql) in &sets {
+        let result = match contracts.get(object) {
+            Some(entry) => enum_compare_registration(root, object, sql, entry),
+            None => Err(format!(
+                "missing registration for {}; add [contract.{object:?}] and its named deployed pg_catalog fixture to {ENUM_CONTRACTS}",
+                sql.paths()
+            )),
+        };
+        if let Err(error) = result {
+            errors.push(format!("{object}: {error}"));
+        }
+    }
+    for object in contracts
+        .keys()
+        .filter(|object| !sets.contains_key(*object))
+    {
+        errors.push(format!(
+            "{ENUM_CONTRACTS}: {object}: registered closed set has no migration witness"
+        ));
+    }
+    if !errors.is_empty() {
+        return Ok(Verdict::Fail(errors));
+    }
+    if !review.is_empty() {
+        return Ok(Verdict::NotApplicable(format!(
+            "classify CHECK/enum DDL manually before claiming §78.2 coverage: {}",
+            review.join("; ")
+        )));
+    }
+    Ok(Verdict::Pass)
+}
+
+fn p2_types_report(root: &Path) -> Verdict {
+    enum_contract_report(root).unwrap_or_else(|error| Verdict::Fail(vec![error]))
+}
+
+const P2_TYPES_REPORT: &str =
+    "TEXT-AUDIT P2-TYPES report-only (§78.2 migration / Rust closed sets)";
 
 // ============================================================================
 // §6.2.3 G80-40 static side — typed DB pool topology
@@ -19265,6 +20511,13 @@ fn backup_catalog_gate(root: &Path, closure: bool) -> Verdict {
 #[allow(clippy::too_many_lines)] // §57.1: one flat, closed registry of every gate in declaration order — splitting it would hide the list this file exists to make visible.
 pub fn run(args: &[String]) -> i32 {
     let root = workspace_root();
+    if let [flag, base] = args
+        && flag == "--p2-test"
+    {
+        let verdict = p2_test_diff(&root, base).unwrap_or_else(|error| Verdict::Fail(vec![error]));
+        report(P2_TEST_REPORT, &verdict);
+        return 0;
+    }
     if args == ["--call-inventory"] {
         return direction_call_inventory(&root);
     }
@@ -19603,11 +20856,46 @@ pub fn run(args: &[String]) -> i32 {
             had_fail = true;
         }
     }
+    for (name, verdict) in p2_arch_reports(&root) {
+        report(name, &verdict);
+    }
+    report(P2_TYPES_REPORT, &p2_types_report(&root));
     if had_fail { 1 } else { 0 }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn p2_test_structure_red_green() {
+        use super::*;
+
+        let green = "#[test]\nfn observe() { assert_observed(); }\n";
+        for (red, reason) in [
+            ("#[test]\nfn observe() {}\n", "empty test body"),
+            (
+                "#[test]\nfn observe() { assert_eq!(1, 1); }\n",
+                "always-true literal assertion",
+            ),
+            (
+                "#[allow(dead_code)]\n#[test]\nfn observe() { assert_observed(); }\n",
+                "new allow/expect for dead_code",
+            ),
+            (
+                "#[cfg_attr(test, expect(clippy::too_many_lines))]\n#[test]\nfn observe() { assert_observed(); }\n",
+                "new allow/expect for clippy::too_many_lines",
+            ),
+        ] {
+            let touched = (1..=red.lines().count()).collect();
+            let issues = p2_test_source("fixture.rs", red, &touched).unwrap();
+            println!("P2-TEST red: {}", issues.join("; "));
+            assert_eq!(issues.len(), 1, "{red}");
+            assert!(issues[0].contains(reason), "{issues:?}");
+            let restored = p2_test_source("fixture.rs", green, &touched).unwrap();
+            assert!(restored.is_empty(), "{restored:?}");
+            println!("P2-TEST green: restored fixture -> pass");
+        }
+    }
+
     #[test]
     fn g52_5_pair_files_match_live_registry() {
         assert_eq!(
@@ -19626,6 +20914,276 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeSet;
+
+    const ENUM_FIXTURE_RUST: &str = "crates/domain/src/status.rs";
+    const ENUM_FIXTURE_REGISTRY: &str = r#"
+[contract."projection.stream_log/stream_log_state_check"]
+migrations = ["0167_retired_failed_ticket.sql"]
+rust = "crates/domain/src/status.rs::State::as_db_str"
+fixture = "crates/adapters/tests/stream_repo.rs::catalog_contract"
+"#;
+    const ENUM_FIXTURE_SQL: &str = r"
+ALTER TABLE projection.stream_log
+  DROP CONSTRAINT stream_log_state_check,
+  ADD CONSTRAINT stream_log_state_check CHECK (state = ANY (ARRAY['OPEN','CLOSED']::text[]));
+";
+    const ENUM_FIXTURE_SOURCE: &str = r#"
+enum State { Open, Closed }
+impl State {
+    const ALL: [Self; 2] = [Self::Open, Self::Closed];
+    fn as_db_str(self) -> &'static str {
+        match self { Self::Open => "OPEN", Self::Closed => "CLOSED" }
+    }
+}
+"#;
+
+    fn p2_types_fixture(root: &Path) -> String {
+        let migration = format!("migrations/{}", ENUM_CONTRACT_WITNESS.0);
+        for (path, content) in [
+            (migration.as_str(), ENUM_FIXTURE_SQL),
+            (ENUM_FIXTURE_RUST, ENUM_FIXTURE_SOURCE),
+            (ENUM_CONTRACTS, ENUM_FIXTURE_REGISTRY),
+            (
+                "crates/adapters/tests/stream_repo.rs",
+                "#[test] fn catalog_contract() {}",
+            ),
+        ] {
+            m07_write(root, path, content);
+        }
+        migration
+    }
+
+    #[test]
+    fn p2_types_mutations_report_red_then_green() {
+        let root = fresh_tmp("p2-types");
+        let migration = p2_types_fixture(&root);
+        let cases = [
+            (
+                "SQL-only value",
+                &migration[..],
+                ENUM_FIXTURE_SQL.replace("'CLOSED'", "'CLOSED','PAUSED'"),
+                "SQL-only [\"PAUSED\"]; Rust-only []",
+            ),
+            (
+                "Rust-only value",
+                ENUM_FIXTURE_RUST,
+                ENUM_FIXTURE_SOURCE
+                    .replace("Open, Closed", "Open, Closed, Paused")
+                    .replace("[Self; 2]", "[Self; 3]")
+                    .replace(
+                        "Self::Open, Self::Closed",
+                        "Self::Open, Self::Closed, Self::Paused",
+                    )
+                    .replace(
+                        "Self::Closed => \"CLOSED\"",
+                        "Self::Closed => \"CLOSED\", Self::Paused => \"PAUSED\"",
+                    ),
+                "SQL-only []; Rust-only [\"PAUSED\"]",
+            ),
+            (
+                "remove registration",
+                ENUM_CONTRACTS,
+                String::new(),
+                "missing registration for migrations/0167_retired_failed_ticket.sql",
+            ),
+        ];
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        for (case, path, injected, expected) in cases {
+            let path_on_disk = root.join(path);
+            let original = fs::read_to_string(&path_on_disk).unwrap();
+            println!(
+                "P2-TYPES FIXTURE {}",
+                serde_json::json!({
+                    "case": case, "path": path, "original": original, "injected": injected
+                })
+            );
+            fs::write(&path_on_disk, injected).unwrap();
+            let verdict = p2_types_report(&root);
+            assert!(
+                matches!(&verdict, Verdict::Fail(lines) if lines.len() == 1 && lines[0].contains(expected)),
+                "{case}: {verdict:?}"
+            );
+            report(&format!("{P2_TYPES_REPORT} — injected {case}"), &verdict);
+            fs::write(path_on_disk, original).unwrap();
+            let restored = p2_types_report(&root);
+            assert_eq!(restored, Verdict::Pass, "{case}");
+            report(&format!("{P2_TYPES_REPORT} — withdrawn {case}"), &restored);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_detects_new_ddl_and_accepts_registered_migration() {
+        let root = fresh_tmp("p2-types-discovery");
+        p2_types_fixture(&root);
+        let migration = "0345_enum_fixture.sql";
+        let path = root.join("migrations").join(migration);
+        fs::write(&path, "CREATE TYPE contract.new_kind AS ENUM ('OPEN'); ALTER TYPE contract.new_kind ADD VALUE 'CLOSED';").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::Fail(lines)
+            if lines.len() == 1 && lines[0].contains("contract.new_kind: missing registration")));
+        fs::write(&path, "ALTER TABLE projection.stream_log DROP CONSTRAINT stream_log_state_check, ADD CONSTRAINT stream_log_state_check CHECK (state IN ('CLOSED', 'OPEN'));").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::Fail(lines)
+            if lines.len() == 1 && lines[0].contains("unregistered SQL [\"0345_enum_fixture.sql\"]")));
+        fs::write(
+            root.join(ENUM_CONTRACTS),
+            ENUM_FIXTURE_REGISTRY.replace(
+                "\"0167_retired_failed_ticket.sql\"",
+                &format!("\"0167_retired_failed_ticket.sql\", \"{migration}\""),
+            ),
+        )
+        .unwrap();
+        let verdict = p2_types_report(&root);
+        assert_eq!(verdict, Verdict::Pass);
+        report("P2-TYPES legal registered follow-up migration", &verdict);
+        fs::write(&path, "ALTER TABLE projection.stream_log ADD CHECK (state IN ('OPEN') OR retired_at IS NOT NULL);").unwrap();
+        fs::write(root.join(ENUM_CONTRACTS), ENUM_FIXTURE_REGISTRY).unwrap();
+        let verdict = p2_types_report(&root);
+        assert!(
+            matches!(&verdict, Verdict::NotApplicable(why) if why.contains(migration) && why.contains("classify CHECK"))
+        );
+        report("P2-TYPES compound CHECK", &verdict);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_repository_observation() {
+        report(P2_TYPES_REPORT, &p2_types_report(&real_root()));
+    }
+
+    const P2_ARCH_CANONICAL: &str =
+        "pub fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() }\n";
+    const P2_ARCH_CONSUMER: &str = "use humaux_telemetry::degrade::{abstain as emit, DegradeCode, Outcome};\nfn run(x: Option<u64>) -> Outcome<u64> { emit(DegradeCode::Fault, x.unwrap_or_default()) }\n";
+    const P2_ARCH_MANIFEST: &str = "[package]\nname = \"humaux-domain\"\nversion = \"0.1.0\"\n";
+    const P2_ARCH_POLICY: &str = "const REQUEST_TTL: std::time::Duration = policy::REQUEST_TTL;\nconst EMBEDDING_MODEL_ID: &str = config::EMBEDDING_MODEL_ID;\nconst CRYPTO_KEY_BYTES: usize = 32;\n";
+
+    fn p2_arch_fixture(root: &Path) {
+        for (path, source) in [
+            (DEGRADE_HOME, P2_ARCH_CANONICAL),
+            ("crates/retrieval/src/lib.rs", P2_ARCH_CONSUMER),
+            ("crates/application/src/policy.rs", P2_ARCH_POLICY),
+            (
+                "crates/adapters/src/qdrant.rs",
+                "const BM25_MODEL: &str = \"qdrant/bm25\";\n",
+            ),
+            (
+                "crates/adapters/src/with_tests.rs",
+                "/// Outcome fixture below.\n#[cfg(test)]\nmod tests { fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() } }\n",
+            ),
+            ("crates/domain/Cargo.toml", P2_ARCH_MANIFEST),
+            ("crates/domain/src/lib.rs", ""),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/domain\"]\n[workspace.dependencies]\nserde_json = \"1\"\n",
+            ),
+            (
+                M04_CATALOGUE_FILE,
+                r#"{"plan_versions":[{"plan_key":"catalogued"}]}"#,
+            ),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+    }
+
+    #[test]
+    fn p2_arch_fixture_red_green() {
+        let root = fresh_tmp("p2-arch");
+        p2_arch_fixture(&root);
+        let cases: [(&str, &str, String, &str, usize); 6] = [
+            (
+                "remove canonical abstain",
+                DEGRADE_HOME,
+                "".into(),
+                "missing canonical public abstain",
+                0,
+            ),
+            (
+                "copy canonical abstain",
+                "crates/retrieval/src/lib.rs",
+                format!("{P2_ARCH_CONSUMER}\nmod duplicate {{ {P2_ARCH_CANONICAL}}}\n"),
+                "duplicate degrade entry",
+                0,
+            ),
+            (
+                "bind fallback to a lookalike",
+                "crates/retrieval/src/lib.rs",
+                P2_ARCH_CONSUMER.replace("emit(", "other::abstain("),
+                "fallback outside the canonical abstain call chain",
+                0,
+            ),
+            (
+                "add a Domain workspace-inherited dependency",
+                "crates/domain/Cargo.toml",
+                format!("{P2_ARCH_MANIFEST}\n[dependencies]\nserde_json.workspace = true\n"),
+                "humaux-domain depends on forbidden crate serde_json",
+                1,
+            ),
+            (
+                "hard-code a TTL",
+                "crates/application/src/policy.rs",
+                P2_ARCH_POLICY
+                    .replace("policy::REQUEST_TTL", "std::time::Duration::from_secs(120)"),
+                "REQUEST_TTL (TTL)",
+                2,
+            ),
+            (
+                "hard-code a model ID outside the vendor prefixes",
+                "crates/application/src/policy.rs",
+                P2_ARCH_POLICY.replace("config::EMBEDDING_MODEL_ID", "\"northstar-v7\""),
+                "EMBEDDING_MODEL_ID (model)",
+                2,
+            ),
+        ];
+        for (case, file, injected, expected, check) in cases {
+            let path = root.join(file);
+            let original = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                p2_arch_reports(&root)[check].1,
+                Verdict::Pass,
+                "{case}: baseline"
+            );
+            println!(
+                "P2-ARCH FIXTURE {}",
+                serde_json::json!({"case": case, "path": file, "original": original, "injected": injected})
+            );
+            fs::write(&path, &injected).unwrap();
+            if check == 2 {
+                assert!(
+                    magic_literal_violations_at(&root).unwrap().is_empty(),
+                    "{case}: legacy matcher"
+                );
+            }
+            if case == "bind fallback to a lookalike" {
+                assert!(scan_outcome_fallback_violations(file, &injected).is_empty());
+            }
+            let reports = p2_arch_reports(&root);
+            for (index, (name, verdict)) in reports.into_iter().enumerate() {
+                if index == check {
+                    assert!(
+                        matches!(&verdict, Verdict::Fail(lines) if lines.len() == 1 && lines[0].contains(expected)),
+                        "{case}: {verdict:?}"
+                    );
+                    assert!(report(&format!("{name} — injected {case}"), &verdict));
+                } else {
+                    assert_eq!(verdict, Verdict::Pass, "{case}: {name}");
+                }
+            }
+            fs::write(path, original).unwrap();
+            for (name, verdict) in p2_arch_reports(&root) {
+                assert_eq!(verdict, Verdict::Pass, "{case}: restored {name}");
+            }
+            assert!(!report(&format!("withdrawn {case}"), &Verdict::Pass));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_arch_repository_observation() {
+        for (name, verdict) in p2_arch_reports(&real_root()) {
+            report(name, &verdict);
+        }
+    }
 
     #[test]
     fn g_m03_12_guard_adapter_boundary_red_green() {

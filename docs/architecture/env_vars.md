@@ -145,6 +145,7 @@ kind:
 processes:
 
 modules:
+- `xtask::tests::comment_check`
 - `xtask::tests::version`
 
 ### `CARGO_BIN_NAME`
@@ -217,6 +218,7 @@ modules:
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
+- `private-worker::tests::contribution_execution_runner`
 - `projection::tests::no_handwritten_filter_scan`
 - `protocol::edge`
 - `protocol::tests::mcp_http`
@@ -514,6 +516,7 @@ processes:
 modules:
 - `admin::mechanism`
 - `admin::probe`
+- `admin::tests::exit_codes`
 - `admin::tests::probes`
 - `public-pool::tests::mechanism_observation`
 - `xtask::mechanism_registry`
@@ -5909,6 +5912,7 @@ processes:
 
 modules:
 - `retrieval-worker::main`
+- `retrieval-worker::tests::exit_codes`
 
 ### `HUMAUX_RETRIEVAL_WORKER_POLL_INTERVAL_SECS`
 - witness: literal
@@ -6466,9 +6470,11 @@ kind:
 - runtime
 
 processes:
+- process(cargo-xtask)
 
 modules:
 - `gateway::tests::cross_tenant_canary`
+- `xtask::r4_fault_manifest`
 
 ### `HUMAUX_TEST_GITLEAKS_BIN`
 - witness: literal
@@ -6730,6 +6736,7 @@ modules:
 - `admin::tests::probes`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
+- `consolidation-worker::tests::exit_codes`
 - `consolidation-worker::tests::run_once_e2e`
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
@@ -6742,9 +6749,11 @@ modules:
 - `gateway::tests::ops_listener`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `humaux-testkit`
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::rls_check`
+- `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
@@ -6758,6 +6767,7 @@ modules:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::distill_semantic_atomicity`
+- `private-worker::tests::exit_codes`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::claimed_registration`
@@ -6773,13 +6783,16 @@ modules:
 - `public-pool::tests::public_trust`
 - `public-pool::tests::support::public_anonymous_seam`
 - `public-pool::tests::vocab`
+- `public-worker::tests::readyz_probe`
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `retrieval-provider::tests::router_rls_integration`
+- `retrieval-worker::tests::exit_codes`
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 - `testkit::tests::disposable_guard`
+- `xtask::column_vitality`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
@@ -6787,6 +6800,19 @@ modules:
 - `xtask::migration_rehearsal`
 - `xtask::rls_check`
 - `xtask::serial_lane`
+
+### `HUMAUX_TEST_PG_FIXTURE_RECEIPTS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `humaux-testkit`
 
 ### `HUMAUX_TEST_QDRANT_PORT`
 - witness: literal

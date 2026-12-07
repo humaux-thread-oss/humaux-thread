@@ -1,16 +1,9 @@
-//! `application::auth` — H2: §74 注册/登录/重置/变更状态机（Argon2id+security epoch）（Phase 2 wave 实现；判据出处见 spec 家章）。
+//! `application::auth` — §74 注册/登录/重置/变更状态机（Argon2id + security epoch）。
 //! Depends-on: crates=[argon2, async-trait, hex, hmac, humaux-domain, rand, sha2, time, uuid]; services=[]; env=[]; modules=[application::api_key, application::bearer, application::oauth_exchange, domain::audit::write_view,
 //!   domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::credential_repo, adapters::login_repo, adapters::oauth_repo, adapters::provisioning, adapters::session_repo, application::session, gateway::auth, gateway::auth_pages, gateway::bootstrap, tests]
 //! Invariants: []
 //! Spec: §74; §3; §78.3; §74.6
-//!
-//! Auth policy uses plain snapshots of row state. OAuth bearer authentication loads the current
-//! grant and workspace facts through [`OAuthGrantStore`] and [`CredentialStore`]. Outbound mail uses [`EmailNotifier`].
-//!
-//! §74's own frozen sentence: "Identity Flow 必须是显式状态机，不让前端决定流程是否合法" —
-//! every state transition below is a function the caller cannot skip past; there is no field
-//! anywhere a client sets directly to jump to `ACCOUNT_ACTIVE` or "verified".
 
 use humaux_domain::audit::write_view::AuditMetadataView;
 use humaux_domain::error::ErrorCode;
@@ -67,30 +60,17 @@ pub async fn authenticate_oauth_access(
     VerifiedCredential::from_oauth(access, grant, workspaces, now)
 }
 
-// =============================================================================
-// §78.1 Typed Config Registry: Argon2id parameters and every challenge TTL/attempt-limit/
-// cooldown live here, one struct, never inline in a handler/query. `Default` carries this
-// module's own recommendation; the real deployment value is whatever the caller constructs
-// (e.g. from a future Policy/Entitlement DB row) — nothing below reads an env var or a
-// literal duration a second time.
-// =============================================================================
-
-/// §74.3 "参数由性能/安全基线集中配置...不写死在业务 handler" — every Argon2id knob in one
-/// place. OWASP-baseline defaults (owner: humaux-application::auth, §78.1 registered here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Argon2Config {
     /// Memory cost in KiB.
     pub m_cost: u32,
-    /// Iteration count.
     pub t_cost: u32,
-    /// Degree of parallelism.
     pub p_cost: u32,
 }
 
 impl Default for Argon2Config {
     fn default() -> Self {
-        // OWASP Password Storage Cheat Sheet Argon2id baseline (19 MiB / 2 iterations / 1
-        // lane) — the config a real deployment overrides, not a value handlers reach past.
+        // Keep the Argon2id floor pinned by `password_hash_pins_the_owasp_argon2id_baseline_in_its_phc_prefix`.
         Self {
             m_cost: 19 * 1024,
             t_cost: 2,
@@ -110,9 +90,7 @@ impl Argon2Config {
     }
 }
 
-/// §74.2/§74.4/§74.5 challenge policy: short TTL, attempt limit, send cooldown — one struct
-/// per challenge kind so signup/reset/email-change can be tuned independently without a
-/// fourth copy of the same three literals.
+/// Each challenge kind has its own policy (§74.2, §74.4, §74.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChallengePolicy {
     pub ttl: Duration,
@@ -129,60 +107,35 @@ impl Default for ChallengePolicy {
         }
     }
 }
-
-/// Top-level auth config: one instance threaded through every function in this module that
-/// needs a knob, instead of each function re-declaring its own default (§78.1).
+// Argon2id 成本、验证码限制和会话期限统一经 AuthConfig 调整，处理器沿用这组配置（§78.1 / §74.3）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthConfig {
     pub argon2: Argon2Config,
     pub signup_challenge: ChallengePolicy,
     pub reset_challenge: ChallengePolicy,
     pub email_change_challenge: ChallengePolicy,
-    /// M02 D2 passwordless login code: TTL, attempt cap and resend cooldown.
     pub login_challenge: ChallengePolicy,
-    /// §74.4 default session lifetime for a freshly issued session row.
     pub session_ttl: Duration,
-    /// M02 D6: a console session unused for this long is dead, whatever its absolute expiry.
+    /// Idle expiration can precede absolute expiration (M02 D6).
     pub session_idle_ttl: Duration,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
-        // Hand-written rather than `#[derive(Default)]`: every *other* field here has its own
-        // hand-written `Default` (`Argon2Config`/`ChallengePolicy`) precisely because a
-        // meaningless zero value is unsafe to hand a caller — `#[derive(Default)]` on this
-        // struct would still have produced a correct `argon2`/`*_challenge` (their own
-        // `Default` impls run), but `session_ttl: Duration` has no such impl and would have
-        // silently fallen through to `Duration::default()` (0ns), minting every session
-        // already-expired the moment issuance is wired up.
+        // Derived `Default` would issue already-expired sessions; see `auth_config_default_session_ttl_is_not_zero`.
         Self {
             argon2: Argon2Config::default(),
             signup_challenge: ChallengePolicy::default(),
             reset_challenge: ChallengePolicy::default(),
             email_change_challenge: ChallengePolicy::default(),
             login_challenge: ChallengePolicy::default(),
-            // §74.4 — a real deployment overrides this, same status as every other field's
-            // default; 30 days is this module's own baseline recommendation, not a spec-frozen
-            // number.
             session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
             session_idle_ttl: Duration::from_secs(7 * 24 * 60 * 60),
         }
     }
 }
 
-// =============================================================================
-// §74.1 email canonicalization — "只规范化 domain case；不要擅自实现 Gmail 去点、加号折叠等
-// provider-specific 规则".
-// =============================================================================
-
-/// Splits `original` into `(original_email, canonical_email)` per §74.1: canonical only
-/// lowercases the domain part (Unicode-aware `to_lowercase`, not an ASCII-only pass — a
-/// caller with a non-ASCII domain must still canonicalize correctly), the local part is
-/// preserved byte-for-byte. `INVALID_INPUT` if there is no `@`, the local/domain part is
-/// empty, or the local part itself still contains an `@` (i.e. the input had more than one —
-/// `rsplit_once` alone would silently fold `a@b@c` into local=`a@b`/domain=`c`, this rejects
-/// that instead of guessing which `@` was the real separator). This function does not attempt
-/// full RFC 5321 validation, only enough shape to split local/domain unambiguously.
+/// Lowercase only the domain, preserving the local part byte-for-byte (§74.1).
 pub fn canonicalize_email(original: &str) -> Result<(String, String), ErrorCode> {
     let (local, domain) = original.rsplit_once('@').ok_or(ErrorCode::InvalidInput)?;
     if local.is_empty() || domain.is_empty() || local.contains('@') {
@@ -192,17 +145,7 @@ pub fn canonicalize_email(original: &str) -> Result<(String, String), ErrorCode>
     Ok((original.to_string(), canonical))
 }
 
-// =============================================================================
-// §74.3 Argon2id password hashing + rehash-on-login.
-// =============================================================================
-
-/// Counts real Argon2id KDF invocations (hash or verify) on the *current thread*. Not a
-/// production metric — its only consumer is
-/// `login_missing_and_wrong_password_run_equal_kdf_operations`, which needs a deterministic
-/// (non-timing-flaky, and safe under `cargo test`'s default per-test-thread parallelism) way
-/// to assert both branches of [`login`] pay the same KDF cost (§74.3/§80.1: an assertion that
-/// cannot observably fail is not a gate — see that test's own doc comment for the tautology it
-/// replaces).
+/// Count per thread so parallel tests can compare login KDF work independently (§74.3).
 mod argon2_invocation_counter {
     use std::cell::Cell;
 
@@ -220,15 +163,11 @@ mod argon2_invocation_counter {
     }
 }
 
-/// Opaque PHC-encoded Argon2id hash, as stored in `control.password_credentials.password_hash`.
-/// Field is private with a redacting [`Debug`](std::fmt::Debug) impl (a stray `{:?}` in a log
-/// statement must not print the PHC string) — see [`EncodedPasswordHash::as_str`] for the one
-/// legitimate consumer (a caller persisting the row).
+/// PHC-encoded credential with redacted debug output (§74.3).
 #[derive(Clone, PartialEq, Eq)]
 pub struct EncodedPasswordHash(String);
 
 impl EncodedPasswordHash {
-    /// The PHC-encoded string itself.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -240,17 +179,10 @@ impl std::fmt::Debug for EncodedPasswordHash {
     }
 }
 
-/// Hashes `plaintext` under `config`'s current Argon2id parameters. `ErrorCode::Internal` only
-/// on an RNG/encoding failure that should never happen in practice — never on bad input, which
-/// a password has no shape to reject at this layer.
 pub fn hash_password(
     config: AuthConfig,
     plaintext: &str,
 ) -> Result<EncodedPasswordHash, ErrorCode> {
-    // `rand` 0.9's OS-backed generator, not `argon2::password_hash::rand_core::OsRng` — that
-    // would require enabling password-hash's separate `getrandom` cargo feature on a shared
-    // crate manifest for no real gain, since `SaltString::encode_b64` accepts plain bytes from
-    // any RNG this crate already depends on.
     let mut salt_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut salt_bytes);
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|_| ErrorCode::Internal)?;
@@ -263,22 +195,14 @@ pub fn hash_password(
     Ok(EncodedPasswordHash(hash.to_string()))
 }
 
-/// §74.3 verify outcome: whether the password matched, and — only when it did — whether the
-/// stored hash's own embedded parameters are stale against `config`'s current target, i.e.
-/// rehash-on-login should fire. A caller must never rehash on a failed verify (that would
-/// silently "fix" an attacker-supplied wrong password into a valid-looking stored hash).
+/// Rehash is permitted only after a successful password check (§74.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordVerifyOutcome {
     Valid { needs_rehash: bool },
     Invalid,
 }
 
-/// Verifies `plaintext` against `stored` (PHC string) using the parameters embedded in
-/// `stored` itself — that is how `PasswordHash` verification works, the caller's `config` is
-/// only consulted afterward to decide `needs_rehash`. A malformed `stored` string (never
-/// expected from this module's own [`hash_password`] output, but a defensive path against a
-/// corrupted row) verifies as `Invalid`, never a panic or an `Err` that could be confused with
-/// "verification did not run" — and does not count as a KDF invocation, since no KDF ran.
+/// Verify using the stored PHC parameters so changes to the configured cost do not invalidate existing passwords (§74.3).
 pub fn verify_password(
     config: AuthConfig,
     plaintext: &str,
@@ -306,19 +230,11 @@ pub fn verify_password(
     PasswordVerifyOutcome::Valid { needs_rehash }
 }
 
-// =============================================================================
-// §74.2 verification codes — cryptographically random, single-use, keyed-hashed at rest, never
-// logged. `PlaintextCode`'s `Debug` is deliberately redacted so a stray `{:?}` in a log
-// statement cannot leak it (§74.2 "never logged").
-// =============================================================================
-
-/// The plaintext code, held only long enough to hand to [`EmailNotifier`] — never stored,
-/// never (successfully) printed.
+/// Verification code exposed only for delivery and redacted in debug output (§74.2).
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaintextCode(String);
 
 impl PlaintextCode {
-    /// The raw digits, for the one legitimate consumer: composing the outbound email body.
     pub fn reveal(&self) -> &str {
         &self.0
     }
@@ -330,32 +246,20 @@ impl std::fmt::Debug for PlaintextCode {
     }
 }
 
-/// HMAC-SHA256(pepper, code) hex digest of a code — what actually lands in `code_hash`
-/// columns. Field is private with a redacting [`Debug`](std::fmt::Debug) impl for the same
-/// reason [`EncodedPasswordHash`] has one: a printed digest here is equivalent to printing the
-/// 6-digit plaintext code, since the code space (10^6) is small enough that possession of the
-/// keyed hash plus the pepper inverts it instantly — the pepper is exactly what stands between
-/// "read access to this row" and "know the code" (see [`CodeHash::verify`]'s doc for why this
-/// module moved off unkeyed SHA-256).
+/// Stored verification digest with redacted debug output (§74.2).
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodeHash(String);
 
 impl CodeHash {
-    /// The hex digest itself.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Rewraps a digest read back from a `code_hash` column so [`CodeHash::verify`] can compare a
-    /// candidate against it.
     pub fn from_stored(digest: String) -> Self {
         Self(digest)
     }
 
-    /// Hashes `candidate` under the same `pepper` and compares against `self` in constant time
-    /// (byte-length-fixed hex digests on both sides, so this is not a variable-length-
-    /// comparison side channel — XOR-accumulate rather than `==` purely so a future refactor to
-    /// a variable-length representation does not silently reintroduce a short-circuit compare).
+    /// Compare in constant time to avoid revealing matching digest prefixes (§74.2).
     pub fn verify(&self, pepper: &[u8], candidate: &str) -> bool {
         let candidate_hash = hmac_sha256_hex(pepper, candidate);
         constant_time_eq(self.0.as_bytes(), candidate_hash.as_bytes())
@@ -367,17 +271,8 @@ impl std::fmt::Debug for CodeHash {
         f.write_str("CodeHash(REDACTED)")
     }
 }
-
-/// §74.2/§73.5 keyed hash: `HMAC-SHA256(pepper, input)`, hex-encoded for the `text` DB columns
-/// this lands in (`control.email_challenges.code_hash` et al., `migrations/
-/// 0035_email_auth_identity.sql`) — the same construction `protocol::edge::compute_api_key_hash`
-/// already uses for `control.api_keys.key_hash` (§73.5), reused rather than the plain unkeyed
-/// SHA-256 this replaced. An unkeyed digest over a 6-digit/10^6-entry code space is invertible
-/// by a precomputed table the instant a reader has `SELECT` on the row — every non-owner
-/// runtime role does (§6.2.1 domain default) — so "hashed at rest" (§74.2) requires the keyed
-/// construction, not merely *a* hash. `pepper` is caller-supplied (an env-sourced secret at the
-/// real deployment's edge, never read from an env var inside this module — same discipline
-/// every other knob in this file follows via [`AuthConfig`]).
+// gateway 和 maintenance 角色仍可读验证码摘要，须用带 pepper 的 HMAC（§74.2 / §6.2.1 / §6.2.2）
+/// Key the digest so a DB reader cannot recover a low-entropy code without the pepper (§74.2).
 fn hmac_sha256_hex(pepper: &[u8], input: &str) -> String {
     let mut mac =
         <HmacSha256 as KeyInit>::new_from_slice(pepper).expect("HMAC accepts any key length");
@@ -396,23 +291,19 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Digits in a generated verification code.
 const VERIFICATION_CODE_DIGITS: usize = 6;
 
-/// Generates a new 6-digit code and its keyed hash. The digits come from the operating system's
-/// CSPRNG (never a seeded or thread-local generator, §74.2) by rejection sampling, so every digit
-/// is uniform. The plaintext is returned solely for the caller to put in the outbound mail body;
-/// the hash is what a caller persists.
+/// Return the plaintext for delivery and the keyed digest for storage (§74.2).
 pub fn generate_verification_code(pepper: &[u8]) -> (PlaintextCode, CodeHash) {
     let mut code = String::with_capacity(VERIFICATION_CODE_DIGITS);
     while code.len() < VERIFICATION_CODE_DIGITS {
         let mut block = [0u8; 16];
-        // A failed OS RNG read must not degrade into a weaker source: fail closed.
+        // Fail closed if the OS cannot supply cryptographically secure randomness (§74.2).
         OsRng
             .try_fill_bytes(&mut block)
             .expect("OS CSPRNG unavailable");
         for byte in block {
-            // 250 = 25 * 10: bytes at or above it would bias the low digits.
+            // Reject the incomplete final bucket to keep each digit equally likely (§74.2).
             if byte < 250 && code.len() < VERIFICATION_CODE_DIGITS {
                 code.push(char::from(b'0' + byte % 10));
             }
@@ -422,16 +313,6 @@ pub fn generate_verification_code(pepper: &[u8]) -> (PlaintextCode, CodeHash) {
     (PlaintextCode(code), hash)
 }
 
-// =============================================================================
-// §74.2/§74.4/§74.5 shared challenge-row shape — one snapshot type + one usability predicate
-// reused by signup email verification, password reset, and email change (all three tables in
-// migrations/0035_email_auth_identity.sql share this exact column set: code_hash/attempts/
-// max_attempts/expires_at/consumed_at).
-// =============================================================================
-
-/// Read-only snapshot of one challenge row's lifecycle fields — the caller fetches this from
-/// whichever of `control.email_challenges` / `control.password_reset_challenges` /
-/// `control.email_change_requests` applies.
 #[derive(Debug, Clone, Copy)]
 pub struct ChallengeSnapshot {
     pub attempts: i32,
@@ -440,33 +321,21 @@ pub struct ChallengeSnapshot {
     pub consumed_at: Option<SystemTime>,
 }
 
-/// §74.2: "single-use / short TTL / attempt limit" — the one place all three conditions are
-/// evaluated together, so a caller cannot accidentally check only one of them. `now` is
-/// caller-supplied (not `SystemTime::now()` inside this function) so tests can freeze time.
 pub fn challenge_is_usable(snapshot: ChallengeSnapshot, now: SystemTime) -> bool {
     snapshot.consumed_at.is_none()
         && snapshot.expires_at > now
         && snapshot.attempts < snapshot.max_attempts
 }
 
-/// Outcome of one verification attempt against a challenge row, given the just-computed
-/// `code_matched` result of [`CodeHash::verify`]. The caller applies `next_attempts`/
-/// `should_consume` to its `UPDATE`; this function never touches a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChallengeAttemptOutcome {
     pub accepted: bool,
     pub next_attempts: i32,
-    /// True exactly when this attempt should set `consumed_at` (a correct code on a still-
-    /// usable challenge) — single-use is enforced by the caller writing this back, this
-    /// function only decides whether that write should happen.
+    /// The caller applies consumption atomically to enforce single use (§74.2).
     pub should_consume: bool,
 }
 
-/// Records one verification attempt. Only ever call this after confirming
-/// [`challenge_is_usable`] for the *pre*-attempt snapshot — an attempt against an already-
-/// unusable challenge (expired/consumed/exhausted) is the caller's own bug, not a case this
-/// function silently tolerates, so it always reports `accepted: false` for that case too
-/// (fail-closed) without incrementing `attempts` past `max_attempts`.
+/// Reject attempts against an unusable challenge even if the supplied code matches (§74.2).
 pub fn record_challenge_attempt(
     snapshot: ChallengeSnapshot,
     now: SystemTime,
@@ -494,12 +363,7 @@ pub fn record_challenge_attempt(
     }
 }
 
-/// §74.2/§78.1 "send cooldown": whether a new challenge/verification-code send is allowed
-/// given when the previous one was sent for the same target. `last_sent_at: None` (no prior
-/// send recorded) is always allowed. `now` is caller-supplied, same discipline as
-/// [`challenge_is_usable`]. A caller whose clock reads `now` earlier than `last_sent_at` fails
-/// closed (send blocked) rather than treating an impossible negative elapsed time as "cooldown
-/// satisfied" — this is a rate limiter, and rate limiters fail closed, not open.
+/// A clock that precedes the last send keeps the cooldown in force (§74.2).
 pub fn send_allowed(
     last_sent_at: Option<SystemTime>,
     now: SystemTime,
@@ -514,14 +378,6 @@ pub fn send_allowed(
     }
 }
 
-// =============================================================================
-// §74.2 registration five-state machine — START -> SIGNUP_PENDING -> EMAIL_CHALLENGE_SENT ->
-// EMAIL_VERIFIED -> ACCOUNT_ACTIVE, server-computed from already-persisted facts (see the
-// migration file's own comment for why this is not an eighth `control.users` column).
-// =============================================================================
-
-/// The four persisted signup states (`START` has no row yet, so it is not a variant here —
-/// see [`signup_state`]'s `None` input case).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupState {
     SignupPending,
@@ -530,8 +386,6 @@ pub enum SignupState {
     AccountActive,
 }
 
-/// §6.3's `control.users.state` values this module reads (a subset — SUSPENDED/DEACTIVATED/
-/// PENDING_DELETE/DELETED are T1.1's lifecycle concern, irrelevant to signup progress).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserLifecycleState {
     PendingVerification,
@@ -540,13 +394,7 @@ pub enum UserLifecycleState {
 }
 
 impl UserLifecycleState {
-    /// Maps a raw `control.users.state` value (§6.3, `migrations/0003_control_core.sql`'s
-    /// six-value CHECK) onto the subset [`signup_state`] branches on — SUSPENDED/DEACTIVATED/
-    /// PENDING_DELETE/DELETED all collapse to `Other` because §74.2 signup-progress logic only
-    /// ever distinguishes PENDING_VERIFICATION/ACTIVE from everything else. Panics on a value
-    /// outside those six — that would mean the DB CHECK and this mapping have already
-    /// diverged, which `user_lifecycle_state_covers_every_migration_check_value` (§78.2)
-    /// guards against by comparing this function's accepted set to the migration file itself.
+    /// Panics on CHECK drift; see `user_lifecycle_state_covers_every_migration_check_value` (§78.2).
     pub fn from_db_str(s: &str) -> Self {
         match s {
             "PENDING_VERIFICATION" => Self::PendingVerification,
@@ -558,21 +406,7 @@ impl UserLifecycleState {
     }
 }
 
-/// Derives the §74.2 signup state from three already-fetched facts — this is the "服务器判定"
-/// half of §74's frozen rule: a client cannot set any of these three facts directly, each one
-/// only changes as the side effect of a server-validated action (row insert, challenge send,
-/// challenge verify, activation).
-///
-/// - `user_exists: false` -> `None` (the unpersisted `START` state).
-/// - `lifecycle_state: Active` **and** `email_verified` -> `AccountActive`. §74.2's "账户在
-///   邮箱验证前不能获得正常 SaaS 权益" is a necessary condition on email verification itself,
-///   not on the lifecycle column alone — a row that reached `ACTIVE` through some other path
-///   (invitation acceptance, an admin action, a future SSO path) while `email_verified` is
-///   still `false` must not short-circuit into `AccountActive` just because the lifecycle
-///   column says so; see `account_active_lifecycle_without_email_verified_is_not_entitled`.
-/// - Otherwise: no challenge ever sent -> `SignupPending`; a challenge sent but the email not
-///   yet verified -> `EmailChallengeSent`; email verified but lifecycle not yet flipped to
-///   `Active` -> `EmailVerified` (the caller's activation step is what performs that flip).
+/// Even an `ACTIVE` row needs verified email before it can use entitlements (§74.2).
 pub fn signup_state(
     user_exists: bool,
     lifecycle_state: UserLifecycleState,
@@ -594,47 +428,21 @@ pub fn signup_state(
     Some(SignupState::SignupPending)
 }
 
-/// §74.2 "账户在邮箱验证前不能获得正常 SaaS 权益" — the one predicate every entitlement check
-/// must route through for "is this account allowed to use the product at all" (a *separate*
-/// question from §76's Entitlement Projector, which decides *which* features once this gate
-/// already passed).
 pub fn is_entitled_to_saas(state: Option<SignupState>) -> bool {
     matches!(state, Some(SignupState::AccountActive))
 }
 
-// =============================================================================
-// §74.3 login — unified error response (enumeration resistance).
-// =============================================================================
-
-/// A hash of a fixed, non-secret placeholder password — computed once, via [`OnceLock`], and
-/// reused for every login attempt against an email that does not exist. A prior version of
-/// this function called [`hash_password`] (a full Argon2id hash) on *every* invocation, which
-/// meant [`login`]'s "no such account" branch paid for that hash *plus* the dummy
-/// [`verify_password`] call below — two KDF operations against the found-but-wrong-password
-/// branch's one, a measured ~2x wall-clock gap trivially observable over the network. That
-/// gap reopened exactly the enumeration channel this function exists to close, despite the
-/// two branches returning byte-identical [`LoginOutcome::InvalidCredentials`] values — §74.3
-/// requires uniformity in *time*, not only in the response bytes. Caching via `OnceLock`
-/// keeps the "no such account" branch to the single `verify_password` call it needs, matching
-/// the found-but-wrong-password branch's cost after the first call in a process's lifetime.
+/// Cache the dummy hash so unknown emails and wrong passwords do equal KDF work once warm (§74.3).
 fn dummy_hash(config: AuthConfig) -> EncodedPasswordHash {
     static DUMMY: OnceLock<EncodedPasswordHash> = OnceLock::new();
     DUMMY
         .get_or_init(|| {
-            // Deliberately not a secret — this hash never verifies any real credential, it
-            // exists purely to keep the CPU-bound KDF path shaped identically for the "no such
-            // account" branch. A fixed plaintext is fine because it is never compared against
-            // anything a real user typed.
             hash_password(config, "humaux-enumeration-resistance-dummy")
                 .expect("hashing a fixed literal cannot fail")
         })
         .clone()
 }
 
-/// What a caller needs to know to attempt one login: the stored credential row, if the
-/// account+email exists. `None` when the email is unregistered — the whole point of this
-/// type is that [`login`] treats `Some`-with-wrong-password and `None` identically at the
-/// response level.
 pub struct LoginLookup {
     pub user_id: UserId,
     pub password_hash: EncodedPasswordHash,
@@ -646,18 +454,10 @@ pub enum LoginOutcome {
         user_id: UserId,
         needs_rehash: bool,
     },
-    /// §74.3: identical for "no such email" and "wrong password" — never branch on which one
-    /// it was in any caller-visible way (logging the distinction server-side for abuse
-    /// detection is fine; the *response* must not).
+    /// Return the same public rejection for a missing account and an incorrect password (§74.3).
     InvalidCredentials,
 }
 
-/// §74.3 login attempt. `lookup: None` (email not found) and a `Some` lookup whose password
-/// does not match both terminate in the identical [`LoginOutcome::InvalidCredentials`] — and,
-/// after [`dummy_hash`]'s cache is warm, both paths run exactly one Argon2id verify (see
-/// `login_missing_and_wrong_password_run_equal_kdf_operations` and
-/// `login_missing_and_wrong_password_have_comparable_wall_clock_cost`, this module's own
-/// enumeration-resistance evidence).
 pub fn login(
     config: AuthConfig,
     lookup: Option<LoginLookup>,
@@ -672,29 +472,17 @@ pub fn login(
             PasswordVerifyOutcome::Invalid => LoginOutcome::InvalidCredentials,
         },
         None => {
-            // Burn the same Argon2id verify cost as the found-but-wrong-password path.
             let _ = verify_password(config, candidate_password, &dummy_hash(config));
             LoginOutcome::InvalidCredentials
         }
     }
 }
 
-// =============================================================================
-// §74.4 password reset — session_epoch invalidation.
-// =============================================================================
-
-/// §74.4 "increment session_epoch / revoke sessions" — the entire mechanism is one integer
-/// bump; every session issued under the old epoch stops validating without a single UPDATE/
-/// DELETE on `control.sessions` (see [`session_still_valid`]).
+/// Bump the epoch to invalidate earlier sessions without updating each session row (§74.4).
 pub fn bump_security_epoch(current_epoch: i64) -> i64 {
     current_epoch + 1
 }
 
-/// Read-only snapshot of one `control.sessions` row's lifecycle fields (§74.4/§73.6) — the
-/// same snapshot-type shape [`ChallengeSnapshot`] uses, so session validation gets the same
-/// all-conditions-together treatment challenge validation already has, instead of checking
-/// only `session_epoch` and silently ignoring `expires_at`/`revoked_at` (both columns
-/// `migrations/0035_email_auth_identity.sql` already defines on `control.sessions`).
 #[derive(Debug, Clone, Copy)]
 pub struct SessionSnapshot {
     pub session_epoch: i64,
@@ -702,13 +490,6 @@ pub struct SessionSnapshot {
     pub revoked_at: Option<SystemTime>,
 }
 
-/// A session is valid only when none of three independent conditions disqualifies it: it has
-/// not been explicitly revoked, it has not passed its expiry, and its issuance-time epoch
-/// snapshot still equals the user's *current* `control.users.security_epoch` (§74.4 — a
-/// password reset, or any future "revoke all sessions" action, is exactly one
-/// [`bump_security_epoch`] call away from invalidating every outstanding session for that
-/// user, with no per-session UPDATE/DELETE sweep needed). All three must hold; a caller that
-/// checks only the epoch fails open on an expired or an explicitly revoked session.
 pub fn session_still_valid(
     session: SessionSnapshot,
     user_current_epoch: i64,
@@ -719,53 +500,22 @@ pub fn session_still_valid(
         && session.session_epoch == user_current_epoch
 }
 
-/// §74.4 step "request -> generic response": the caller (the future reset-request handler)
-/// must route both the found-email and missing-email cases through this single function
-/// rather than branching in the handler — the same enumeration-resistance discipline [`login`]
-/// applies (§74.3), extended to the reset-request endpoint (§74.4). There is deliberately no
-/// lookup-result parameter: the type signature itself is what makes "no caller can special-
-/// case the miss branch" true, rather than relying on an assertion that two branches happen to
-/// produce an equal value today (see this module's login enumeration tests for the tautology
-/// that exact shape produced when applied to `LoginOutcome`).
+/// The reset request response is independent of account existence to prevent enumeration (§74.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasswordResetRequested;
 
-/// Always returns the one generic outcome — see [`PasswordResetRequested`].
 pub fn reset_request_response() -> PasswordResetRequested {
     PasswordResetRequested
 }
 
-// =============================================================================
-// §74.5 email change — reauthenticate -> pending -> verify -> notify old email -> commit.
-// =============================================================================
-
-/// §74.6-shaped outbound-notification port: the real implementation is H3's `EmailProvider` +
-/// `email_outbox` (adapters crate, not a dependency of this one — §3/§78.3 keeps Application
-/// free of any SDK/HTTP import). Until that wiring lands, any caller (tests included) supplies
-/// its own implementation.
 pub trait EmailNotifier {
-    /// §74.5 "-> notify old email": tells the previously-registered address that its account's
-    /// email is changing, independent of whether the new address has verified yet.
+    /// Notify the old address even if the new address has not verified (§74.5).
     fn notify_email_change(&self, old_email: &str, new_email: &str) -> Result<(), ErrorCode>;
-    /// §74.2/§74.5 outbound verification code delivery.
     fn send_verification_code(&self, email: &str, code: &PlaintextCode) -> Result<(), ErrorCode>;
-    /// §74.4 step "-> notify user": tells the user their password was successfully reset —
-    /// the reset flow's own final step, distinct from [`EmailNotifier::notify_email_change`]
-    /// (§74.5's old-email notice) and from delivering the reset code itself
-    /// ([`EmailNotifier::send_verification_code`]).
     fn notify_password_reset_completed(&self, email: &str) -> Result<(), ErrorCode>;
 }
 
-/// §74.5 step 1: an email-change request may only be created once the caller has already
-/// reauthenticated the user (password/MFA re-check — a separate concern, out of this module's
-/// scope) — this function's `reauthenticated` parameter is the caller's attestation of that,
-/// never something this function itself decides. `Forbidden` if it was not reauthenticated:
-/// the caller's identity is already known and valid (they hold a live session — that is a
-/// prerequisite to even reach this call), what is missing is the specific, fresh attestation
-/// this sensitive identity-changing action additionally requires, which is `Forbidden`'s
-/// "identity known but lacks permission for this action", not `Unauthorized`'s "identity
-/// missing or invalid" (`humaux_domain::error::ErrorCode`). This is the one guard standing
-/// between "logged in" and "may change identity-defining data".
+/// Email changes require fresh reauthentication even when the caller already has a live session (§74.5).
 pub fn begin_email_change(
     reauthenticated: bool,
     new_email_canonical: &str,
@@ -780,9 +530,6 @@ pub fn begin_email_change(
     Ok(())
 }
 
-/// §74.5 step "-> notify old email", performed through the injected port so this module never
-/// imports an email SDK directly. Returns the notifier's own error unchanged — a failed
-/// notification is the caller's problem to retry/alert on, this function does not swallow it.
 pub fn notify_old_email(
     notifier: &dyn EmailNotifier,
     old_email: &str,
@@ -791,17 +538,9 @@ pub fn notify_old_email(
     notifier.notify_email_change(old_email, new_email)
 }
 
-/// §74.4 step "-> notify user" (reset completion), performed through the same injected port as
-/// [`notify_old_email`], for the same reason.
 pub fn notify_password_reset(notifier: &dyn EmailNotifier, email: &str) -> Result<(), ErrorCode> {
     notifier.notify_password_reset_completed(email)
 }
-
-// =============================================================================
-// §74.1 auth event trail — mirrors `control.auth_events.event_type`'s CHECK constraint 1:1
-// (`migrations/0035_email_auth_identity.sql`) so a Rust-side typo can't silently produce a row
-// the DB CHECK would have rejected — the enum is the single source, not a second string list.
-// =============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthEventType {
@@ -815,18 +554,12 @@ pub enum AuthEventType {
     PasswordResetCompleted,
     EmailChangeRequested,
     EmailChangeCompleted,
-    /// A login code was issued (M02-5); the code itself never appears in the event.
+    /// Record issuance without recording the code (§74.2).
     LoginCodeSent,
 }
 
 impl AuthEventType {
-    /// All eleven variants, declaration order — the first ten match
-    /// `migrations/0035_email_auth_identity.sql`'s `event_type` CHECK list order verbatim, the
-    /// eleventh is 0266's addition,
-    /// verified against the migration file's actual text by
-    /// `auth_event_type_db_strings_match_migration_check_constraint` rather than against a
-    /// second hand-copied string list (§78.2 — the failure mode a copy-vs-copy comparison
-    /// cannot catch is exactly "someone edited the migration and forgot the copy").
+    /// Keep this order aligned with the database CHECK; see `auth_event_type_db_strings_match_migration_check_constraint` (§78.2).
     pub const ALL: [AuthEventType; 11] = [
         Self::SignupStarted,
         Self::EmailChallengeSent,
@@ -841,7 +574,6 @@ impl AuthEventType {
         Self::LoginCodeSent,
     ];
 
-    /// SQL CHECK-constraint spelling, verbatim (`migrations/0035_email_auth_identity.sql`).
     pub const fn as_db_str(self) -> &'static str {
         match self {
             Self::SignupStarted => "SIGNUP_STARTED",
@@ -859,15 +591,7 @@ impl AuthEventType {
     }
 }
 
-/// One `control.auth_events` row's application-owned fields (§77): pairs the closed
-/// [`AuthEventType`] enum with an allowlisted [`AuditMetadataView`], never a raw jsonb value — so
-/// no caller in this crate can smuggle a password/code/token into `metadata` past §77's ban.
-/// `migrations/0035_email_auth_identity.sql`'s own comment on `control.auth_events.metadata`
-/// names this as "application-layer contract...a code-review/test invariant" with nothing in
-/// the DB CHECKs able to enforce it; this type is what makes it a compile-time invariant
-/// instead of merely a documented one — the allowlist itself lives in
-/// `humaux_domain::audit::AuditMetadata::insert` and is not reimplemented here, this module's
-/// own crate already depends on `humaux-domain`.
+/// Accept only allowlisted metadata to keep credentials out of authentication audit events (§77).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthEventRecord {
     pub event_type: AuthEventType,
@@ -883,21 +607,8 @@ mod tests {
         AuthConfig::default()
     }
 
-    /// Not a real secret — this module never reads a pepper from the environment itself (the
-    /// real deployment's edge does, then passes it in, same as every other [`AuthConfig`]
-    /// knob); tests just need *a* fixed byte string to key the HMAC with.
     const TEST_PEPPER: &[u8] = b"test-only-pepper-not-a-secret";
 
-    // ---- §74.3 口令哈希基线（OWASP Argon2id） ----
-
-    /// **DOD-049 的缺口之一，补上**：`Argon2Config::engine()` 里的 `Algorithm::Argon2id`
-    /// 此前没有任何断言钉住——改成 `Argon2i` 或 `Argon2d` 全仓无红。那是实质降级：
-    /// OWASP 明确要求 Argon2id（Argon2i 抗 GPU 弱，Argon2d 有侧信道风险），而口令哈希
-    /// 的降级不会有任何功能表现，只有被拖库那天才看得出来。
-    ///
-    /// 断言钉在 **PHC 串**而不是内部字段上：`hash_password` 的输出本身就是可观测产物，
-    /// 而 PHC 前缀同时编码了算法、版本与三个代价参数，一条断言把整条 OWASP 基线
-    /// （Argon2id / v=19 / 19 MiB / 2 iterations / 1 lane）一起钉住。改任一项都会变形。
     #[test]
     fn password_hash_pins_the_owasp_argon2id_baseline_in_its_phc_prefix() {
         let hash = hash_password(cfg(), "correct horse battery staple")
@@ -919,8 +630,6 @@ mod tests {
         );
     }
 
-    /// 反向对照：本条钉的是**基线**不是「任何 PHC 串都行」。故意用一组非基线参数，
-    /// 断言它产出的前缀确实不同——否则上面那条断言可能对任何输入都成立（那就是假绿）。
     #[test]
     fn a_non_baseline_config_produces_a_different_phc_prefix() {
         let tuned = AuthConfig {
@@ -940,8 +649,6 @@ mod tests {
             "非基线参数产出了基线前缀——说明上面那条断言其实没在看参数: {phc}"
         );
     }
-
-    // ---- §74.2 unverified account cannot use entitlements ----
 
     #[test]
     fn unverified_account_is_not_entitled() {
@@ -964,11 +671,6 @@ mod tests {
         assert!(is_entitled_to_saas(state));
     }
 
-    /// 注错红转绿 for the bypass this module's fixer review flagged: `lifecycle_state: Active`
-    /// with `email_verified: false` must NOT reach `AccountActive` — a row can land in
-    /// `ACTIVE` through a path this module never validated (invitation acceptance, an admin
-    /// action, a future SSO path), and §74.2's email-verification gate is a necessary
-    /// condition regardless of how the lifecycle column got there.
     #[test]
     fn account_active_lifecycle_without_email_verified_is_not_entitled() {
         let state = signup_state(true, UserLifecycleState::Active, true, false);
@@ -985,8 +687,6 @@ mod tests {
 
     #[test]
     fn signup_state_progression_is_server_derived_not_client_settable() {
-        // The five-state ladder, walked in order, purely from facts a client cannot set
-        // directly (row existence / challenge-sent / verified-at / lifecycle flip).
         assert_eq!(
             signup_state(true, UserLifecycleState::PendingVerification, false, false),
             Some(SignupState::SignupPending)
@@ -1005,10 +705,6 @@ mod tests {
         );
     }
 
-    /// §78.2: `UserLifecycleState::from_db_str` must accept exactly the six values
-    /// `migrations/0003_control_core.sql`'s `control.users.state` CHECK allows — parsed out of
-    /// the migration file's own text (`include_str!`, no DB connection needed, matching this
-    /// crate's zero-SQL-driver-dependency charter), not a second hand-copied list.
     #[test]
     fn user_lifecycle_state_covers_every_migration_check_value() {
         let sql = include_str!("../../../migrations/0003_control_core.sql");
@@ -1027,16 +723,10 @@ mod tests {
             "control.users.state CHECK drifted from the set UserLifecycleState::from_db_str \
              is written against"
         );
-        // Direction two: from_db_str must not panic on any value the CHECK allows (compile-time
-        // exhaustive match already guarantees each maps into exactly one of
-        // {PendingVerification, Active, Other} — this proves it covers precisely these six,
-        // not some other set).
         for v in &db_values {
             let _ = UserLifecycleState::from_db_str(v);
         }
     }
-
-    // ---- §74.2 challenge attempt limit ----
 
     #[test]
     fn challenge_becomes_unusable_after_max_attempts() {
@@ -1050,7 +740,6 @@ mod tests {
         };
         assert!(challenge_is_usable(snapshot, now));
 
-        // Exhaust every attempt with a wrong code.
         for _ in 0..policy.max_attempts {
             let outcome = record_challenge_attempt(snapshot, now, false);
             assert!(!outcome.accepted);
@@ -1059,7 +748,6 @@ mod tests {
         assert_eq!(snapshot.attempts, policy.max_attempts);
         assert!(!challenge_is_usable(snapshot, now));
 
-        // Even the *correct* code no longer accepts once attempts are exhausted.
         let final_try = record_challenge_attempt(snapshot, now, true);
         assert!(!final_try.accepted);
         assert!(!final_try.should_consume);
@@ -1079,7 +767,6 @@ mod tests {
         assert!(outcome.accepted);
         assert!(outcome.should_consume);
 
-        // Once consumed, a second attempt (even with the right code) is rejected.
         let consumed = ChallengeSnapshot {
             consumed_at: Some(now),
             ..snapshot
@@ -1100,8 +787,6 @@ mod tests {
         };
         assert!(!challenge_is_usable(expired, now));
     }
-
-    // ---- §74.2/§78.1 send cooldown ----
 
     #[test]
     fn send_cooldown_blocks_before_window_elapses_and_allows_after() {
@@ -1134,24 +819,12 @@ mod tests {
         assert!(!send_allowed(Some(last_sent_in_the_future), now, policy));
     }
 
-    // ---- §74.3 enumeration resistance: identical response, existing vs nonexistent email ----
-
-    /// Replaces a prior version of this test that only asserted
-    /// `InvalidCredentials == InvalidCredentials` — true for *any* implementation of `login`,
-    /// including one with a 2x timing gap between branches (§80.1: "一道闸没有注错红转绿就不算
-    /// 存在" — an assertion that cannot go red is not a gate). This version asserts something
-    /// that actually distinguishes the fixed implementation from the bug it fixes: the exact
-    /// number of Argon2id KDF invocations each branch performs, via
-    /// `argon2_invocation_counter` (thread-local — safe under `cargo test`'s default
-    /// per-test-thread parallelism, unlike a global atomic every test thread would contend on).
     #[test]
     fn login_missing_and_wrong_password_run_equal_kdf_operations() {
         let config = cfg();
         let real_hash = hash_password(config, "correct horse battery staple").unwrap();
 
-        // Warm `dummy_hash`'s OnceLock before measuring — matches its documented "computed
-        // once" behavior; the enumeration-resistance property holds in steady state, which is
-        // what every request after the process's first login attempt experiences.
+        // Exclude one-time cache setup from the steady-state KDF comparison (§74.3).
         let _ = login(config, None, "warmup");
 
         let before_wrong = argon2_invocation_counter::get();
@@ -1179,12 +852,6 @@ mod tests {
         );
     }
 
-    /// Real wall-clock measurement, not a proxy — the finding this replaces measured a live
-    /// 2.01x ratio (m=19MiB/t=2, 10 iters) between these two branches; this test uses a faster
-    /// Argon2id config so it stays quick in CI while still measuring genuine KDF cost, and
-    /// asserts the ratio lands in a band that a 2x-class regression would fall well outside of.
-    /// n and the band are stated in the assertion message so a failure is legible, not a bare
-    /// `assert!(false)`.
     #[test]
     fn login_missing_and_wrong_password_have_comparable_wall_clock_cost() {
         let config = AuthConfig {
@@ -1197,7 +864,7 @@ mod tests {
         };
         let real_hash = hash_password(config, "correct horse battery staple").unwrap();
 
-        // Warm the OnceLock before either measured loop.
+        // Exclude one-time cache setup from the steady-state timing comparison (§74.3).
         let _ = login(config, None, "warmup");
 
         const ITERS: u32 = 15;
@@ -1264,7 +931,6 @@ mod tests {
         let outcome = verify_password(new_config, "hunter2", &hash);
         assert_eq!(outcome, PasswordVerifyOutcome::Valid { needs_rehash: true });
 
-        // Verifying under the *original* params: correct, no rehash needed.
         let outcome_same = verify_password(old_config, "hunter2", &hash);
         assert_eq!(
             outcome_same,
@@ -1276,12 +942,8 @@ mod tests {
 
     #[test]
     fn auth_config_default_session_ttl_is_not_zero() {
-        // 注错红转绿: `#[derive(Default)]` on AuthConfig would have silently produced 0ns here
-        // (`Duration::default()`) — this is the test that would have caught it.
         assert!(AuthConfig::default().session_ttl > Duration::ZERO);
     }
-
-    // ---- §74.4 reset invalidates old-epoch sessions; fail-closed on revoked/expired ----
 
     #[test]
     fn session_rejected_after_password_reset_bumps_epoch() {
@@ -1298,7 +960,6 @@ mod tests {
         assert_eq!(epoch_after_reset, 4);
         assert!(!session_still_valid(session, epoch_after_reset, now));
 
-        // A session issued *after* the reset carries the new epoch and stays valid.
         let new_session = SessionSnapshot {
             session_epoch: epoch_after_reset,
             ..session
@@ -1306,9 +967,6 @@ mod tests {
         assert!(session_still_valid(new_session, epoch_after_reset, now));
     }
 
-    /// 注错红转绿: a session with a current epoch and a future expiry, but an explicit
-    /// `revoked_at`, must still be rejected — the fail-open bug this closes ignored this
-    /// column entirely.
     #[test]
     fn revoked_session_is_rejected_even_with_matching_epoch_and_future_expiry() {
         let now = SystemTime::now();
@@ -1320,7 +978,6 @@ mod tests {
         assert!(!session_still_valid(session, 1, now));
     }
 
-    /// 注错红转绿: same shape, for `expires_at` — the fail-open bug ignored this column too.
     #[test]
     fn expired_session_is_rejected_even_with_matching_epoch_and_no_revocation() {
         let now = SystemTime::now();
@@ -1334,13 +991,8 @@ mod tests {
 
     #[test]
     fn reset_request_response_has_no_lookup_result_input() {
-        // The type itself is the guarantee (see the function's doc comment): there is no
-        // boolean/enum parameter here for a caller to accidentally branch on, unlike the
-        // tautological shape `login`'s old enumeration test had.
         assert_eq!(reset_request_response(), PasswordResetRequested);
     }
-
-    // ---- verification code never stored/logged in plaintext; hashed with a keyed HMAC ----
 
     #[test]
     fn plaintext_code_is_redacted_in_debug_output() {
@@ -1348,8 +1000,6 @@ mod tests {
         let debug_repr = format!("{plaintext:?}");
         assert_eq!(debug_repr, "PlaintextCode(REDACTED)");
         assert!(!debug_repr.contains(plaintext.reveal()));
-        // The hash is what would actually be written to `code_hash` — never equal to the
-        // plaintext string itself (sanity check that generation actually hashed).
         assert_ne!(hash.as_str(), plaintext.reveal());
         assert_eq!(hash.as_str().len(), 64); // HMAC-SHA256 hex digest length
     }
@@ -1377,22 +1027,16 @@ mod tests {
         assert!(!hash.verify(TEST_PEPPER, "000000"));
     }
 
-    /// §74.2: the whole point of the keyed construction — knowing the digest (equivalent to
-    /// reading the DB row, which every non-owner runtime role can per §6.2.1's domain default)
-    /// is not enough to forge a match without the pepper.
     #[test]
     fn code_hash_does_not_verify_under_a_different_pepper() {
         let (plaintext, hash) = generate_verification_code(TEST_PEPPER);
         assert!(!hash.verify(b"a-different-pepper", plaintext.reveal()));
     }
 
-    // ---- §74.1 canonicalization: domain case only, no Gmail dot/plus folding ----
-
     #[test]
     fn canonicalize_lowercases_domain_only() {
         let (original, canonical) = canonicalize_email("First.Last+tag@EXAMPLE.COM").unwrap();
         assert_eq!(original, "First.Last+tag@EXAMPLE.COM");
-        // Local part untouched (dots/plus preserved) — only the domain is lowercased.
         assert_eq!(canonical, "First.Last+tag@example.com");
     }
 
@@ -1404,10 +1048,6 @@ mod tests {
         );
     }
 
-    /// 注错红转绿: prior to `rsplit_once` + the local-part `@`-reject, `a@b@c` silently
-    /// canonicalized to a plausible-looking `a@b@c` (via `split_once`'s first-`@` split,
-    /// local=`a`, domain=`b@c`) instead of being rejected — this is the trust-boundary input
-    /// that must fail loudly.
     #[test]
     fn canonicalize_rejects_multiple_at() {
         assert_eq!(
@@ -1415,8 +1055,6 @@ mod tests {
             ErrorCode::InvalidInput
         );
     }
-
-    // ---- §74.5 email change requires reauthentication first ----
 
     #[test]
     fn email_change_rejected_without_reauth() {
@@ -1486,8 +1124,6 @@ mod tests {
         );
     }
 
-    // ---- §77 auth_events metadata is typed through the allowlist, never raw jsonb ----
-
     #[test]
     fn auth_event_record_metadata_is_typed_through_the_allowlist() {
         let metadata = AuditMetadataView::try_from_entries([("role", "member")]).unwrap();
@@ -1499,12 +1135,6 @@ mod tests {
         assert!(AuditMetadataView::try_from_entries([("password", "x")]).is_err());
     }
 
-    // ---- auth_events enum <-> SQL CHECK spelling, read from the migration file itself ----
-
-    /// Extracts the quoted string literals inside a `CHECK (<column> IN (...))` clause from
-    /// raw migration SQL text — enough parsing to catch drift between an enum and the DB
-    /// constraint (§78.2), not a general SQL parser. Panics on malformed input; this only ever
-    /// runs against this repo's own committed migration files, never untrusted input.
     fn extract_check_in_values(sql: &str, column: &str) -> Vec<String> {
         let marker = format!("CHECK ({column} IN (");
         let start = sql
@@ -1520,9 +1150,6 @@ mod tests {
             .collect()
     }
 
-    /// Slices out one `CREATE TABLE <table> ( ... );` block from raw migration SQL text, so a
-    /// column-name search (e.g. `state`, which several tables share) is scoped to the right
-    /// table instead of matching the first occurrence anywhere in the file.
     fn extract_table_ddl<'a>(sql: &'a str, table: &str) -> &'a str {
         let marker = format!("CREATE TABLE {table} (");
         let start = sql
@@ -1536,18 +1163,11 @@ mod tests {
         &rest[..end]
     }
 
-    /// Replaces a prior version of this test that compared `AuthEventType::as_db_str()`
-    /// against a string-literal array declared in this same file — a copy of a copy, which
-    /// stayed green through any edit to the migration's actual CHECK list (§78.2's exact
-    /// failure mode). This version reads `migrations/0035_email_auth_identity.sql` itself
-    /// (`include_str!`, compile-time only — no DB connection, matching this crate's zero-SQL-
-    /// driver-dependency charter) and compares against that.
     #[test]
     fn auth_event_type_db_strings_match_migration_check_constraint() {
         let migration_sql = include_str!("../../../migrations/0035_email_auth_identity.sql");
         let db_values = extract_check_in_values(migration_sql, "event_type");
-        // 0035 is the baseline list; 0266 widened it by `LOGIN_CODE_SENT`, whose exact-set contract
-        // lives in `adapters/tests/auth_contract.rs` (G-M02-16).
+        // `LOGIN_CODE_SENT` is added by 0266 and checked against the live schema in `auth_contract.rs` (§78.2).
         let baseline = &AuthEventType::ALL[..AuthEventType::ALL.len() - 1];
         let rust_values: Vec<String> = baseline.iter().map(|v| v.as_db_str().to_string()).collect();
         assert_eq!(

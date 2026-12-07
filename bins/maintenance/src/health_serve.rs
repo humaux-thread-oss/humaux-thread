@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::resident::{self, Last, Latch};
-use crate::{Failure, Output, Result, bootstrap, env_parsed};
+use crate::{ConnectMaintenancePool, Failure, Output, Result, bootstrap, env_parsed};
 
 /// §78.1 / ADR-0061 D-B: this resident mode's own ops listener address (loopback only, no default).
 pub(crate) const METRICS_ADDR: &str = "HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR";
@@ -166,7 +166,7 @@ async fn sample_read(
     Ok(read.as_of)
 }
 
-pub(crate) async fn serve() -> Result<Output> {
+pub(crate) async fn serve(connector: &impl ConnectMaintenancePool) -> Result<Output> {
     resident::refuse_owner_credentials()?;
     let addr = resident::ops_addr(METRICS_ADDR)?;
     let seconds: u64 = env_parsed(SAMPLE_SECONDS)?;
@@ -181,7 +181,7 @@ pub(crate) async fn serve() -> Result<Output> {
     }
     let mut host_sampler = HostSampler::new(HostSources::default());
     sample_host(&mut host_sampler);
-    let port = bootstrap::connect_health_snapshot(interval).await?;
+    let port = bootstrap::connect_health_snapshot(interval, connector).await?;
     let mut watermark = snapshot_iteration(sample_read(&port, OffsetDateTime::now_utc(), interval))
         .await
         .map_err(|e| Failure::Infra(format!("first health sample: {e}")))?;

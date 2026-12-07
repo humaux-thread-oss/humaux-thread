@@ -34,7 +34,7 @@ use humaux_application::knowledge_backup::{
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::{Args, Failure, Output, Result, env, env_parsed, pool};
+use crate::{Args, ConnectMaintenancePool, Failure, Output, Result, env, env_parsed, pool};
 
 /// The pgBackRest stanza; pinned to `deploy/pgbackrest/pgbackrest.conf`'s `[humaux]` section by T-H6.
 pub const STANZA: &str = "humaux";
@@ -399,11 +399,11 @@ fn check_steps(
 }
 
 /// `backup run` (D-J steps 1–6 as 10.11 A orders them). Exit 0 iff the receipt is VERIFIED.
-pub async fn run(_args: &Args) -> Result<Output> {
+pub async fn run(_args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let pg = Pg::from_env()?;
     let repo_max: i64 = env_parsed(REPO_MAX)?;
     let min_free: i64 = env_parsed(MIN_FREE)?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let mut receipt = BackupReceipt {
         repo_max_bytes: Some(repo_max),
         min_free_bytes: Some(min_free),
@@ -557,7 +557,7 @@ fn budget_fields(out: &mut serde_json::Map<String, Value>, r: &BackupReceipt) {
 
 /// `backup verify [--label <set>]`: the verify sequence for one set (default: the newest in `info`), one receipt.
 /// Never expires and never measures the repository (the budget numbers are `run`'s, D-K).
-pub async fn verify(args: &Args) -> Result<Output> {
+pub async fn verify(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let pg = Pg::from_env()?;
     let wanted = args.get("--label");
     if wanted.as_deref().is_some_and(|l| !valid_label(l)) {
@@ -565,7 +565,7 @@ pub async fn verify(args: &Args) -> Result<Output> {
             "--label: not a pgBackRest set label".to_owned(),
         ));
     }
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let info = pg.info()?;
     let label = match wanted {
         Some(l) => l,
@@ -611,11 +611,11 @@ pub async fn verify(args: &Args) -> Result<Output> {
 
 /// `backup status`, read-only (T-J4): class and notice, the newest VERIFIED set, the live budget numbers and both
 /// headrooms, `wal_archive_failing`, and the PITR window (10.11 E).
-pub async fn status(_args: &Args) -> Result<Output> {
+pub async fn status(_args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let pg = Pg::from_env()?;
     let repo_max: i64 = env_parsed(REPO_MAX)?;
     let min_free: i64 = env_parsed(MIN_FREE)?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let facts = knowledge_backup::read_status(&pool)
         .await
         .map_err(|e| Failure::Infra(format!("backup status facts: {e}")))?;

@@ -55,7 +55,9 @@ use std::env;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use humaux_adapters::postgres::ConsolidationDbPool;
+use humaux_adapters::postgres::{
+    ConnectConsolidationPool, ConsolidationDbPool, ConsolidationPoolConnector,
+};
 use humaux_consolidation_worker::{
     DispatchConfig, dispatch_pass, inference_client::inference_client_factory,
 };
@@ -155,7 +157,10 @@ fn pg_dsn() -> Result<String, String> {
 }
 
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
-async fn connect_pool(dsn: &str) -> Result<ConsolidationDbPool, String> {
+async fn connect_pool(
+    dsn: &str,
+    connector: &impl ConnectConsolidationPool,
+) -> Result<ConsolidationDbPool, String> {
     let raw = std::env::var("HUMAUX_CONSOLIDATION_WORKER_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
         Ok(value) => Some(value),
@@ -166,12 +171,14 @@ async fn connect_pool(dsn: &str) -> Result<ConsolidationDbPool, String> {
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_consolidation_worker) — sized process pool; role identity checked before use
-    ConsolidationDbPool::connect_with(dsn, &settings)
+    connector
+        .connect(dsn, &settings)
         .await
         .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn run() -> ExitCode {
+    let connector = ConsolidationPoolConnector {};
     let args = env::args().skip(1).collect::<Vec<_>>();
     // ADR-0066 D-N: exactly one mode argument; none (formerly the probe, exit 0) or more is usage, exit 2.
     if args.len() != 1 {
@@ -179,7 +186,7 @@ pub(crate) async fn run() -> ExitCode {
         return ExitCode::from(2);
     }
     match args[0].as_str() {
-        "--probe-connection" => probe_connection().await,
+        "--probe-connection" => probe_connection(&connector).await,
         "--version" => version_mode(BIN, VERSION, GIT_SHA, option_env!("HUMAUX_BUILD_TIME")),
         // ADR-0061 D-C: before any configuration is read.
         "--metrics-families" => {
@@ -188,7 +195,7 @@ pub(crate) async fn run() -> ExitCode {
             print!("{out}");
             ExitCode::SUCCESS
         }
-        "--readyz" => match readyz().await {
+        "--readyz" => match readyz(&connector).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(missing) => {
                 eprintln!("{BIN}: not ready — missing object: {missing}");
@@ -202,7 +209,7 @@ pub(crate) async fn run() -> ExitCode {
                 eprintln!("{}", start_line(BIN, "serve", VERSION, GIT_SHA));
             }
             // ADR-0066 D-N: a failure marked runtime (database down, a failed pass) exits 1, configuration 2.
-            match dispatch_mode(resident).await {
+            match dispatch_mode(resident, &connector).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(failure) => {
                     eprintln!("{BIN}: {failure}");
@@ -219,7 +226,7 @@ pub(crate) async fn run() -> ExitCode {
 
 /// `--probe-connection`: the original Phase 4 typed-role probe, now an explicit mode only (ADR-0066 D-N): connected
 /// ⇒ 0, a missing / conflicting DSN ⇒ 2, a failed connect ⇒ 1.
-async fn probe_connection() -> ExitCode {
+async fn probe_connection(connector: &impl ConnectConsolidationPool) -> ExitCode {
     let dsn = match pg_dsn() {
         Ok(dsn) => dsn,
         Err(error) => {
@@ -228,7 +235,7 @@ async fn probe_connection() -> ExitCode {
         }
     };
     // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
-    match connect_pool(&dsn).await {
+    match connect_pool(&dsn, connector).await {
         Ok(_pool) => {
             println!("{BIN}: connected as role_consolidation_worker");
             ExitCode::SUCCESS
@@ -243,7 +250,10 @@ async fn probe_connection() -> ExitCode {
 /// ADR-0036 `--run-once` (one bounded pass, then exit — `claimed == 0` exits zero promptly
 /// instead of spinning) / `--serve` (the same pass on
 /// `HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS` until the process is killed).
-async fn dispatch_mode(resident: bool) -> Result<(), ModeFailure> {
+async fn dispatch_mode(
+    resident: bool,
+    connector: &impl ConnectConsolidationPool,
+) -> Result<(), ModeFailure> {
     // ADR-0061 D-B: only the resident mode is scraped; `--run-once` opens no listener.
     let _ops = if resident {
         Some(ops_listener()?)
@@ -279,7 +289,7 @@ async fn dispatch_mode(resident: bool) -> Result<(), ModeFailure> {
     };
 
     // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
-    let pool = connect_pool(&dsn).await.map_err(|e| {
+    let pool = connect_pool(&dsn, connector).await.map_err(|e| {
         ModeFailure::runtime(format!(
             "consolidation worker database role connection failed: {e}"
         ))
@@ -381,10 +391,10 @@ impl Shutdown {
 ///    proven by the first real pass.
 /// 2. The private worker's UDS peer accepts a connection and is served by the registered uid (ADR-0066 D-L) —
 ///    the §11.8 hop every claimed USER_REASONING job must make. Dialled and immediately dropped: no request is sent.
-async fn readyz() -> Result<(), String> {
+async fn readyz(connector: &impl ConnectConsolidationPool) -> Result<(), String> {
     let dsn = pg_dsn()?;
     // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
-    connect_pool(&dsn)
+    connect_pool(&dsn, connector)
         .await
         .map_err(|e| format!("PostgreSQL as role_consolidation_worker ({e})"))?;
     let socket_path = required("HUMAUX_CONSOLIDATION_WORKER_RPC_SOCKET_PATH")?;

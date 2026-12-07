@@ -31,7 +31,9 @@ use std::{
     time::Duration,
 };
 
-use humaux_adapters::postgres::PublicWorkerDbPool;
+use humaux_adapters::postgres::{
+    ConnectPublicWorkerPool, PublicWorkerDbPool, PublicWorkerPoolConnector,
+};
 use humaux_application::public_dispatch::{self, PublicDispatchFactory};
 use humaux_domain::ids::TenantId;
 use humaux_infra_cell::{
@@ -56,7 +58,10 @@ fn usage() -> &'static str {
 }
 
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
-async fn connect_pool(dsn: &str) -> Result<PublicWorkerDbPool, String> {
+async fn connect_pool(
+    dsn: &str,
+    connector: &impl ConnectPublicWorkerPool,
+) -> Result<PublicWorkerDbPool, String> {
     let raw = std::env::var("HUMAUX_PUBLIC_WORKER_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
         Ok(value) => Some(value),
@@ -65,22 +70,23 @@ async fn connect_pool(dsn: &str) -> Result<PublicWorkerDbPool, String> {
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_public_worker) — sized process pool; role identity checked before use
-    PublicWorkerDbPool::connect_with(dsn, &settings)
+    connector
+        .connect(dsn, &settings)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(&bootstrap::DISPATCH_FACTORY, async {
+    let connector = PublicWorkerPoolConnector {};
+    let connect = async {
         let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
         // dep: PostgreSQL(role_public_worker) — opens the public worker pool before dispatch
-        connect_pool(&dsn)
+        connect_pool(&dsn, &connector)
             .await
             .map_err(|_| "public worker database role connection failed".to_owned())
-    })
-    .await
-    {
+    };
+    match run(&bootstrap::DISPATCH_FACTORY, connect, &connector).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("humaux-public-worker: {error}");
@@ -137,10 +143,10 @@ impl ShutdownLatch {
 /// 1. `role_public_worker` connects AND `current_user` matches (§6.2.3 assertion E).
 /// 2. The Qdrant §83.4 Layer 1B cell resource answers a real HTTP call through the SAME
 ///    registry/permit/transport the projection path uses.
-async fn readyz() -> Result<(), String> {
+async fn readyz(connector: &impl ConnectPublicWorkerPool) -> Result<(), String> {
     let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
     // dep: PostgreSQL(role_public_worker) — opens the role_public_worker pool for the projection loop
-    connect_pool(&dsn).await.map_err(|e| {
+    connect_pool(&dsn, connector).await.map_err(|e| {
         format!("not ready — missing object: PostgreSQL as role_public_worker ({e})")
     })?;
     let (permit, transport) = build_cell_access()?;
@@ -216,6 +222,7 @@ fn build_cell_access()
 async fn run<Connect>(
     factory: &dyn PublicDispatchFactory<dyn IntraCellHttpTransport, CellAccessPermit, Connect>,
     connect: Connect,
+    connector: &impl ConnectPublicWorkerPool,
 ) -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.len() != 1
@@ -227,7 +234,7 @@ async fn run<Connect>(
         return Err(usage().to_owned());
     }
     if args[0] == "--readyz" {
-        return readyz().await;
+        return readyz(connector).await;
     }
     let shutdown = ShutdownLatch::install()?;
     let tenant_id = if args[0] == "--run-once" {

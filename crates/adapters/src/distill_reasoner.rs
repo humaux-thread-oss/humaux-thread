@@ -1,7 +1,7 @@
 //! `adapters::distill_reasoner` — §15.5 / §16.1.1 / §10.1 Distill inference (ADR-0016) — the private-worker reasoner
 //!   that turns ONE accepted Evidence into 0..N memory candidates.
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::byok, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::memory_repo, adapters::model_call_ledger, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, application::distill_execution, application::remember, domain::affect, domain::authority, domain::dataclass, domain::error, domain::evidence, domain::ledger, domain::memory]
-//! Called-by: [adapters::consolidation_reasoner, adapters::distill_repo, private-worker::route_providers, tests]
+//! Called-by: [adapters::consolidation_reasoner, adapters::distill_repo, tests]
 //! Invariants: [reuses the shared provider pipeline (admission -> egress permit -> disclosure reserve -> provider ->
 //!   finalize) with purpose Distill and the same model_call_ledger leg; no second provider path; any step failing
 //!   returns an error before memories are written; the HTTP cutoff cuts only the provider future, an answer that
@@ -670,6 +670,14 @@ pub struct DistillReasoner<'a> {
     pool: &'a PrivateWorkerDbPool,
     providers: &'a ProviderFor,
     config: ContributionReasonerConfig,
+}
+
+pub(crate) fn distill_reasoner<'a>(
+    pool: &'a PrivateWorkerDbPool,
+    providers: &'a ProviderFor,
+    config: ContributionReasonerConfig,
+) -> Result<DistillReasoner<'a>, ErrorCode> {
+    DistillReasoner::new(pool, providers, config)
 }
 
 impl<'a> DistillReasoner<'a> {

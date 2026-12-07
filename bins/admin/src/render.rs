@@ -33,9 +33,9 @@ const COLUMNS: [&str; 8] = [
 ];
 
 /// 渲染 canonical md 的 `mechanism-registry` 围栏为人读表格；返回进程退出码。
-pub fn mechanism_registry(args: &[String]) -> i32 {
+pub fn mechanism_registry(args: &[String], factory: crate::mechanism::AdminPoolFactory) -> i32 {
     if !args.is_empty() {
-        return match crate::mechanism::read(args) {
+        return match crate::mechanism::read(args, factory) {
             Ok((specs, observations)) => {
                 println!("mechanism_id | runtime_status | reason | value | scanned_n");
                 for spec in &specs {

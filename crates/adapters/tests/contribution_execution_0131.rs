@@ -7,7 +7,7 @@
 //!   private.complete_contribution_b_exact, private.enqueue_contribution_execution,
 //!   private.mark_contribution_reconciliation_required, private.require_contribution_execution_lease,
 //!   private.reserve_contribution_a, private.reserve_contribution_b, private.reserve_contribution_execution_call,
-//!   private.settle_contribution_job_if_live, private.settle_contribution_terminal_job]]; env=[CARGO_MANIFEST_DIR,
+//!   private.settle_contribution_job_if_live, private.settle_contribution_terminal_job], subprocess(git)]; env=[CARGO_MANIFEST_DIR,
 //!   HUMAUX_TEST_PG_DSN]; modules=[adapters::tests::support::contribution_fixture]
 //! Called-by: [cargo-test]
 //! Invariants: [the manifest SQL subset is pinned without a DB; the migration-0131 postcheck and SECURITY DEFINER
@@ -21,6 +21,7 @@ mod contribution_fixture;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    process::Command,
     sync::{Arc, Barrier},
 };
 
@@ -76,8 +77,8 @@ const SQL_OUTCOME_FAULT_KEYS: &[FaultKey] = &[
     ("R4-FG-18", "TIMEOUT"),
 ];
 
-#[derive(Default)]
 struct SqlDurableEvidence {
+    checkout_sha: String,
     expected: BTreeSet<(String, String)>,
     executed: BTreeSet<(String, String)>,
 }
@@ -85,7 +86,18 @@ struct SqlDurableEvidence {
 impl SqlDurableEvidence {
     fn new(expected: &[FaultKey]) -> Self {
         assert_manifest_sql_subset_is_exact();
+        // dep: subprocess(git) — §11.2.5.1 receipt checkout binding.
+        let checkout = Command::new("git")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("read SQL evidence checkout SHA");
+        assert!(checkout.status.success(), "git rev-parse for SQL evidence");
         Self {
+            checkout_sha: String::from_utf8(checkout.stdout)
+                .expect("checkout SHA encoding")
+                .trim()
+                .to_owned(),
             expected: expected
                 .iter()
                 .map(|(gate_id, variant)| ((*gate_id).to_owned(), (*variant).to_owned()))
@@ -94,7 +106,7 @@ impl SqlDurableEvidence {
         }
     }
 
-    fn observe<F>(&mut self, key: FaultKey, assertion: F)
+    fn observe<F>(&mut self, key: FaultKey, execution: &Execution, assertion: F)
     where
         F: FnOnce(&mut Client),
     {
@@ -113,9 +125,11 @@ impl SqlDurableEvidence {
             json!({
                 "gate_id": key.0,
                 "variant": key.1,
+                "checkout_sha": self.checkout_sha,
                 "sql_case_id": deterministic_sql_case_id(key.0, key.1),
                 "durable_observation_connection": "reconnected",
                 "probe_axes": ["execution", "job", "ledger", "disclosure", "candidate"],
+                "observation": durable_snapshot(&mut db, execution),
                 "provider": "not_applicable",
                 "phase10": false,
             })
@@ -807,7 +821,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
     assert_eq!(bundle_counts.get::<_, i64>(0), 1);
     assert_eq!(bundle_counts.get::<_, i64>(1), 1);
     assert_eq!(bundle_counts.get::<_, i64>(2), 1);
-    evidence.observe(("R4-FG-01", "BASE"), |db| {
+    evidence.observe(("R4-FG-01", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot("READY_A", "PENDING", None, None, None, 0)
@@ -841,7 +855,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         .expect("count")
         .get(0);
     assert_eq!(count_before, count_after);
-    evidence.observe(("R4-FG-02", "BASE"), |db| {
+    evidence.observe(("R4-FG-02", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot("READY_A", "PENDING", None, None, None, 0)
@@ -870,7 +884,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         .expect("claim-before-A durable state")
         .get(0);
     assert_eq!(ready_a, "READY_A");
-    evidence.observe(("R4-FG-03", "BASE"), |db| {
+    evidence.observe(("R4-FG-03", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot("READY_A", "PROCESSING", None, None, None, 0)
@@ -891,7 +905,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         .expect("A reservation durable before I/O")
         .get(0);
     assert_eq!(a_reserved, "A_RESERVED");
-    evidence.observe(("R4-FG-04", "BASE"), |db| {
+    evidence.observe(("R4-FG-04", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -951,7 +965,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         (row.get(0), row.get(1))
     };
     assert_eq!(unchanged, ("A_RESERVED".to_owned(), "RESERVED".to_owned()));
-    evidence.observe(("R4-FG-14", "BASE"), |db| {
+    evidence.observe(("R4-FG-14", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -999,7 +1013,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         outcome_a(&mut fixture.admin, &execution),
         ("A_RESERVED".to_owned(), "RESERVED".to_owned(), None)
     );
-    evidence.observe(("R4-FG-06", "BASE"), |db| {
+    evidence.observe(("R4-FG-06", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1044,7 +1058,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
             Some(coverage_snapshot)
         )
     );
-    evidence.observe(("R4-FG-13", "BASE"), |db| {
+    evidence.observe(("R4-FG-13", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1059,7 +1073,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
     });
 
     // R4-FG-07/BASE: the committed A receipt is sufficient to resume at B without A replay.
-    evidence.observe(("R4-FG-07", "BASE"), |db| {
+    evidence.observe(("R4-FG-07", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1080,7 +1094,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         reserve_b(&mut fixture.admin, &execution, owner, attempt, &b_intent);
     // R4-FG-08/BASE: B reservation is independently durable before provider/scanner work.
     assert_eq!(outcome_row(&mut fixture.admin, &execution).0, "B_RESERVED");
-    evidence.observe(("R4-FG-08", "BASE"), |db| {
+    evidence.observe(("R4-FG-08", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1139,7 +1153,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
         .expect("job state")
         .get(0);
     assert_eq!(job_status, "PROCESSING");
-    evidence.observe(("R4-FG-11", "BASE"), |db| {
+    evidence.observe(("R4-FG-11", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1175,7 +1189,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
             &[&execution.execution],
         )
         .is_err());
-    evidence.observe(("R4-FG-16", "BASE"), |db| {
+    evidence.observe(("R4-FG-16", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1225,7 +1239,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
     assert_eq!(after_candidate_abort.get::<_, String>(0), "READY_CANDIDATE");
     assert_eq!(after_candidate_abort.get::<_, String>(1), "PROCESSING");
     assert_eq!(after_candidate_abort.get::<_, i64>(2), 0);
-    evidence.observe(("R4-FG-12", "BASE"), |db| {
+    evidence.observe(("R4-FG-12", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1266,7 +1280,7 @@ fn r4_sql_authority_exact_late_and_atomic_candidate() {
     assert_eq!(terminal.get::<_, String>(0), "DONE");
     assert_eq!(terminal.get::<_, String>(1), "DONE");
     assert_eq!(terminal.get::<_, i64>(2), 1);
-    evidence.observe(("R4-FG-17", "BASE"), |db| {
+    evidence.observe(("R4-FG-17", "BASE"), &execution, |db| {
         assert_eq!(
             durable_snapshot(db, &execution),
             expected_snapshot(
@@ -1351,7 +1365,7 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
         )
     );
     assert_eq!(candidate_count(&mut fixture.admin, &gate_fail), 0);
-    evidence.observe(("R4-FG-18", "B_GATE_FAIL"), |db| {
+    evidence.observe(("R4-FG-18", "B_GATE_FAIL"), &gate_fail, |db| {
         assert_eq!(
             durable_snapshot(db, &gate_fail),
             expected_snapshot(
@@ -1411,7 +1425,7 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
         )
     );
     assert_eq!(candidate_count(&mut fixture.admin, &scan_reject), 0);
-    evidence.observe(("R4-FG-18", "SCAN_REJECT"), |db| {
+    evidence.observe(("R4-FG-18", "SCAN_REJECT"), &scan_reject, |db| {
         assert_eq!(
             durable_snapshot(db, &scan_reject),
             expected_snapshot(
@@ -1458,25 +1472,29 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
         )
     );
     assert_eq!(candidate_count(&mut fixture.admin, &provider_fail), 0);
-    evidence.observe(("R4-FG-18", "PROVIDER_DEFINITE_FAILURE"), |db| {
-        assert_eq!(
-            durable_snapshot(db, &provider_fail),
-            expected_snapshot(
-                "FAILED_TERMINAL",
-                "FAILED",
-                Some("PROVIDER_DEFINITE"),
-                Some(("SUCCEEDED", Some("SUCCESS"))),
-                Some(("FAILED", Some("FAILED"))),
-                0,
-            )
-        );
-    });
+    evidence.observe(
+        ("R4-FG-18", "PROVIDER_DEFINITE_FAILURE"),
+        &provider_fail,
+        |db| {
+            assert_eq!(
+                durable_snapshot(db, &provider_fail),
+                expected_snapshot(
+                    "FAILED_TERMINAL",
+                    "FAILED",
+                    Some("PROVIDER_DEFINITE"),
+                    Some(("SUCCEEDED", Some("SUCCESS"))),
+                    Some(("FAILED", Some("FAILED"))),
+                    0,
+                )
+            );
+        },
+    );
 
     // R4-FG-09/BASE: an unknown scanner outcome invokes no completion command, so the
     // separately committed B reservation remains the only durable business fact.
     let scanner_unknown = seed_execution(&mut fixture, "scanner-unknown");
     let _b = advance_to_b_reserved(&mut fixture, &scanner_unknown, owner);
-    evidence.observe(("R4-FG-09", "BASE"), |db| {
+    evidence.observe(("R4-FG-09", "BASE"), &scanner_unknown, |db| {
         assert_eq!(
             durable_snapshot(db, &scanner_unknown),
             expected_snapshot(
@@ -1524,7 +1542,7 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
     assert_eq!(after_abort.1, "RESERVED");
     assert_eq!(after_abort.2, "PROCESSING");
     assert_eq!(candidate_count(&mut fixture.admin, &b_abort), 0);
-    evidence.observe(("R4-FG-10", "BASE"), |db| {
+    evidence.observe(("R4-FG-10", "BASE"), &b_abort, |db| {
         assert_eq!(
             durable_snapshot(db, &b_abort),
             expected_snapshot(
@@ -1569,7 +1587,7 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
         )
     );
     assert_eq!(candidate_count(&mut fixture.admin, &timeout), 0);
-    evidence.observe(("R4-FG-15", "BASE"), |db| {
+    evidence.observe(("R4-FG-15", "BASE"), &timeout, |db| {
         assert_eq!(
             durable_snapshot(db, &timeout),
             expected_snapshot(
@@ -1582,7 +1600,7 @@ fn r4_fg_18_business_outcome_variants_and_abort_invariants() {
             )
         );
     });
-    evidence.observe(("R4-FG-18", "TIMEOUT"), |db| {
+    evidence.observe(("R4-FG-18", "TIMEOUT"), &timeout, |db| {
         assert_eq!(
             durable_snapshot(db, &timeout),
             expected_snapshot(

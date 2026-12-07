@@ -1,0 +1,21 @@
+migration_id = "0341_explicit_experience_sources"
+class = "EXPAND_CONTRACT"
+precheck = """
+SELECT to_regprocedure('private.explicit_experience_sources(uuid,uuid,uuid,uuid,uuid,bigint,uuid[],uuid[])') IS NULL
+   AND to_regclass('private.cross_business_pair_policy') IS NOT NULL
+   AND to_regprocedure('private.memory_in_project(uuid,uuid,uuid)') IS NOT NULL
+   AND to_regprocedure('coord.customer_binding_identity(uuid,uuid)') IS NOT NULL
+   AS precheck_ok
+"""
+postcheck = """
+SELECT EXISTS (
+  SELECT 1 FROM pg_proc
+  WHERE oid = to_regprocedure('private.explicit_experience_sources(uuid,uuid,uuid,uuid,uuid,bigint,uuid[],uuid[])')
+    AND prosecdef AND provolatile = 's' AND pg_get_userbyid(proowner) = 'role_migration_owner'
+    AND proconfig @> ARRAY['search_path=pg_catalog']
+    AND NOT has_function_privilege('public', oid, 'EXECUTE')
+    AND has_function_privilege('role_gateway', oid, 'EXECUTE')
+) AS postcheck_ok
+"""
+rollback_or_forward_fix = "Forward fix after deployment. F1 introduces a read function without changing existing callers."
+backup_restore_requirement = "Standard pre-deploy snapshot. No table or data changes."

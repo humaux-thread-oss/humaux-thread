@@ -63,7 +63,9 @@ use std::{
     time::Duration,
 };
 
-use humaux_adapters::postgres::RetrievalWorkerDbPool;
+use humaux_adapters::postgres::{
+    ConnectRetrievalPool, RetrievalPoolConnector, RetrievalWorkerDbPool,
+};
 use humaux_adapters::projection_worker;
 use humaux_application::projection_execution::{
     BackoffConfig, FingerprintInputs, PassConfig, PassOutcome, ProjectionRuntimePort,
@@ -272,11 +274,14 @@ fn retrieval_pool_ceiling() -> Result<Option<String>, String> {
 }
 
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
-async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {
+async fn connect_pool(
+    dsn: &str,
+    connector: &impl ConnectRetrievalPool,
+) -> Result<RetrievalWorkerDbPool, String> {
     let raw = retrieval_pool_ceiling()?;
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
-    // dep: PostgreSQL(role_retrieval_worker) — sized process pool; role identity checked before use
-    RetrievalWorkerDbPool::connect_with(dsn, &settings)
+    connector
+        .connect(dsn, &settings)
         .await
         .map_err(|e| e.to_string())
 }
@@ -332,6 +337,7 @@ async fn run() -> Result<(), Outcome> {
     let factories = WorkerFactories {
         projection: projection_worker::projection_worker_port,
         embedding: provider_adapters::WORKER_EMBEDDING_PROVIDER,
+        pool: RetrievalPoolConnector {},
     };
     match args[0].as_str() {
         // ADR-0061 D-C: before any configuration is read.
@@ -347,7 +353,7 @@ async fn run() -> Result<(), Outcome> {
             println!("{line}");
             Ok(())
         }
-        "--readyz" => readyz().await,
+        "--readyz" => readyz(&factories.pool).await,
         "--run-once" => projection_mode(false, factories).await,
         // ADR-0066 D-D: a resident mode's first line names the build it runs.
         "--serve" => {
@@ -356,7 +362,7 @@ async fn run() -> Result<(), Outcome> {
         }
         "--serve-rpc" => {
             eprintln!("{}", start_line(BIN, "serve-rpc", VERSION, GIT_SHA));
-            rpc_mode::run(factories.embedding).await
+            rpc_mode::run(factories.embedding, &factories.pool).await
         }
         _ => Err(Outcome::Failed(usage().to_owned())),
     }
@@ -371,10 +377,10 @@ async fn run() -> Result<(), Outcome> {
 /// 2. The Qdrant §83.4 Layer 1B cell resource answers a real HTTP call, made through the SAME
 ///    registry/permit/transport the projection path uses — not a bare TCP dial, so a
 ///    misconfigured CIDR or caller allowlist shows up here rather than at the first write.
-async fn readyz() -> Result<(), Outcome> {
+async fn readyz(connector: &impl ConnectRetrievalPool) -> Result<(), Outcome> {
     let dsn = required("HUMAUX_RETRIEVAL_WORKER_PG_DSN")?;
     // dep: PostgreSQL(role_retrieval_worker) — readyz: one live connect as role_retrieval_worker
-    connect_pool(&dsn).await.map_err(|e| {
+    connect_pool(&dsn, connector).await.map_err(|e| {
         Outcome::Failed(format!(
             "not ready — missing object: PostgreSQL as role_retrieval_worker ({e})"
         ))
@@ -506,16 +512,20 @@ impl ProjectionRuntimePort for WorkerRuntime {
     async fn connect(&self) -> Result<(Arc<dyn ProjectionWorkerPort>, FingerprintInputs), String> {
         let dsn = &self.dsn;
         // dep: PostgreSQL(role_retrieval_worker) — the projection runner's claim/settle pool
-        let pool = connect_pool(dsn)
+        let pool = connect_pool(dsn, &self.factories.pool)
             .await
             .map_err(|e| format!("retrieval worker database role connection failed: {e}"))?;
-        let provider = build_embedding_provider(dsn, (self.dimension, self.factories.embedding))
-            .await
-            .map_err(|outcome| match outcome {
-                Outcome::NotApplicable(reason)
-                | Outcome::Failed(reason)
-                | Outcome::Runtime(reason) => reason,
-            })?;
+        let provider = build_embedding_provider(
+            dsn,
+            (self.dimension, self.factories.embedding),
+            &self.factories.pool,
+        )
+        .await
+        .map_err(|outcome| match outcome {
+            Outcome::NotApplicable(reason) | Outcome::Failed(reason) | Outcome::Runtime(reason) => {
+                reason
+            }
+        })?;
         let fingerprint_inputs = FingerprintInputs {
             provider: required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER")?,
             model_id: required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL")?,
@@ -712,6 +722,7 @@ fn egress_processor_id() -> Result<ProcessorId, String> {
 struct WorkerFactories {
     projection: <RetrievalWorkerDbPool as humaux_application::projection_execution::ProjectionWorkerFactory>::Constructor,
     embedding: provider_adapters::WorkerEmbeddingProviderFactory,
+    pool: RetrievalPoolConnector,
 }
 
 type EmbeddingBuild = (u32, provider_adapters::WorkerEmbeddingProviderFactory);
@@ -719,6 +730,7 @@ type EmbeddingBuild = (u32, provider_adapters::WorkerEmbeddingProviderFactory);
 async fn build_embedding_provider(
     dsn: &str,
     build: EmbeddingBuild,
+    connector: &impl ConnectRetrievalPool,
 ) -> Result<Arc<dyn EmbeddingProvider>, Outcome> {
     let (dimension, factory) = build;
     let model = EmbeddingModelDescriptor {
@@ -735,7 +747,7 @@ async fn build_embedding_provider(
         sparse_supported: false,
     };
     // dep: PostgreSQL(role_retrieval_worker) — opens a pool for the RPC server's request handling
-    let embedder_pool = connect_pool(dsn).await.map_err(|_| {
+    let embedder_pool = connect_pool(dsn, connector).await.map_err(|_| {
         Outcome::Runtime(
             "retrieval worker database role connection failed (embedder pool)".to_owned(),
         )
@@ -759,8 +771,9 @@ mod rpc_mode {
     use std::sync::Arc;
 
     use super::{
-        Outcome, SERVE_RPC_METRICS_ADDR, build_embedding_provider, build_scanner, connect_pool,
-        ops_listener, parse, provider_adapters, required, retrieval_pool_ceiling,
+        ConnectRetrievalPool, Outcome, SERVE_RPC_METRICS_ADDR, build_embedding_provider,
+        build_scanner, connect_pool, ops_listener, parse, provider_adapters, required,
+        retrieval_pool_ceiling,
     };
     use humaux_adapters::postgres::RetrievalPostgresReadinessProbe;
     use humaux_retrieval_worker::rerank;
@@ -768,6 +781,7 @@ mod rpc_mode {
 
     pub async fn run(
         factory: provider_adapters::WorkerEmbeddingProviderFactory,
+        connector: &impl ConnectRetrievalPool,
     ) -> Result<(), Outcome> {
         let _ops = ops_listener(SERVE_RPC_METRICS_ADDR, "serve-rpc")?;
         for var in [
@@ -811,10 +825,10 @@ mod rpc_mode {
         let dsn = required("HUMAUX_RETRIEVAL_WORKER_PG_DSN")?;
 
         let embedder: Arc<dyn humaux_retrieval_provider::contract::EmbeddingProvider> =
-            build_embedding_provider(&dsn, (dimension, factory)).await?;
+            build_embedding_provider(&dsn, (dimension, factory), connector).await?;
         let scanner = Arc::new(build_scanner()?);
         // dep: PostgreSQL(role_retrieval_worker) — retained query embedding pool
-        let calls = connect_pool(&dsn).await.map_err(|_| {
+        let calls = connect_pool(&dsn, connector).await.map_err(|_| {
             Outcome::Runtime(
                 "retrieval worker database role connection failed (rpc pool)".to_owned(),
             )

@@ -2,10 +2,10 @@
 //!   project) and A3 (the verified task run's CONTAINS projects) of the §6.1.4 memory → project ladder; and the one
 //!   reader of a memory's live attribution (M29 T07).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects,
-//!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live,
-//!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.project_ancestors, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::retrieve, application::recall_read,
+//!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live, private.memory_records,
+//!   private.project_subject_relations, private.project_task_relations, private.subject_relations, private.subjects] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.project_ancestors, private.read_continuity_project_storage_v1, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::read_materialize, adapters::retrieve, application::recall_read,
 //!   domain::attribution, domain::authority, domain::continuity, domain::identity, domain::ids, domain::relation]
-//! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
+//! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [runs only through the door's single port call, in the caller's transaction, under the caller's role
 //!   and RLS; every row is deterministic (N09 R1) and carries its rule and decision Evidence (N09 R6); no rung holding
 //!   writes nothing, never a default or a most-recent guess (N09 R3); imports no provider, inference, embedding or
@@ -21,7 +21,11 @@
 //! Rollups are not Memories: they live in `private.memory_rollups`, never reach the door, and stay unattributed in the
 //! first slice. A3' (`correction@1`) is the M29 supersede trigger's (T06b), not this port's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use humaux_domain::ids::WorkspaceId;
+
+use crate::read_materialize::{ExperienceSource, ExperienceSourceReader};
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use humaux_application::recall_read::{
     GatedProjectAttribution, MaterializedItem, RecallProjectContext, RecallProjectRelation,
@@ -356,6 +360,112 @@ async fn read_recall_projects(
     }
     Ok(result)
 }
+
+pub const EXPERIENCE_SOURCE_READER: ExperienceSourceReader =
+    ExperienceSourceReader(|txn, scope, workspace, ids| {
+        Box::pin(experience_source_display(txn, scope, workspace, ids))
+    });
+
+async fn experience_source_display(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &AuthorizationScope,
+    workspace: WorkspaceId,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, ExperienceSource>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let tenant = scope.tenant_id().0;
+    let live = read_live(txn, tenant, ids).await?;
+    let (memories, projects): (Vec<_>, Vec<_>) = live
+        .into_iter()
+        .map(|(memory, project, ..)| (memory, project))
+        .unzip();
+    sqlx::query(
+        "SELECT set_config('humaux.workspace_id', $1, true), set_config('humaux.principal_id', $2, true)",
+    )
+    .bind(Uuid::nil().to_string())
+    .bind(scope.principal().0.to_string())
+    .execute(&mut **txn)
+    .await?;
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>, Option<String>, Option<String>, bool)>(
+        EXPERIENCE_SOURCE_DISPLAY,
+    )
+    .bind(tenant)
+    .bind(memories)
+    .bind(projects)
+    .bind([workspace.0])
+    .bind(scope.principal().0)
+    .bind(scope.user_id().map(|user| user.0))
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, project, business, channel, technical)| {
+            (
+                id,
+                ExperienceSource {
+                    project,
+                    business,
+                    channel,
+                    technical,
+                },
+            )
+        })
+        .collect())
+}
+
+const EXPERIENCE_SOURCE_DISPLAY: &str = r#"
+        WITH links AS MATERIALIZED (
+            SELECT memory_id, (array_agg(DISTINCT project_id))[1] AS project_id
+            FROM unnest($2::uuid[], $3::uuid[]) AS live(memory_id, project_id)
+            GROUP BY memory_id
+            HAVING count(DISTINCT project_id) = 1
+        ), serves AS (
+            SELECT DISTINCT ON (r.relation_id) r.src_id, r.dst_id, r.valid
+            FROM private.project_subject_relations r
+            WHERE r.tenant_id = $1 AND r.relation_kind = 'SERVES'
+              AND r.src_id IN (SELECT project_id FROM links)
+            ORDER BY r.relation_id, r.revision DESC
+        ), owns AS (
+            SELECT DISTINCT ON (r.relation_id) r.src_id, r.dst_id, r.valid
+            FROM private.subject_relations r
+            WHERE r.tenant_id = $1 AND r.relation_kind = 'OWNED_BY'
+              AND r.src_id IN (SELECT dst_id FROM serves)
+            ORDER BY r.relation_id, r.revision DESC
+        ), businesses AS (
+            SELECT s.src_id, min(b.display_name) AS name
+            FROM serves s
+            JOIN private.subjects root ON root.tenant_id = $1 AND root.subject_id = s.dst_id
+                AND root.merged_into IS NULL AND root.kind IN ('BRAND', 'BUSINESS')
+            LEFT JOIN owns o ON root.kind = 'BRAND' AND o.src_id = root.subject_id AND o.valid @> now()
+            JOIN private.subjects b ON b.tenant_id = $1 AND b.kind = 'BUSINESS' AND b.merged_into IS NULL
+                AND b.subject_id = CASE root.kind WHEN 'BUSINESS' THEN root.subject_id ELSE o.dst_id END
+            WHERE s.valid @> now()
+            GROUP BY s.src_id
+            HAVING count(DISTINCT b.subject_id) = 1
+        )
+        SELECT link.memory_id, NULLIF(btrim(project.context->>'title'), ''),
+               NULLIF(btrim(business.name), ''), project.context->>'channel_key',
+               EXISTS (
+                   SELECT 1
+                   FROM private.read_continuity_project_storage_v1($1, link.project_id, $4[1], $5, $6, $4) facet
+                   JOIN private.memory_records m ON m.tenant_id = $1 AND m.memory_id = link.memory_id
+                   WHERE facet.facet_kind IN ('CODE', 'TESTS', 'CONFIG', 'MIGRATIONS')
+                     AND facet.slot_state = 'CURRENT' AND facet.selected_is_latest AND facet.body_hash_closed
+                     AND facet.memory_links_exact AND facet.evidence_links_exact
+                     AND facet.memory_source_ids = ARRAY[link.memory_id]
+                     AND cardinality(facet.evidence_source_ids) = 0
+                     AND facet.memory_source_hashes[1] = sha256(convert_to(m.content::text, 'UTF8'))
+               )
+        FROM links link
+        CROSS JOIN LATERAL (
+            SELECT private.read_project_rollup($1, link.project_id, 'PROJECT', $4)
+                   #> '{children,0}' AS context
+        ) project
+        LEFT JOIN businesses business ON business.src_id = link.project_id
+        WHERE project.context IS NOT NULL
+        "#;
 
 fn outside_closed_set(column: &str, value: &str) -> sqlx::Error {
     sqlx::Error::ColumnDecode {

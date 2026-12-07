@@ -1,0 +1,27 @@
+[[migration]]
+card = "M01-5-D27-MAINT-SERVE / H2-051"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the role-checked projection serve pool at the CLI entry point."
+old = { site = ["bins/maintenance/src/projection_serve/bootstrap.rs", "projection_serve::bootstrap::connect", "humaux_maintenance/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::projection_serve", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D27-MAINT-SERVE / H2-052"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the rebuild reader with the retrieval worker identity."
+old = { site = ["bins/maintenance/src/rebuild_cli.rs", "rebuild_cli::wiring", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::projection_rebuild", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D27-MAINT-SERVE / H2-054"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the one-shot SUPERUSER retention executor."
+old = { site = ["bins/maintenance/src/retention.rs", "retention::executor", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetentionExecutor::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::retention_executor", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetentionExecutor::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D27-MAINT-SERVE / H2-057"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the sized and role-checked resident pool, preserving its cycle timeout."
+old = { site = ["bins/maintenance/src/serve.rs", "serve::connect_pool", "humaux-maintenance/bin []", "body.s5.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::resident", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }

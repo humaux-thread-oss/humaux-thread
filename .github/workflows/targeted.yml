@@ -167,6 +167,7 @@ jobs:
           retention-days: 7
 
       - name: cargo test <cargo_args>
+        id: cargo_test
         if: ${{ !inputs.regen_docs }}
         timeout-minutes: 40
         shell: bash
@@ -180,7 +181,8 @@ jobs:
           set +e
           [ -n "$CARGO_ARGS" ] || { echo "cargo_args is empty (only regen_docs may omit it)"; exit 2; }
           case "$CARGO_ARGS" in *[!A-Za-z0-9_:./=\ -]*) echo "cargo_args holds characters outside [A-Za-z0-9_:./= -]"; exit 2 ;; esac
-          echo "ref=$(git rev-parse HEAD) cargo test $CARGO_ARGS"
+          head="$(git rev-parse HEAD)"
+          echo "ref=$head cargo test $CARGO_ARGS"
           OUT="$RUNNER_TEMP/targeted.out"
           # shellcheck disable=SC2086 # word splitting on purpose; no eval
           if [ "$AS_ROOT" = true ]; then
@@ -201,8 +203,21 @@ jobs:
             echo "no test matched the selector: refusing a green with 0 tests run"
             rc=3
           fi
-          echo "TARGETED RESULT exit=$rc ref=$(git rev-parse HEAD)"
+          echo "TARGETED RESULT exit=$rc ref=$head"
+          {
+            printf 'ref=%s cargo test %s\n' "$head" "$CARGO_ARGS"
+            cat "$OUT"
+            printf '\nTARGETED RESULT exit=%s ref=%s\n' "$rc" "$head"
+          } > "$RUNNER_TEMP/targeted-receipt.log"
           exit $rc
+
+      - name: Upload targeted cargo receipt
+        if: always() && (steps.cargo_test.outcome == 'success' || steps.cargo_test.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: targeted-cargo-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/targeted-receipt.log
+          if-no-files-found: ignore
 
   # G-RET-11/G-RET-14 through the same composite action ci.yml's required job calls (T-CI-4). No services and no live
   # provider: the artifacts come from the pinned tarballs, verified by sha256 inside the action.

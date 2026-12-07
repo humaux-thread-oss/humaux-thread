@@ -1,9 +1,10 @@
 //! `adapters::tests::memory_evidence_grounding` — T-card integration test for
 //!   `migrations/0100_memory_evidence_grounding.sql` — §8.8's two per-edge columns on `private.memory_evidence`,
 //!   against a real Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, tokio, uuid]; services=[PostgreSQL(owner)
-//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.events, private.evidence_objects,
-//!   private.memory_evidence, private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_ROLE_PASSWORD_GATEWAY]; modules=[adapters::postgres, application::recall_read, domain::authority, domain::error, domain::grounding, domain::identity, domain::ids, humaux-testkit, projection::serving, retrieval::envelope]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[PostgreSQL(owner)
+//!   r=[ops.jobs] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users,
+//!   control.workspace_memberships, control.workspaces, ops.jobs, ops.scheduler_leases, private.events, private.evidence_objects,
+//!   private.memory_evidence, private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_ROLE_PASSWORD_GATEWAY]; modules=[adapters::memory_repo, adapters::postgres, adapters::scheduler, application::recall_read, domain::authority, domain::error, domain::grounding, domain::identity, domain::ids, humaux-testkit, projection::serving, retrieval::envelope]
 //! Called-by: [cargo-test]
 //! Invariants: [a default-written memory_evidence edge reads back LIVE with no version and derives RECHECK_REQUIRED,
 //!   never CURRENT; the DB CHECK literals equal the Rust closed set (§78.2); an isolation setup failure is a fixture
@@ -28,22 +29,32 @@
 //! Three-state skip (§79.2): no DSN, unreachable DB, or migration 0100 not applied each print
 //! a visible SKIP naming the missing object — none of them passes silently.
 
-use humaux_adapters::postgres::RuntimeDbPool;
+use std::{collections::BTreeMap, num::NonZeroU32};
+
+use humaux_adapters::{
+    memory_repo::{
+        GROUNDING_RECHECK_JOB, GroundingCensus, LiveGroundingEdge, LiveGroundingScan,
+        grounding_census_in_txn, live_grounding_edges_in_txn,
+    },
+    postgres::RuntimeDbPool,
+    scheduler::{DueTick, EnqueueOutcome, claim_and_enqueue_batch},
+};
 use humaux_application::recall_read::{MemoryGetTarget, materialize_memory_get_frontier_target};
 use humaux_domain::{
     authority::MemoryId,
     error::ErrorCode,
     grounding::{
-        EdgeOutcome, GroundingEdge, GroundingInputs, GroundingMode, GroundingStateKind,
-        GroundingVersionToken, derive_grounding_state,
+        EdgeOutcome, GroundingEdge, GroundingInputs, GroundingMode, GroundingResolveError,
+        GroundingStateKind, GroundingVersionToken, derive_grounding_state,
     },
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
-    ids::{Scope, TenantId},
+    ids::{Scope, TenantId, UserId, WorkspaceId},
 };
 use humaux_projection::serving::StreamFamily;
 use humaux_retrieval::envelope::GroundingBlock;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, role_login_dsn, run_db_fixture};
 use postgres::{Client, NoTls};
+use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 /// The DB wire value for one [`GroundingMode`]. Exhaustive `match` on purpose: it is the one
@@ -80,8 +91,10 @@ fn mode_from_wire(raw: &str) -> GroundingMode {
 struct Handle {
     admin: Client,
     tenant_id: Uuid,
+    reasoning_domain_id: Uuid,
     evidence_id: Uuid,
     memory_id: Uuid,
+    census_users: Vec<Uuid>,
 }
 
 impl Drop for Handle {
@@ -107,9 +120,26 @@ impl Drop for Handle {
                 self.tenant_id
             );
         }
+        if !self.census_users.is_empty() {
+            let cleanup = self.admin.batch_execute(&format!(
+                "DELETE FROM control.workspaces WHERE tenant_id = '{0}';
+                 DELETE FROM control.memberships WHERE tenant_id = '{0}';",
+                self.tenant_id,
+            ));
+            if let Err(error) = cleanup.and_then(|()| {
+                self.admin.execute(
+                    "DELETE FROM control.users WHERE user_id = ANY($1)",
+                    &[&self.census_users],
+                )
+            }) {
+                eprintln!("D07 scope cleanup failed for {}: {error}", self.tenant_id);
+            }
+        }
         let _ = self.admin.batch_execute(&format!(
-            "DELETE FROM control.tenants WHERE tenant_id = '{0}';",
+            "DELETE FROM control.tenants WHERE tenant_id = '{0}';
+             DELETE FROM ops.scheduler_leases WHERE schedule_id = '{1}';",
             self.tenant_id,
+            d07_schedule_id(self.tenant_id),
         ));
     }
 }
@@ -148,11 +178,6 @@ impl DbIntegrationFixture for MemoryEvidenceGroundingFixture {
     }
 }
 
-/// One tenant + one EVENT-kind Evidence + one Memory linked to it, the link inserted the way
-/// every writer in this tree inserts one today — column list `(memory_id, evidence_id, role)`,
-/// nothing about grounding. `TENANT_SHARED` keeps `memory_records_visibility_matches_class`
-/// satisfied without seeding `control.users`/`workspaces` (same shortcut
-/// `consolidate_snapshot.rs::seed_active_memories` takes).
 fn seed(mut admin: Client) -> Result<Handle, String> {
     let tenant_id: Uuid = admin
         .query_one(
@@ -169,6 +194,23 @@ fn seed(mut admin: Client) -> Result<Handle, String> {
         )
         .map_err(|e| e.to_string())?
         .get(0);
+    let evidence_id = seed_evidence(&mut admin, tenant_id, reasoning_domain_id)?;
+    let memory_id = seed_memory(&mut admin, tenant_id, evidence_id)?;
+    Ok(Handle {
+        admin,
+        tenant_id,
+        reasoning_domain_id,
+        evidence_id,
+        memory_id,
+        census_users: Vec::new(),
+    })
+}
+
+fn seed_evidence(
+    admin: &mut Client,
+    tenant_id: Uuid,
+    reasoning_domain_id: Uuid,
+) -> Result<Uuid, String> {
     let evidence_id: Uuid = admin
         .query_one(
             "INSERT INTO private.evidence_objects \
@@ -187,7 +229,10 @@ fn seed(mut admin: Client) -> Result<Handle, String> {
             &[&evidence_id],
         )
         .map_err(|e| e.to_string())?;
+    Ok(evidence_id)
+}
 
+fn seed_memory(admin: &mut Client, tenant_id: Uuid, evidence_id: Uuid) -> Result<Uuid, String> {
     // §8.6's orphan-Memory check is DEFERRABLE INITIALLY DEFERRED — the link must land in the
     // *same* transaction as the Memory, which per-statement autocommit would not give.
     let mut txn = admin.transaction().map_err(|e| e.to_string())?;
@@ -211,12 +256,7 @@ fn seed(mut admin: Client) -> Result<Handle, String> {
     .map_err(|e| e.to_string())?;
     txn.commit().map_err(|e| e.to_string())?;
 
-    Ok(Handle {
-        admin,
-        tenant_id,
-        evidence_id,
-        memory_id,
-    })
+    Ok(memory_id)
 }
 
 /// Reads one edge back as `domain::grounding` sees it.
@@ -425,21 +465,790 @@ fn ordinary_get(handle: &Handle) -> Result<GroundingBlock, ErrorCode> {
 }
 
 fn set_edge(handle: &mut Handle, mode: GroundingMode, recorded: Option<&str>) {
+    set_primary_edge(
+        &mut handle.admin,
+        handle.memory_id,
+        handle.evidence_id,
+        mode,
+        recorded,
+    );
+}
+
+fn set_primary_edge(
+    admin: &mut Client,
+    memory_id: Uuid,
+    evidence_id: Uuid,
+    mode: GroundingMode,
+    recorded: Option<&str>,
+) {
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE private.memory_evidence SET grounding_mode = $3, recorded_version = $4
+                 WHERE memory_id = $1 AND evidence_id = $2 AND role = 'PRIMARY'",
+                &[&memory_id, &evidence_id, &wire(mode), &recorded],
+            )
+            .expect("update this fixture's persisted edge"),
+        1
+    );
+}
+
+struct D07Edges {
+    second_source: Uuid,
+    fanout: Uuid,
+    missed: Uuid,
+    unchanged: Uuid,
+}
+
+fn seed_d07_edges(handle: &mut Handle) -> D07Edges {
+    let first_source = handle.evidence_id;
+    let tenant = handle.tenant_id;
+    let second_source = seed_evidence(&mut handle.admin, tenant, handle.reasoning_domain_id)
+        .expect("seed second source");
+    let fanout = seed_memory(&mut handle.admin, tenant, first_source).expect("seed fanout");
+    let immutable = seed_memory(&mut handle.admin, tenant, first_source).expect("seed immutable");
+    let missed = seed_memory(&mut handle.admin, tenant, second_source).expect("seed missed event");
+    let unchanged = seed_memory(&mut handle.admin, tenant, second_source).expect("seed unchanged");
+    for (memory_id, source_id, mode, version) in [
+        (handle.memory_id, first_source, GroundingMode::Live, "a1"),
+        (fanout, first_source, GroundingMode::Live, "a1"),
+        (immutable, first_source, GroundingMode::Immutable, "a1"),
+        (missed, second_source, GroundingMode::Live, "b1"),
+        (unchanged, second_source, GroundingMode::Live, "b2"),
+    ] {
+        set_primary_edge(&mut handle.admin, memory_id, source_id, mode, Some(version));
+    }
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence
+               (memory_id, evidence_id, role, grounding_mode, recorded_version)
+             VALUES ($1, $2, 'SUPPORTING', 'LIVE', 'b2')",
+            &[&handle.memory_id, &second_source],
+        )
+        .expect("seed second source on the same memory");
+    D07Edges {
+        second_source,
+        fanout,
+        missed,
+        unchanged,
+    }
+}
+
+async fn open_d07_reader() -> PgConnection {
+    let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("fixture DSN");
+    let gateway_dsn = role_login_dsn(&dsn, "role_gateway", |name| std::env::var(name).ok())
+        .expect("fixture gateway role password");
+    // dep: PostgreSQL(role_gateway) — use the same RLS role as ordinary_get
+    PgConnection::connect(&gateway_dsn)
+        .await
+        .expect("gateway fixture login")
+}
+// dep: PostgreSQL(role_gateway) — enforce the §11.10 read-only detection boundary
+async fn d07_read_only_txn(conn: &mut PgConnection, tenant: Uuid) -> Transaction<'_, Postgres> {
+    let mut txn = conn.begin().await.expect("begin detection transaction");
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *txn)
+        .await
+        .expect("disallow business writes in detection");
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *txn)
+        .await
+        .expect("install authorized tenant scope");
+    txn
+}
+
+fn expected_live_edge(
+    memory_id: Uuid,
+    evidence_id: Uuid,
+    role: &str,
+    version: &str,
+) -> LiveGroundingEdge {
+    LiveGroundingEdge {
+        memory_id,
+        evidence_id,
+        role: role.into(),
+        recorded_version: Some(GroundingVersionToken::new(version)),
+    }
+}
+
+fn d07_mismatches(
+    edges: Vec<LiveGroundingEdge>,
+    synthetic_heads: &[(Uuid, &str)],
+) -> Vec<(Uuid, GroundingStateKind)> {
+    let heads: BTreeMap<_, _> = synthetic_heads.iter().copied().collect();
+    let mut per_memory: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for edge in edges {
+        per_memory
+            .entry(edge.memory_id)
+            .or_default()
+            .push(GroundingEdge {
+                mode: GroundingMode::Live,
+                recorded_version: edge.recorded_version,
+                outcome: EdgeOutcome::Resolved(GroundingVersionToken::new(
+                    heads[&edge.evidence_id],
+                )),
+            });
+    }
+    per_memory
+        .into_iter()
+        .filter_map(|(memory, edges)| {
+            let kind = derive_grounding_state(GroundingInputs::Edges(&edges)).kind();
+            matches!(
+                kind,
+                GroundingStateKind::RecheckRequired | GroundingStateKind::Unresolved
+            )
+            .then_some((memory, kind))
+        })
+        .collect()
+}
+
+#[test]
+fn d07_reverse_edges_match_exact_source_and_tenant() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_reverse_edges_match_exact_source_and_tenant",
+        |mut handle| {
+            let rows = seed_d07_edges(&mut handle);
+            let foreign =
+                MemoryEvidenceGroundingFixture::isolate().expect("foreign tenant fixture");
+            tokio::runtime::Runtime::new()
+                .expect("fixture runtime")
+                .block_on(check_d07_reverse(&handle, &rows, &foreign));
+        },
+    );
+}
+
+async fn check_d07_reverse(handle: &Handle, rows: &D07Edges, foreign: &Handle) {
+    let mut conn = open_d07_reader().await;
+    let mut txn = d07_read_only_txn(&mut conn, handle.tenant_id).await;
+    let first_source = handle.evidence_id;
+    let first = live_grounding_edges_in_txn(
+        &mut txn,
+        handle.tenant_id,
+        LiveGroundingScan::Source(first_source),
+    )
+    .await
+    .expect("reverse lookup of the delivered source event");
+    let mut expected_first = [
+        expected_live_edge(handle.memory_id, first_source, "PRIMARY", "a1"),
+        expected_live_edge(rows.fanout, first_source, "PRIMARY", "a1"),
+    ];
+    expected_first.sort_by_key(|edge| edge.memory_id);
+    assert_eq!(first, expected_first, "D07 reverse source-edge mismatch");
+    let mut expected_event_targets = [
+        (handle.memory_id, GroundingStateKind::RecheckRequired),
+        (rows.fanout, GroundingStateKind::RecheckRequired),
+    ];
+    expected_event_targets.sort_by_key(|(memory, _)| *memory);
+    assert_eq!(
+        d07_mismatches(first, &[(first_source, "a2")]),
+        expected_event_targets
+    );
+
+    let second = live_grounding_edges_in_txn(
+        &mut txn,
+        handle.tenant_id,
+        LiveGroundingScan::Source(rows.second_source),
+    )
+    .await
+    .expect("reverse lookup of second source");
+    let mut expected_second = [
+        expected_live_edge(handle.memory_id, rows.second_source, "SUPPORTING", "b2"),
+        expected_live_edge(rows.missed, rows.second_source, "PRIMARY", "b1"),
+        expected_live_edge(rows.unchanged, rows.second_source, "PRIMARY", "b2"),
+    ];
+    expected_second.sort_by_key(|edge| edge.memory_id);
+    assert_eq!(second, expected_second, "D07 second-source membership");
+
+    let foreign_source = live_grounding_edges_in_txn(
+        &mut txn,
+        handle.tenant_id,
+        LiveGroundingScan::Source(foreign.evidence_id),
+    )
+    .await
+    .expect("reverse lookup of a foreign source");
+    assert!(
+        foreign_source.is_empty(),
+        "D07 foreign source must be absent"
+    );
+    txn.commit().await.expect("commit read-only reverse lookup");
+}
+
+#[test]
+fn d07_census_recovers_missed_event_and_is_read_only() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_census_recovers_missed_event_and_is_read_only",
+        |mut handle| {
+            let rows = seed_d07_edges(&mut handle);
+            let foreign =
+                MemoryEvidenceGroundingFixture::isolate().expect("foreign tenant fixture");
+            tokio::runtime::Runtime::new()
+                .expect("fixture runtime")
+                .block_on(check_d07_census(&handle, &rows, &foreign));
+        },
+    );
+}
+
+async fn check_d07_census(handle: &Handle, rows: &D07Edges, foreign: &Handle) {
+    let first_source = handle.evidence_id;
+    let second_source = rows.second_source;
+    let mut expected_edges = [
+        expected_live_edge(handle.memory_id, first_source, "PRIMARY", "a1"),
+        expected_live_edge(handle.memory_id, second_source, "SUPPORTING", "b2"),
+        expected_live_edge(rows.fanout, first_source, "PRIMARY", "a1"),
+        expected_live_edge(rows.missed, second_source, "PRIMARY", "b1"),
+        expected_live_edge(rows.unchanged, second_source, "PRIMARY", "b2"),
+    ];
+    expected_edges.sort_by_key(|edge| (edge.memory_id, edge.evidence_id));
+    let mut expected_targets = [
+        (handle.memory_id, GroundingStateKind::RecheckRequired),
+        (rows.fanout, GroundingStateKind::RecheckRequired),
+        (rows.missed, GroundingStateKind::RecheckRequired),
+    ];
+    expected_targets.sort_by_key(|(memory, _)| *memory);
+    let mut conn = open_d07_reader().await;
+    // §11.10: no source event for second_source is delivered to this detector.
+    for pass in 1..=2 {
+        let mut txn = d07_read_only_txn(&mut conn, handle.tenant_id).await;
+        let census =
+            live_grounding_edges_in_txn(&mut txn, handle.tenant_id, LiveGroundingScan::Census)
+                .await
+                .expect("read complete census");
+        assert_eq!(
+            census, expected_edges,
+            "D07 LIVE census edge mismatch or omission, pass {pass}"
+        );
+        assert_eq!(
+            d07_mismatches(census, &[(first_source, "a2"), (second_source, "b2")]),
+            expected_targets,
+            "D07 missed-event targets and unchanged-LIVE exclusion, pass {pass}",
+        );
+        let foreign_census =
+            live_grounding_edges_in_txn(&mut txn, foreign.tenant_id, LiveGroundingScan::Census)
+                .await
+                .expect("query foreign tenant under the local RLS scope");
+        assert!(
+            foreign_census.is_empty(),
+            "D07 caller cannot scan another tenant"
+        );
+        txn.commit().await.expect("commit read-only census");
+    }
+    let mut txn = d07_read_only_txn(&mut conn, foreign.tenant_id).await;
+    let foreign_edges =
+        live_grounding_edges_in_txn(&mut txn, foreign.tenant_id, LiveGroundingScan::Census)
+            .await
+            .expect("confirm foreign LIVE control row exists in its own scope");
+    assert_eq!(
+        foreign_edges,
+        [LiveGroundingEdge {
+            memory_id: foreign.memory_id,
+            evidence_id: foreign.evidence_id,
+            role: "PRIMARY".into(),
+            recorded_version: None,
+        }],
+        "D07 foreign tenant control and legacy LIVE edge without a recorded version",
+    );
+    txn.commit().await.expect("commit foreign read-only census");
+}
+
+fn d07_schedule_id(tenant: Uuid) -> String {
+    format!("grounding-census:{tenant}")
+}
+
+fn d07_scope(tenant: Uuid, user: Option<Uuid>, workspaces: &[Uuid]) -> AuthorizationScope {
+    AuthorizationScope::new(
+        TenantId(tenant),
+        PrincipalId::new(),
+        user.map(UserId),
+        BoundedSet::new(workspaces.iter().copied().map(WorkspaceId)).expect("fixture scope"),
+    )
+}
+
+async fn d07_periodic_census(
+    scope: &AuthorizationScope,
+    resolve: impl AsyncFnMut(Uuid, Option<&GroundingVersionToken>) -> EdgeOutcome,
+) -> GroundingCensus {
+    let mut reader = open_d07_reader().await;
+    // dep: PostgreSQL(role_gateway) — hold one read snapshot across the §11.10 pages.
+    let mut txn = reader.begin().await.expect("begin scoped census");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *txn)
+        .await
+        .expect("install immutable census snapshot");
+    let census = grounding_census_in_txn(&mut txn, scope, NonZeroU32::MIN, resolve)
+        .await
+        .expect("complete census across one-edge pages");
+    txn.commit().await.expect("close read snapshot");
+    census
+}
+
+async fn d07_tick(
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    seconds: i64,
+    census: &GroundingCensus,
+) -> Option<Vec<EnqueueOutcome>> {
+    let tenant = scope.tenant_id().0;
+    claim_and_enqueue_batch(
+        pool,
+        "d07-periodic-fixture",
+        30,
+        DueTick {
+            schedule_id: &d07_schedule_id(tenant),
+            planned_at: sqlx::types::time::OffsetDateTime::from_unix_timestamp(seconds).unwrap(),
+        },
+        tenant,
+        GROUNDING_RECHECK_JOB,
+        census
+            .jobs
+            .iter()
+            .map(|(key, payload)| (key.as_str(), payload)),
+    )
+    .await
+    .expect("execute periodic tick under role_gateway")
+}
+
+async fn d07_scheduler_pool() -> RuntimeDbPool {
+    let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("fixture DSN");
+    let login = role_login_dsn(&dsn, "role_gateway", |name| std::env::var(name).ok())
+        .expect("fixture gateway role password");
+    // dep: PostgreSQL(role_gateway) — the periodic enqueue uses the normal runtime role.
+    RuntimeDbPool::connect(&login)
+        .await
+        .expect("scheduler fixture login")
+}
+
+fn d07_jobs(handle: &mut Handle) -> Vec<(Uuid, String, serde_json::Value)> {
+    handle
+        .admin
+        .query(
+            "SELECT job_id, idempotency_key, payload FROM ops.jobs
+          WHERE tenant_id = $1 AND job_type = 'GROUNDING_RECHECK' ORDER BY idempotency_key",
+            &[&handle.tenant_id],
+        )
+        .expect("read real GROUNDING_RECHECK rows")
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
+}
+
+fn d07_seed_pair(handle: &mut Handle) -> (Uuid, Uuid) {
+    let source = seed_evidence(
+        &mut handle.admin,
+        handle.tenant_id,
+        handle.reasoning_domain_id,
+    )
+    .expect("seed census evidence");
+    let memory = seed_memory(&mut handle.admin, handle.tenant_id, source)
+        .expect("seed census memory and PRIMARY");
+    (memory, source)
+}
+
+fn d07_seed_link(handle: &mut Handle, memory: Uuid, source: Uuid, recorded: &str) {
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence (memory_id, evidence_id, role, recorded_version)
+         VALUES ($1, $2, 'SUPPORTING', $3)",
+            &[&memory, &source, &recorded],
+        )
+        .expect("seed another LIVE grounding edge");
+}
+
+fn d07_bind_visibility(
+    handle: &mut Handle,
+    (memory, evidence): (Uuid, Uuid),
+    user: Option<Uuid>,
+    workspace: Option<Uuid>,
+) {
+    let visibility = if user.is_some() {
+        "USER_PRIVATE"
+    } else {
+        "WORKSPACE_SHARED"
+    };
+    let mut txn = handle.admin.transaction().expect("bind fixture visibility");
+    txn.execute(
+        "UPDATE private.memory_records SET visibility_class = $2, visibility_user_id = $3,
+                visibility_workspace_id = $4 WHERE memory_id = $1",
+        &[&memory, &visibility, &user, &workspace],
+    )
+    .expect("bind the memory's fixture visibility");
+    txn.execute(
+        "UPDATE private.evidence_objects SET visibility_class = $2, visibility_user_id = $3,
+                visibility_workspace_id = $4 WHERE evidence_id = $1",
+        &[&evidence, &visibility, &user, &workspace],
+    )
+    .expect("bind the source's fixture visibility");
+    txn.commit().expect("commit fixture visibility");
+}
+
+fn d07_seed_scope(handle: &mut Handle) -> ([Uuid; 2], [Uuid; 2]) {
+    let users = std::array::from_fn(|_| {
+        let user: Uuid = handle
+            .admin
+            .query_one(
+                "INSERT INTO control.users (state) VALUES ('ACTIVE') RETURNING user_id",
+                &[],
+            )
+            .expect("seed census user")
+            .get(0);
+        handle.census_users.push(user);
+        user
+    });
+    handle
+        .admin
+        .execute(
+            "INSERT INTO control.memberships (tenant_id, user_id, role, state)
+         VALUES ($1, $2, 'OWNER', 'ACTIVE'), ($1, $3, 'MEMBER', 'ACTIVE')",
+            &[&handle.tenant_id, &users[0], &users[1]],
+        )
+        .expect("seed real tenant membership");
+    let workspaces =
+        std::array::from_fn(|_| {
+            let workspace = handle
+                .admin
+                .query_one(
+                    "INSERT INTO control.workspaces (tenant_id, name)
+             VALUES ($1, 'census fixture') RETURNING workspace_id",
+                    &[&handle.tenant_id],
+                )
+                .expect("seed census workspace")
+                .get(0);
+            handle.admin.execute(
+            "INSERT INTO control.workspace_memberships (tenant_id, workspace_id, user_id, role)
+             VALUES ($1, $2, $3, 'MEMBER')",
+            &[&handle.tenant_id, &workspace, &users[0]],
+        ).expect("seed real workspace membership");
+            workspace
+        });
+    (users, workspaces)
+}
+
+#[test]
+fn d07_periodic_tick_enqueues_missed_event_in_authorized_scope() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_periodic_tick_enqueues_missed_event_in_authorized_scope",
+        |mut handle| {
+            let mut foreign = MemoryEvidenceGroundingFixture::isolate().expect("foreign fixture");
+            let (users, workspaces) = d07_seed_scope(&mut handle);
+            let private = (handle.memory_id, handle.evidence_id);
+            let shared = d07_seed_pair(&mut handle);
+            let other_user = d07_seed_pair(&mut handle);
+            let other_workspace = d07_seed_pair(&mut handle);
+            d07_bind_visibility(&mut handle, private, Some(users[0]), None);
+            d07_bind_visibility(&mut handle, shared, None, Some(workspaces[0]));
+            d07_bind_visibility(&mut handle, other_user, Some(users[1]), None);
+            d07_bind_visibility(&mut handle, other_workspace, None, Some(workspaces[1]));
+            set_primary_edge(
+                &mut handle.admin,
+                private.0,
+                private.1,
+                GroundingMode::Live,
+                Some("head"),
+            );
+            d07_seed_link(&mut handle, private.0, private.1, "old");
+
+            let error = d07_seed_pair(&mut handle);
+            d07_seed_link(&mut handle, error.0, shared.1, "old");
+            let partial = d07_seed_pair(&mut handle);
+            d07_seed_link(&mut handle, partial.0, other_workspace.1, "old");
+            let scope = d07_scope(handle.tenant_id, Some(users[0]), &workspaces[..1]);
+            let foreign_source = foreign.evidence_id;
+            let census = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let census = d07_periodic_census(&scope, async |source, _| match source {
+                    id if id == private.1 => {
+                        EdgeOutcome::Resolved(GroundingVersionToken::new("head"))
+                    }
+                    id if id == error.1 => EdgeOutcome::ResolveFailed(
+                        GroundingResolveError::Transient("fixture".into()),
+                    ),
+                    id if [other_user.1, other_workspace.1, foreign_source].contains(&id) => {
+                        panic!("out-of-scope source reached the resolver: {id}")
+                    }
+                    _ => EdgeOutcome::Missing,
+                })
+                .await;
+                let pool = d07_scheduler_pool().await;
+                d07_tick(&pool, &scope, 1, &census)
+                    .await
+                    .expect("win first tick");
+                census
+            });
+            let jobs = d07_jobs(&mut handle);
+            assert!(
+                jobs.iter().any(
+                    |(_, _, payload)| payload["memory_id"] == private.0.to_string()
+                        && payload["reason"] == "RECHECK_REQUIRED"
+                        && payload["input_evidence_ids"] == serde_json::json!([private.1])
+                ),
+                "D07 missed event must enqueue the authorized private Memory from the second role on the next page"
+            );
+            let rows: BTreeMap<_, _> = jobs
+                .iter()
+                .map(|(_, _, payload)| {
+                    (
+                        payload["memory_id"].as_str().unwrap(),
+                        payload["reason"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                jobs.len(),
+                2,
+                "only the two authorized findings yield real jobs"
+            );
+            assert_eq!(rows.get(shared.0.to_string().as_str()), Some(&"UNRESOLVED"));
+            let mut undecided = census.cannot_establish;
+            undecided.sort_unstable();
+            let mut expected = [error.0, partial.0];
+            expected.sort_unstable();
+            assert_eq!(
+                undecided, expected,
+                "resolver error and hidden denominator remain CANNOT_ESTABLISH"
+            );
+            assert!(
+                d07_jobs(&mut foreign).is_empty(),
+                "the other tenant must have zero writes"
+            );
+        },
+    );
+}
+
+#[test]
+fn d07_periodic_tick_excludes_other_users_private_memory() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_periodic_tick_excludes_other_users_private_memory",
+        |mut handle| {
+            let (users, _) = d07_seed_scope(&mut handle);
+            let own = (handle.memory_id, handle.evidence_id);
+            let other = d07_seed_pair(&mut handle);
+            // Keep both sources tenant-shared to isolate Memory visibility (PR #170).
+            for ((memory, source), user) in [(own, users[0]), (other, users[1])] {
+                assert_eq!(
+                    handle
+                        .admin
+                        .execute(
+                            "UPDATE private.memory_records SET visibility_class = 'USER_PRIVATE',
+                             visibility_user_id = $2 WHERE memory_id = $1",
+                            &[&memory, &user],
+                        )
+                        .expect("bind the private Memory to its owner"),
+                    1
+                );
+                set_primary_edge(
+                    &mut handle.admin,
+                    memory,
+                    source,
+                    GroundingMode::Live,
+                    Some("old"),
+                );
+            }
+            assert!(
+                d07_jobs(&mut handle).is_empty(),
+                "fixture has no prior tick"
+            );
+
+            let scope = d07_scope(handle.tenant_id, Some(users[0]), &[]);
+            let census = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let census = d07_periodic_census(&scope, async |source, _| {
+                    assert_eq!(
+                        source, own.1,
+                        "the other user's source reached the resolver"
+                    );
+                    EdgeOutcome::Resolved(GroundingVersionToken::new("new"))
+                })
+                .await;
+                let pool = d07_scheduler_pool().await;
+                d07_tick(&pool, &scope, 1, &census)
+                    .await
+                    .expect("win first tick");
+                census
+            });
+            assert!(
+                census.cannot_establish.is_empty(),
+                "the other user's Memory must be absent even from undecided findings"
+            );
+            assert_eq!(
+                census.jobs.len(),
+                1,
+                "only the current user's Memory is in the census"
+            );
+            let (key, payload) = &census.jobs[0];
+            assert_eq!(payload["memory_id"], own.0.to_string());
+            assert_eq!(payload["reason"], "RECHECK_REQUIRED");
+            assert_eq!(payload["input_evidence_ids"], serde_json::json!([own.1]));
+            let jobs = d07_jobs(&mut handle);
+            assert_eq!(jobs.len(), 1, "only the current user's Memory is enqueued");
+            assert_eq!((&jobs[0].1, &jobs[0].2), (key, payload));
+        },
+    );
+}
+
+fn d07_replay_census(
+    scope: &AuthorizationScope,
+    changing: Uuid,
+    head: &str,
+) -> impl std::future::Future<Output = GroundingCensus> {
+    d07_periodic_census(scope, async move |source, _| {
+        if source == changing {
+            EdgeOutcome::Resolved(GroundingVersionToken::new(head))
+        } else {
+            EdgeOutcome::Missing
+        }
+    })
+}
+
+#[test]
+fn d07_periodic_tick_deduplicates_replay_and_replicas() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_periodic_tick_deduplicates_replay_and_replicas",
+        |mut handle| {
+            let memory = handle.memory_id;
+            let changing = seed_evidence(
+                &mut handle.admin,
+                handle.tenant_id,
+                handle.reasoning_domain_id,
+            )
+            .expect("seed a source whose head changes");
+            d07_seed_link(&mut handle, memory, changing, "first");
+            let scope = d07_scope(handle.tenant_id, None, &[]);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let pool = runtime.block_on(d07_scheduler_pool());
+            let census = runtime.block_on(d07_replay_census(&scope, changing, "first"));
+            runtime
+                .block_on(d07_tick(&pool, &scope, 1, &census))
+                .expect("win initial tick");
+            let initial = d07_jobs(&mut handle);
+            assert_eq!(initial.len(), 1, "initial fixture admits one job");
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        "DELETE FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                        &[&handle.tenant_id, &initial[0].0],
+                    )
+                    .expect("simulate one missing write for this fixture"),
+                1
+            );
+
+            let (left, right) = runtime.block_on(async {
+                let first = d07_replay_census(&scope, changing, "first").await;
+                let second = d07_replay_census(&scope, changing, "first").await;
+                tokio::join!(
+                    d07_tick(&pool, &scope, 2, &first),
+                    d07_tick(&pool, &scope, 3, &second)
+                )
+            });
+            let replayed = d07_jobs(&mut handle);
+            assert_eq!(
+                replayed.len(),
+                1,
+                "D07 replay from racing ticks must fill exactly one missing job"
+            );
+            assert_eq!(
+                replayed[0].1, initial[0].1,
+                "replay restores the same work key"
+            );
+            assert_ne!(
+                replayed[0].0, initial[0].0,
+                "replay inserted a new physical row"
+            );
+            assert!(matches!(
+                (left.as_deref(), right.as_deref()),
+                (
+                    Some([EnqueueOutcome::Enqueued { .. }]),
+                    Some([EnqueueOutcome::AlreadyEnqueued])
+                ) | (
+                    Some([EnqueueOutcome::AlreadyEnqueued]),
+                    Some([EnqueueOutcome::Enqueued { .. }])
+                )
+            ));
+            let (left, right) = runtime.block_on(async {
+                let rescanned = d07_replay_census(&scope, changing, "first").await;
+                tokio::join!(
+                    d07_tick(&pool, &scope, 4, &rescanned),
+                    d07_tick(&pool, &scope, 4, &rescanned)
+                )
+            });
+            assert_eq!(
+                usize::from(left.is_some()) + usize::from(right.is_some()),
+                1,
+                "one lease wins the same tick"
+            );
+            assert_eq!(
+                d07_jobs(&mut handle),
+                replayed,
+                "cross-tick rescans keep the existing row"
+            );
+
+            d07_check_new_versions(&mut handle, &runtime, &pool, &scope, changing, &replayed[0]);
+        },
+    );
+}
+
+fn d07_check_new_versions(
+    handle: &mut Handle,
+    runtime: &tokio::runtime::Runtime,
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    changing: Uuid,
+    replayed: &(Uuid, String, serde_json::Value),
+) {
+    let changed_source = runtime.block_on(d07_replay_census(scope, changing, "second"));
+    runtime
+        .block_on(d07_tick(pool, scope, 5, &changed_source))
+        .expect("new source version");
+    let new_source_jobs = d07_jobs(handle);
+    assert_eq!(
+        new_source_jobs.len(),
+        2,
+        "a changed source set admits one new job"
+    );
+    let source_job = new_source_jobs
+        .iter()
+        .find(|row| row.0 != replayed.0)
+        .unwrap();
+    assert_ne!(
+        source_job.2["input_version_set_hash"],
+        replayed.2["input_version_set_hash"]
+    );
+    assert_eq!(
+        source_job.2["input_memory_version"],
+        replayed.2["input_memory_version"]
+    );
     assert_eq!(
         handle
             .admin
             .execute(
-                "UPDATE private.memory_evidence SET grounding_mode = $3, recorded_version = $4
-                 WHERE memory_id = $1 AND evidence_id = $2 AND role = 'PRIMARY'",
-                &[
-                    &handle.memory_id,
-                    &handle.evidence_id,
-                    &wire(mode),
-                    &recorded
-                ],
+                "UPDATE private.memory_records SET updated_at = updated_at + interval '1 second'
+                 WHERE tenant_id = $1 AND memory_id = $2",
+                &[&handle.tenant_id, &handle.memory_id],
             )
-            .expect("update this fixture's persisted edge"),
+            .expect("advance this fixture's Memory version"),
         1
+    );
+    let changed_memory = runtime.block_on(d07_replay_census(scope, changing, "second"));
+    runtime
+        .block_on(d07_tick(pool, scope, 6, &changed_memory))
+        .expect("new Memory version");
+    let new_memory_jobs = d07_jobs(handle);
+    assert_eq!(
+        new_memory_jobs.len(),
+        3,
+        "a changed Memory version admits one new job"
+    );
+    let memory_job = new_memory_jobs
+        .iter()
+        .find(|row| !new_source_jobs.contains(row))
+        .unwrap();
+    assert_eq!(
+        memory_job.2["input_version_set_hash"],
+        source_job.2["input_version_set_hash"]
+    );
+    assert_ne!(
+        memory_job.2["input_memory_version"],
+        source_job.2["input_memory_version"]
     );
 }
 

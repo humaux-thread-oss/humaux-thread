@@ -1,6 +1,6 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
-//! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::distill, private-worker::route_providers, telemetry::metrics]
+//! Called-by: [private-worker::inference_rpc, private-worker::main, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
 
@@ -13,12 +13,12 @@ use humaux_adapters::{
     byok::ssrf,
     consolidation_reasoner::{ClaimedConsolidationAdapter, consolidation_prompt_contract},
     contribution_execution_repo::ContributionExecutionRepoError,
-    contribution_reasoner::{self, ClaimedContributionAdapter, ContributionReasoner},
-    contribution_scan::ContributionScanner,
+    contribution_reasoner::ClaimedContributionAdapter,
     disclosure::DeletionCapability,
+    distill_repo::{DistillRuntime, DistillRuntimeFactory},
     jobs::JobsError,
     postgres::PrivateWorkerDbPool,
-    private_inference_rpc::PrivateWorkerInferenceCalls,
+    private_inference_rpc::{PRIVATE_INFERENCE_CALLS_FACTORY, PrivateInferenceCallsFactory},
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
@@ -26,8 +26,7 @@ use humaux_application::consolidate::{
     PrivateReasoningResult, SealedPrivateReasoningRequest,
 };
 use humaux_application::contribution_execution::{
-    ContributionExecutionFailure, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
-    ContributionRouteHealth, ContributionRunOnceReport,
+    ContributionExecutionFailure, ContributionRouteHealth,
 };
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
@@ -37,7 +36,7 @@ use humaux_application::private_reasoning::{
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
 use humaux_telemetry::metrics::private_worker_counters;
 
-use crate::route_providers::{self, RouteProviders};
+use crate::route_providers::RouteProviders;
 use uuid::Uuid;
 
 /// Failure of a bounded contribution run, preserving the claim and execution error classes.
@@ -95,42 +94,20 @@ impl From<ContributionExecutionFailure<ContributionExecutionRepoError>>
     }
 }
 
-/// Process-owned claim and adapter assembly; the application runs the claimed contribution.
-pub struct ContributionExecutionRunner<'a, 'provider> {
-    pool: &'a PrivateWorkerDbPool,
-    reasoner: &'a ContributionReasoner<'provider>,
-    scanner: &'a ContributionScanner,
-    config: ContributionExecutionRunnerConfig,
-}
-impl<'a, 'provider> ContributionExecutionRunner<'a, 'provider> {
-    /// Assemble the worker capabilities for the bounded contribution use case.
-    pub fn new(
-        pool: &'a PrivateWorkerDbPool,
-        reasoner: &'a ContributionReasoner<'provider>,
-        scanner: &'a ContributionScanner,
-        config: ContributionExecutionRunnerConfig,
-    ) -> Result<Self, ErrorCode> {
-        config.validate()?;
-        Ok(Self {
-            pool,
-            reasoner,
-            scanner,
-            config,
-        })
-    }
-    /// Run one exact contribution job through the application use case.
-    pub async fn run_once(
-        &self,
-        tenant_id: Uuid,
-    ) -> Result<ContributionRunOnceReport, ContributionExecutionRunnerError> {
-        let io = contribution_reasoner::contribution_execution_io(
-            self.pool,
-            self.reasoner,
-            self.scanner,
-        );
-        ContributionExecutionUseCase::new(&io, self, self.config.clone())?
-            .run_once(self.pool, tenant_id)
-            .await
+pub type ContributionExecutionRunner<'a, 'provider> =
+    humaux_adapters::contribution_reasoner::ContributionExecutionRunner<
+        'a,
+        'provider,
+        ContributionExecutionHealth<'a>,
+        ContributionExecutionRunnerError,
+    >;
+
+#[doc(hidden)]
+pub struct ContributionExecutionHealth<'a>(&'a PrivateWorkerDbPool);
+
+impl<'a> From<&'a PrivateWorkerDbPool> for ContributionExecutionHealth<'a> {
+    fn from(pool: &'a PrivateWorkerDbPool) -> Self {
+        Self(pool)
     }
 }
 
@@ -158,9 +135,9 @@ pub async fn observe_route_health(
     crate::log_route_health(tenant_id, model_call_id, credential_rejected, observation);
 }
 
-impl ContributionRouteHealth for ContributionExecutionRunner<'_, '_> {
+impl ContributionRouteHealth for ContributionExecutionHealth<'_> {
     async fn observe_route_health(&self, tenant: Uuid, call: Uuid, rejected: bool, seconds: i64) {
-        observe_route_health(self.pool, tenant, call, rejected, seconds).await;
+        observe_route_health(self.0, tenant, call, rejected, seconds).await;
     }
 }
 
@@ -201,6 +178,8 @@ pub fn admitted_providers(routes: RouteProviders) -> Box<ProviderFor> {
 /// Shared private inference resources for the RPC and Distill modes.
 pub struct InferenceRuntime {
     calls: Arc<PrivateWorkerDbPool>,
+    calls_factory: PrivateInferenceCallsFactory,
+    distill_factory: DistillRuntimeFactory<humaux_adapters::attribution_repo::AttributionLadder>,
     config: Arc<ContributionReasonerConfig>,
     /// ADR-0060 D-E: resolve the admitted route without any provider identity from the wire.
     pub providers: Arc<ProviderFor>,
@@ -232,6 +211,8 @@ impl InferenceRuntime {
         });
         Self {
             calls,
+            calls_factory: PRIVATE_INFERENCE_CALLS_FACTORY,
+            distill_factory: DistillRuntime::FACTORY,
             config,
             providers,
             health_renew_seconds,
@@ -240,12 +221,10 @@ impl InferenceRuntime {
         }
     }
 
-    /// Claim and finish through the application lifecycle port.
     pub(crate) fn calls(&self) -> impl PrivateInferenceCallsPort + '_ {
-        PrivateWorkerInferenceCalls::new(&self.calls)
+        (self.calls_factory)(&self.calls)
     }
 
-    /// Bind the Distill process to its outbound capabilities.
     pub fn distill_runtime<'a>(
         &'a self,
         dispatch: &'a DistillDispatchConfig,
@@ -256,11 +235,16 @@ impl InferenceRuntime {
         >,
         ErrorCode,
     > {
-        route_providers::distill_runtime(
+        (self.distill_factory)(
             &self.calls,
             &*self.providers,
             clone_config(&self.config),
             dispatch,
+            humaux_adapters::attribution_repo::AttributionLadder,
+            crate::distill::candidate_ttl_seconds,
+            |pool, tenant, call, rejected, seconds| {
+                Box::pin(observe_route_health(pool, tenant, call, rejected, seconds))
+            },
         )
     }
 }

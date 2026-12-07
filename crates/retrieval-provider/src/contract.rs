@@ -1,36 +1,12 @@
 //! `retrieval-provider::contract` — T7.1: §19 "Retrieval Provider Descriptor" / "Provider Credential 边界" / "Provider
-//!   Plane 测试 · Contract Tests" (spec lines ~3465-4131).
+//!   Plane 测试 · Contract Tests".
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-local-secret-scan, uuid]; services=[];
 //!   env=[]; modules=[domain::egress, domain::error, domain::ids]
 //! Called-by: [retrieval-provider::adapters, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::router, retrieval-worker::main, tests]
 //! Invariants: []
 //! Spec: §19; §17.6; §1.2.3; §41.4
 //!
-//! Scope, verbatim from §19 "Retrieval Provider Plane": this module (and the whole
-//! `retrieval-provider` crate) covers only **external managed neural retrieval** — dense
-//! embedding and rerank. Qdrant Cluster's built-in BM25 sparse lane is Data Cell-internal
-//! (§17.6) and never routes through here.
-//!
-//! ## Sealed egress types (§1.2.3 / §41.4)
-//!
-//! [`SealedRetrievalQuery`] / [`SealedRetrievalCard`] are canonical scanner-attested values
-//! from `humaux-local-secret-scan`. Sealing performs only size/DataClass checks and the pinned
-//! Gitleaks scan (ADR-0056); it neither authorizes data access nor substitutes for the egress
-//! permit, disclosure reserve/finalize path, or provider call gates that this crate owns.
-
-//!
-//! ## Provider identifiers
-//!
-//! [`ProviderId`]/[`RegionId`]/[`PricingProfileId`]/[`ModelId`]/[`CalibrationProfileId`] are
-//! plain string newtypes kept local to this crate — same precedent
-//! `humaux_infra_cell::permit::CallerId` already sets ("kept local to this crate rather than
-//! added to `domain::ids`'s seven frozen newtypes"): the §7 Processor Registry
-//! (`control.processors` et al.) and §19's own `control.retrieval_provider_routes` /
-//! `control.provider_pricing_versions` registries that would give these a DB-backed identity
-//! are later tasks' deliverables (T7.2+), out of T7.1's scope. [`RetrievalProviderDescriptor
-//! ::data_policy_id`] reuses [`humaux_domain::egress::ProcessorId`] directly — the spec names
-//! its type as `ProcessorId`, and that type already exists (T4.1), so this module does not
-//! mint a second one.
+//! Routing covers managed dense embedding and rerank (§19) because Qdrant BM25 stays inside the Data Cell (§17.6).
 
 use std::num::NonZeroU32;
 
@@ -38,85 +14,52 @@ use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
 
-// ============================================================================
-// §1.2.3 / §41.4 canonical sealed egress types.
-// ============================================================================
-
 pub use humaux_adapters::retrieval_query_reservation::RetrievalQueryCallContext;
-/// Canonical scanner-attested types live in `humaux-local-secret-scan`; this crate merely
-/// consumes them at external provider boundaries. There is no local constructor or wire decode.
+/// Scanner attestation still requires egress authorization and disclosure accounting before dispatch (§1.2.3 / §41.4, ADR-0056).
 pub use humaux_local_secret_scan::{SealedRetrievalCard, SealedRetrievalQuery};
 
-// ============================================================================
-// §19 "Provider Descriptor" — identifiers.
-// ============================================================================
-
-/// Provider registry key (e.g. `"dashscope"`, `"custom"`) — §19 "one provider implementation
-/// initially, multi-provider architecture from day one".
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProviderId(pub String);
 
-/// Provider/region pair key (e.g. `"cn-beijing"`) — §7's `TenantDataPolicy::home_region` names
-/// the same concept; kept local here rather than promoted to `domain::ids` (module doc).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RegionId(pub String);
 
-/// §19 "Pricing Registry" (`control.provider_pricing_versions`) row key. Registry table is a
-/// later task's deliverable (T7.1 scope note, digest task list item 4) — this newtype exists so
-/// [`RetrievalProviderDescriptor`] can name the field today without a DB dependency.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PricingProfileId(pub String);
 
-/// Embedding/rerank model identifier (e.g. `"text-embedding-v4"`, `"qwen3-rerank"` — §19's own
-/// pricing table literal names).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModelId(pub String);
 
-/// §19 "Rerank Provider Failover 规则": "任何相关性 Gate 必须绑定
-/// `(provider, model, revision, calibration_profile)`". The calibration registry itself is a
-/// later task's deliverable (digest task list item 6) — this newtype lets
-/// [`RerankModelDescriptor`] carry the binding key today.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CalibrationProfileId(pub String);
 
-/// §19 "Retrieval Provider Plane" scope line, made a typed flag pair instead of a
-/// free-form capability string set: "职责只针对外部 managed neural retrieval: dense embedding,
-/// rerank" — there are exactly two capabilities this Plane ever expresses opinions about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetrievalCapabilities {
     pub dense_embedding: bool,
     pub rerank: bool,
 }
 
-/// §19 "Provider Descriptor" — Embedding Model Descriptor, field list verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddingModelDescriptor {
     pub model_id: ModelId,
     pub model_revision: String,
-    /// e.g. `text-embedding-v4`'s Matryoshka dimension set. [`validate_embedding_batch`]
-    /// rejects any `dimension` not present here (§19 "Incompatible Model Change": "dimension
-    /// changes" is a Projection Migration, never a request-level choice).
+    // embedding 维度由 Provider 配置声明，避免代码默认值掩盖维度迁移（§19 / §78.1）
+    /// Requests use a supported dimension because a dimension change requires a Projection Migration (§19).
     pub dimension_options: Vec<u32>,
     pub max_input_tokens: u32,
-    /// ADR-0068 D-F: the most inputs one provider request may carry. A provider capability, so
-    /// configuration (§78.1), never a code default (DashScope `text-embedding-v4` documents 10).
-    /// A larger card embedding call is split into consecutive requests of at most this many
-    /// inputs, each with its own budget reservation, ledger row and disclosure.
+    /// ADR-0068 D-F: split larger batches into separately reserved, accounted and disclosed provider requests.
     pub max_batch_items: NonZeroU32,
     pub batch_supported: bool,
     pub dense_supported: bool,
     pub sparse_supported: bool,
 }
 
-/// §19 "Rerank Provider Failover 规则": "不同 reranker：score distribution/calibration/absolute
-/// threshold/relative threshold 不能默认相同". A closed, typed set rather than a free-form
-/// string (§78.2 "禁止 stringly-typed domain") — the three shapes a rerank score can plausibly
-/// take before any threshold gate may interpret it.
+/// §19 binds relevance thresholds to provider and calibration because score semantics can vary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RerankScoreSemantics {
-    /// Score is a calibrated probability in `[0, 1]`.
+    /// Calibrated probability in `[0, 1]`.
     Probability,
-    /// Score is an uncalibrated raw logit — unbounded, only relative ordering is meaningful.
+    /// For uncalibrated logits, only relative ordering is meaningful.
     RawLogit,
     /// Score has been provider-normalized into `[0, 1]` without being a calibrated probability.
     Normalized01,
@@ -132,7 +75,6 @@ impl RerankScoreSemantics {
     }
 }
 
-/// §19 "Provider Descriptor" — Rerank Model Descriptor, field list verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerankModelDescriptor {
     pub model_id: ModelId,
@@ -143,8 +85,6 @@ pub struct RerankModelDescriptor {
     pub calibration_profile: CalibrationProfileId,
 }
 
-/// §19 "Provider Descriptor" — `RetrievalProviderDescriptor`, field list verbatim (spec's own
-/// Rust code block, lines ~3504-3517).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrievalProviderDescriptor {
     pub provider_id: ProviderId,
@@ -155,60 +95,33 @@ pub struct RetrievalProviderDescriptor {
     pub rpm_limit: Option<u64>,
     pub tpm_limit: Option<u64>,
     pub pricing_profile_id: PricingProfileId,
-    /// §19 "Provider Credential 边界": the platform Retrieval Credential's data policy —
-    /// spec's own field type is `ProcessorId` (§7), not a fresh newtype.
+    /// §19's provider credential data policy is the §7 processor identity.
     pub data_policy_id: ProcessorId,
 }
 
-// ============================================================================
-// §19 request/response shapes shared by every `EmbeddingProvider`/`RerankProvider`.
-// ============================================================================
-
-/// One [`EmbeddingProvider`] call's result. `vectors[i]` corresponds to the `i`-th input text
-/// in the slice the caller passed — order-preserving, never a provider-declared re-ordering
-/// (unlike [`RerankBatch`], which is explicitly reordered by relevance).
+/// Vectors follow input order even if the provider emits them in another order (§19 Contract Tests).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbeddingBatch {
     pub dimension: u32,
     pub vectors: Vec<Vec<f32>>,
-    /// §19.1 `ModelCallLedger.input_tokens` — provider-reported when available, this crate's
-    /// own char-count estimate otherwise (see [`validate_embedding_batch`]'s doc).
+    /// §19.1 ledger input tokens use provider usage when available and a character estimate otherwise.
     pub input_tokens: u64,
 }
 
-/// One reranked candidate: its original index into the caller's `candidates` slice, plus the
-/// provider's score for it (semantics fixed by [`RerankModelDescriptor::score_semantics`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RerankedItem {
     pub candidate_index: usize,
     pub score: f64,
 }
 
-/// One [`RerankProvider`] call's result — `items` is sorted **descending by `score`** (§19
-/// "rerank ordering" Contract Test: this is the one field every rerank provider must agree on
-/// regardless of `score_semantics`).
+/// Items are sorted descending by score across providers (§19 ordering contract).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RerankBatch {
     pub items: Vec<RerankedItem>,
 }
 
-/// Client-side pre-flight check shared by every `EmbeddingProvider` implementation — run
-/// *before* any network call, so a caller never pays for a request the provider was always
-/// going to refuse. Empty `texts` is not an error: it returns `Ok(())` and the caller is
-/// expected to short-circuit to an empty [`EmbeddingBatch`] without touching the network at
-/// all (§19 "Retrieval 成本模型": zero-item batches are free, never worth a round trip).
-///
-/// §19.1's own request-token formula gives no separate embedding-side ceiling beyond
-/// `max_input_tokens` per item — unlike rerank's `query_tokens * document_count +
-/// sum(document_tokens)` (see [`validate_rerank_batch`]), an embedding request has no
-/// query/candidate cross term.
-///
-/// Token counting here is `str::chars().count()` — a Unicode scalar count, not a real
-/// tokenizer's subword count, and not `str::len()`'s UTF-8 byte count either (which would
-/// silently over-charge multi-byte text against `max_input_tokens`).
-/// // ponytail: this is an estimate ceiling, not the provider's actual tokenizer; swap in the
-/// // real DashScope tokenizer once cost accounting (Phase 7 `cost` module) needs the exact
-/// // count instead of a conservative pre-flight bound.
+/// §19's zero-item rule requires callers to return an empty batch without a provider round trip.
+/// The preflight estimates tokens in Unicode scalars so multibyte UTF-8 text is counted by character (§19.1).
 pub fn validate_embedding_batch(
     model: &EmbeddingModelDescriptor,
     dimension: u32,
@@ -232,11 +145,7 @@ pub fn validate_embedding_batch(
     Ok(())
 }
 
-/// Client-side pre-flight check shared by every `RerankProvider` implementation — §19's own
-/// formula, verbatim: "`query_tokens * document_count + sum(document_tokens)`" against
-/// `model.max_input_tokens`, and `candidates.len()` against `model.max_documents` ("qwen3-rerank
-/// 官方单次最多 500 文档"). Empty `candidates` returns `Ok(())`, same zero-item short-circuit
-/// contract as [`validate_embedding_batch`].
+/// §19 bills query tokens once per candidate and requires empty batches to short-circuit before dispatch.
 pub fn validate_rerank_batch(
     model: &RerankModelDescriptor,
     query: &str,
@@ -260,32 +169,11 @@ pub fn validate_rerank_batch(
     Ok(())
 }
 
-// ============================================================================
-// §19 "Retrieval Provider Plane" — the two provider traits.
-// ============================================================================
-
-/// §19's "Managed Dense Embedding" capability. Spec §1.2/§41.4 name this pair `Embedder`/
-/// `Reranker`; named `EmbeddingProvider`/`RerankProvider` here to match this crate's own
-/// Provider Plane vocabulary (`RetrievalProviderDescriptor`, `EmbeddingModelDescriptor`) — same
-/// compile-time type-narrowing guarantee §1.2.3/§41.4 requires, no semantic difference.
-///
-/// Deliberately two methods, not one taking a shared "sealed text" abstraction: §1.2.3's own
-/// line 1284 distinguishes "Dense write" ([`SealedRetrievalCard`]) from "Dense query"
-/// ([`SealedRetrievalQuery`]) as different pipeline stages with different callers — collapsing
-/// them into one generic method would let a caller accidentally embed a card where a query was
-/// meant (or vice versa) and have the type system say nothing about it.
-///
-/// Query calls take a [`RetrievalQueryCallContext`] so tenant/principal/user/workspace and
-/// request/logical-call/attempt identity arrive together from the trusted authorization path.
-/// Card calls retain the established tenant-scoped source flow. One provider instance still
-/// legitimately serves every tenant sharing a region/model route (§19 "统一 provider routing").
+/// Query embeddings require trusted call identity, while card writes follow the tenant-scoped projection path (§1.2.3 / §41.4).
 #[async_trait::async_trait]
 pub trait EmbeddingProvider: Send + Sync {
-    /// The model this instance is bound to — callers use this to check
-    /// `dimension_options`/`max_input_tokens`/`batch_supported` before building a request.
     fn model(&self) -> &EmbeddingModelDescriptor;
 
-    /// Embeds `queries` (dense query side, §1.2.3 line 1392) at `dimension`.
     async fn embed_queries(
         &self,
         context: &RetrievalQueryCallContext<'_>,
@@ -293,7 +181,6 @@ pub trait EmbeddingProvider: Send + Sync {
         queries: &[SealedRetrievalQuery],
     ) -> Result<EmbeddingBatch, ErrorCode>;
 
-    /// Embeds `cards` (dense write side, §1.2.3 line 1387) at `dimension`.
     async fn embed_cards(
         &self,
         tenant_id: TenantId,
@@ -301,14 +188,7 @@ pub trait EmbeddingProvider: Send + Sync {
         cards: &[SealedRetrievalCard],
     ) -> Result<EmbeddingBatch, ErrorCode>;
 
-    /// Embeds `cards` whose §7.4 disclosure sources are the memories being projected — one
-    /// `memory_id` per card, same order. A provider that bills per request splits `cards` into
-    /// requests of at most `model().max_batch_items` (ADR-0068 D-F) and still returns one vector
-    /// per card in input order, or an error and no vectors. Providers that keep no disclosure
-    /// ledger fall back to [`EmbeddingProvider::embed_cards`]; the DashScope adapter records the
-    /// real sources
-    /// (rehearsal 2026-09-03: a constructor-time placeholder source failed the
-    /// `data_disclosure_sources` FK and every projection ticket ended `embedding_failed`).
+    /// §7.4 disclosure sources must be the actual memory IDs in card order, including when ADR-0068 D-F splits the request.
     async fn embed_cards_for_memories(
         &self,
         tenant_id: TenantId,
@@ -321,19 +201,11 @@ pub trait EmbeddingProvider: Send + Sync {
     }
 }
 
-/// §19's "Managed Rerank" capability (§1.2.3 line 1285: "Rerank -> SealedRetrievalQuery +
-/// bounded SealedRetrievalCards"). See [`EmbeddingProvider`]'s doc for the naming note and the
-/// `tenant_id`-as-parameter reasoning, both identical here.
 #[async_trait::async_trait]
 pub trait RerankProvider: Send + Sync {
-    /// The model this instance is bound to.
     fn model(&self) -> &RerankModelDescriptor;
 
-    /// Reranks `candidates` against `query`. §19 "Rerank Provider Failover 规则": any caller
-    /// applying a relevance threshold to `RerankBatch::items[..].score` must bind that
-    /// threshold to `(provider, model().model_revision, model().calibration_profile)` — this
-    /// trait has no way to enforce that at the call site, it only documents the obligation the
-    /// spec places on the caller.
+    /// §19 binds relevance thresholds to the provider, model, revision and calibration profile.
     async fn rerank(
         &self,
         tenant_id: TenantId,

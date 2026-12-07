@@ -5,22 +5,8 @@
 //!   declared_count is taken as given (§15.6.1); redemption uses the caller's transaction and never commits]
 //! Spec: Baseline §34.2; §60.1; §15.6.1; §15.6; §15.2
 //!
-//! **This is the only issuer of `private.ingest_tickets.batch_id`/`ordinal`/`redeemed_event_id
-//! = NULL` rows in the workspace.** [`begin_batch`] runs against [`BatchIssuerDbPool`]
-//! (`role_batch_issuer`) — a pool this module never shares with [`crate::remember`]'s
-//! [`crate::postgres::RuntimeDbPool`] (`role_gateway`), by construction (§34.2 "两个 Pool 使用
-//! 不同 CredentialRef"). `role_batch_issuer` holds `INSERT`/`SELECT` on `ingest_tickets` and
-//! nothing on `private.events` / `ops.outbox` / `projection.stream_log` (§60.1's authorization
-//! table, live in `migrations/0011_roles_and_grants.sql`) — this module could not write a
-//! matching Evidence row even if it tried, which is the other half of "自发票权限" being
-//! structurally impossible, not just undesired.
-//!
-//! §15.6.1 freezes what this function may and may not do: `declared_count` is the caller's own
-//! number, taken as given (no re-derivation from a census or a prior write); `expected` is
-//! frozen the instant this transaction commits, before a single Evidence exists (§60.1 point 1
-//! — "分母外生"). There is no `end_batch` (§15.6: "让被测对象声明'我写完了'等于让它自己定
-//! 分母，正是坑 1 的形状") — the only way a batch's ticket count ever changes after this call is
-//! the §15.2-style `EXPIRED` sweep.
+//! Separate issuer credentials prevent one role from both minting tickets and writing Evidence (§34.2, §60.1).
+//! Issuance freezes the caller's denominator before any Evidence exists (§15.6.1, §60.1).
 
 use sqlx::Row;
 use sqlx::types::Uuid;
@@ -28,8 +14,7 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::postgres::BatchIssuerDbPool;
 
-/// DB-layer failure. Adapter-local, not one of the workspace's two frozen domain error enums
-/// (§52) — same reasoning as `email::OutboxError` / `jobs::JobsError` / `postgres::PoolInitError`.
+/// Adapter-local database failure (§52).
 #[derive(Debug)]
 pub enum BatchError {
     Db(sqlx::Error),
@@ -51,59 +36,27 @@ impl std::fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-/// `begin_batch(scope, client_batch_id, declared_count)` input (§34.2). `scope_kind`/
-/// `scope_id` mirror `private.ingest_tickets`' own columns — a generic (kind, id) locator, not
-/// the six-column `projection.stream_log` key (`humaux_projection::stream::StreamKey`, a
-/// different, wider identity `crate::remember` binds separately).
 #[derive(Debug, Clone)]
 pub struct BeginBatchCommand {
     pub tenant_id: Uuid,
     pub scope_kind: String,
     pub scope_id: Uuid,
-    /// Caller-chosen idempotency key for this batch (§15.6.1 "整批重放幂等" — the same
-    /// `(tenant_id, client_batch_id)` calling `begin_batch` again must not mint a second
-    /// `batch_id` or double the ticket rows, see [`begin_batch`]'s doc).
+    /// Idempotency key scoped to the tenant (§15.6.1).
     pub client_batch_id: String,
-    /// `N` — frozen as `expected` the moment this call commits (§15.6.1 point 3). Caller's own
-    /// number, never re-derived here.
     pub declared_count: u32,
     pub expires_at: OffsetDateTime,
 }
 
-/// [`begin_batch`]'s result (§34.2 / §60 `BatchIssued`).
 #[derive(Debug, Clone, Copy)]
 pub struct BatchIssued {
     pub batch_id: Uuid,
-    /// §34.2 frozen semantics: the **persisted** ticket COUNT for this `client_batch_id` after
-    /// transaction A commits — `declared_count` on a fresh issue, and the *same* value again on
-    /// a full replay (a crash-retry must learn the batch exists, not read `0`). It is read back
-    /// from `count(*) FROM ingest_tickets WHERE (tenant_id, client_batch_id)`, never derived from
-    /// the current call's `rows_affected()` (which is 0 on replay). Still **not** `expected`
-    /// itself — the frozen denominator is read at recall time — but `issued` is now the authoritative
-    /// post-commit row count, not call-local bookkeeping.
+    /// Persisted ticket count, including on replay (§34.2).
     pub issued: u32,
-    /// The batch window fixed at first issue (read back from the persisted rows, §34.2) — a
-    /// replay with a different caller-supplied `expires_at` still returns the original window.
+    /// Expiry fixed on first issuance and returned unchanged on replay (§34.2).
     pub expires_at: OffsetDateTime,
 }
 
-/// §60 transaction A, §15.6.1 verbatim: one `role_batch_issuer` transaction, one `INSERT ...
-/// SELECT generate_series` writing `1..declared_count` dense ordinals with `redeemed_event_id
-/// IS NULL` / `state = 'ISSUED'`, `ON CONFLICT (tenant_id, client_batch_id, ordinal) DO NOTHING`.
-///
-/// Idempotent replay (§60 "整批重放幂等"): a second call with the same `(tenant_id,
-/// client_batch_id)` first looks up whether any ticket already carries that pair — if so, reuses
-/// that row's `batch_id` (never mints a second one for the same logical batch) and the `ON
-/// CONFLICT DO NOTHING` insert is a no-op for every ordinal that already exists, so the ticket
-/// count stays at whatever it already was (never doubles) and `issued` (read back post-insert)
-/// reports that stable count, not this call's `rows_affected()`. A fresh
-/// `(tenant_id, client_batch_id)` mints a new `batch_id` via `SELECT uuidv7()` — the same
-/// function `private.ingest_tickets.ticket_id`'s own `DEFAULT` calls, kept in Postgres rather
-/// than minted client-side so this module needs no `uuid` crate dependency of its own (`uuid`'s
-/// `v7` feature is already enabled workspace-wide by `humaux-domain`, but relying on that
-/// cross-crate feature unification for a value this function must get right — the batch
-/// identity — would be a silent coupling; asking Postgres is the same UUIDv7 generator the
-/// schema already trusts, with no such coupling).
+/// Issues a batch idempotently by tenant and client batch ID (§15.6.1, §60 transaction A).
 pub async fn begin_batch(
     pool: &BatchIssuerDbPool,
     cmd: BeginBatchCommand,
@@ -111,20 +64,13 @@ pub async fn begin_batch(
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await?;
 
-    // §62: forced RLS on private.ingest_tickets keys off humaux.tenant_id. `role_batch_issuer`
-    // is not BYPASSRLS (§48.2), so without this the INSERT below would violate the policy's
-    // WITH CHECK and fail — this is defense in depth alongside the application-level tenant
-    // check, not a substitute for it (§6.1.1).
+    // 应用层租户校验不替代 DB ingest ticket 租户隔离（§6.1.1）
+    // Bind the tenant before inserting: forced RLS applies to role_batch_issuer (§48.2, §62).
     sqlx::query(&format!("SET LOCAL humaux.tenant_id = '{}'", cmd.tenant_id))
         .execute(&mut *txn)
         .await?;
 
-    // Serialize concurrent same-key calls for the life of this txn. Without it two overlapping
-    // first-calls each fail the existence SELECT (neither committed under READ COMMITTED), each
-    // mint a *different* batch_id, and the loser's INSERT fully conflicts — leaving it to return
-    // a phantom batch_id that matches no persisted row (§34.2: the returned batch_id must be
-    // usable for a subsequent remember). The lock makes the loser wait, then see the winner's
-    // committed rows. Keyed on (tenant_id, client_batch_id) so unrelated batches never contend.
+    // Lock the replay key before lookup so concurrent first calls cannot mint different batch IDs (§34.2).
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("{}:{}", cmd.tenant_id, cmd.client_batch_id))
         .execute(&mut *txn)
@@ -166,11 +112,6 @@ pub async fn begin_batch(
     .execute(&mut *txn)
     .await?;
 
-    // Read back the *persisted* batch identity/size/window — never call inputs. On a full
-    // replay `rows_affected()` is 0 (all conflicted), but §34.2 freezes `issued` = the ticket
-    // COUNT for this client_batch_id (a retry after a crash must see issued=declared_count, not
-    // 0) and `expires_at` = the window fixed at first issue, not this caller's value. The
-    // advisory lock guarantees exactly one batch_id survives, so the GROUP BY yields one row.
     let persisted = sqlx::query(
         "SELECT batch_id, count(*)::bigint AS issued, max(expires_at) AS expires_at \
          FROM private.ingest_tickets \
@@ -193,19 +134,12 @@ pub async fn begin_batch(
     Ok(out)
 }
 
-/// One redeemed ticket's observable result (§34 `ticket_ordinal` / `batch_remaining`).
 pub(crate) struct RedeemedTicket {
     pub(crate) ordinal: i32,
     pub(crate) remaining: i64,
 }
 
-/// `redeem_ticket` — §60's merged `maybe_issue_ingest_ticket`+`redeem_ticket_if_any` replacement,
-/// "纯 UPDATE" (§60 "这个事务里没有任何一条 SQL 能增加票数"). Claims the minimum-`ordinal`
-/// still-`ISSUED` ticket in `batch_id` (`FOR UPDATE SKIP LOCKED` so two concurrent `remember`
-/// calls against the same batch never redeem the same ticket twice, mirroring
-/// `jobs::claim`'s SKIP LOCKED reasoning) and flips it to `REDEEMED`. Zero rows updated —
-/// no `ISSUED` ticket left, exhausted or the batch never existed — returns `None`
-/// (§34.1), never a silent no-op and never a fallback `INSERT` of a fresh ticket ("绝不补票").
+/// Redemption only consumes existing tickets so Evidence writers cannot raise the denominator (§34.1, §60).
 pub(crate) async fn redeem_ticket(
     txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     batch_id: Uuid,
@@ -242,9 +176,3 @@ pub(crate) async fn redeem_ticket(
 
     Ok(Some(RedeemedTicket { ordinal, remaining }))
 }
-
-// Fault-injection / functional coverage lives in
-// `crates/adapters/tests/outbox_batch_remember.rs` (§79 "DB integration 测试走隔离
-// schema/事务" plus real role-scoped connections — exercising `role_batch_issuer` vs
-// `role_gateway` grant separation needs two real connections, not a pool-independent unit
-// test).

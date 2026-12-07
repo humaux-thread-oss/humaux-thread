@@ -464,6 +464,7 @@ pub struct CrossBusinessIndexSearch<'a> {
 pub struct CrossBusinessReference {
     pub excerpt: String,
     pub recorded_at: OffsetDateTime,
+    pub source_project: Option<String>,
     pub source_business: Option<String>,
     pub verification: &'static str,
 }
@@ -509,12 +510,10 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
     ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode>;
 
     /// Pass the full candidate universe before either index leg ranks or truncates it.
-    /// `legacy_ids` comes from the earlier explicit-lookup contract, never from tool arguments.
     async fn qualify_before_ranking(
         &self,
         lookup: &CrossBusinessLookup<'_>,
         memory_ids: &[Uuid],
-        legacy_ids: &[Uuid],
     ) -> Result<Option<CrossBusinessCandidates>, ErrorCode>;
 
     /// Open a new snapshot. Prior eligibility and ranking convey no read authorization.
@@ -524,7 +523,6 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
         lookup: &CrossBusinessLookup<'_>,
         candidates: &CrossBusinessCandidates,
         ranked_ids: &[Uuid],
-        legacy_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
 
     async fn read_ranked_indexed_references(
@@ -536,7 +534,7 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
 }
 
-/// ADR-0096 #104. The indexed path serves the third reference class.
+/// ADR-0096: explicit lookup ranks inside the qualified point universe.
 pub async fn lookup_indexed_cross_business_references(
     reader: &dyn CrossBusinessReferenceReadPort,
     index: &dyn RecallCandidateIndexPort,

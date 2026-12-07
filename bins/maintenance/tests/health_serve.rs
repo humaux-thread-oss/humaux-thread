@@ -31,6 +31,8 @@ const INTERVAL: Duration = Duration::from_secs(1);
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
 // #856: the owner DSN check includes TCP/PG handshake and the role query.
 const OWNER_DSN_REFUSAL_TIMEOUT: Duration = Duration::from_secs(30);
+const CLI_STATUS: &[&str] = &["status", "--tenant", "00000000-0000-0000-0000-000000000001"];
+const MALFORMED_DSN: &str = "postgres://[::1";
 const FAMILIES: [&str; 11] = [
     "jobs_pending",
     "jobs_processing",
@@ -253,7 +255,80 @@ fn health_serve_rejects_the_owner_dsn_at_connect() {
         ],
         OWNER_DSN_REFUSAL_TIMEOUT,
     );
-    assert!(!status.success(), "{stderr}");
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "connect {MAINTENANCE_DSN}: §6.2.3 role mismatch: expected current_user = \"role_maintenance\""
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn health_serve_maps_a_malformed_dsn_to_infrastructure_failure() {
+    let (status, stderr) = run_expecting_exit(
+        &["health", "serve"],
+        &[
+            (METRICS_ADDR, free_addr().to_string()),
+            (SAMPLE_SECONDS, INTERVAL.as_secs().to_string()),
+            (MAINTENANCE_DSN, MALFORMED_DSN.to_owned()),
+        ],
+        REFUSAL_TIMEOUT,
+    );
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("connect {MAINTENANCE_DSN}:")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("invalid IPv6 address"), "{stderr}");
+}
+
+#[test]
+fn cli_pool_requires_the_maintenance_dsn() {
+    let (status, stderr) = run_expecting_exit(
+        CLI_STATUS,
+        &[("DATABASE_URL", MALFORMED_DSN.to_owned())],
+        REFUSAL_TIMEOUT,
+    );
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!("missing environment variable {MAINTENANCE_DSN}")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cli_pool_maps_the_selected_dsn_error() {
+    let (status, stderr) = run_expecting_exit(
+        CLI_STATUS,
+        &[
+            (MAINTENANCE_DSN, MALFORMED_DSN.to_owned()),
+            (
+                "DATABASE_URL",
+                "postgres://localhost:invalid/other".to_owned(),
+            ),
+        ],
+        REFUSAL_TIMEOUT,
+    );
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("connect {MAINTENANCE_DSN}:")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("invalid IPv6 address"), "{stderr}");
+}
+
+#[test]
+fn cli_pool_rejects_the_owner_dsn_at_connect() {
+    let Some(db) = db("cli_pool_rejects_the_owner_dsn_at_connect") else {
+        return;
+    };
+    let (status, stderr) = run_expecting_exit(
+        CLI_STATUS,
+        &[(MAINTENANCE_DSN, throwaway::with_db(&db.owner_dsn, &db.name))],
+        OWNER_DSN_REFUSAL_TIMEOUT,
+    );
+    assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!(
             "connect {MAINTENANCE_DSN}: §6.2.3 role mismatch: expected current_user = \"role_maintenance\""

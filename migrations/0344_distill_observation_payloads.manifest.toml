@@ -1,0 +1,51 @@
+migration_id = "0344_distill_observation_payloads"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_source_visibility' AND NOT polpermissive AND polcmd = 'r'
+) AND NOT EXISTS (
+    SELECT FROM pg_attribute WHERE attrelid = 'private.observations'::regclass
+      AND attname IN ('raw_payload', 'payload_sha256', 'source_revision', 'memory_id', 'rejected_candidate_id')
+      AND NOT attisdropped
+) AS precheck_ok
+"""
+
+postcheck = """
+SELECT (
+    SELECT count(*) = 3 FROM pg_attribute WHERE attrelid = 'private.observations'::regclass
+      AND attname IN ('raw_payload', 'payload_sha256', 'source_revision')
+      AND atttypid = 'bytea'::regtype AND NOT attisdropped
+) AND EXISTS (
+    SELECT FROM pg_attrdef AS d JOIN pg_attribute AS a ON (a.attrelid, a.attnum) = (d.adrelid, d.adnum)
+    WHERE d.adrelid = 'private.observations'::regclass AND a.attname = 'payload_sha256'
+      AND a.attgenerated = 's' AND pg_get_expr(d.adbin, d.adrelid) = 'sha256(raw_payload)'
+) AND EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid = 'private.observations'::regclass
+      AND conname = 'observations_payload_basis' AND contype = 'c' AND convalidated
+) AND EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid = 'private.observations'::regclass
+      AND conname = 'observations_memory_fkey'
+      AND contype = 'f' AND confdeltype = 'c' AND convalidated
+) AND (
+    SELECT count(*) = 2 FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname IN ('observations_source_visibility', 'observations_payload_visibility')
+      AND NOT polpermissive AND polcmd = 'r'
+) AND EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_payload_visibility'
+      AND pg_get_expr(polqual, polrelid) LIKE '%private.memory_records%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%revoked%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%projection.stream_log%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%TOMBSTONED%'
+) AND EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_payload_immutable' AND NOT polpermissive AND polcmd = 'w'
+      AND pg_get_expr(polqual, polrelid) = '(raw_payload IS NULL)'
+      AND pg_get_expr(polwithcheck, polrelid) = '(raw_payload IS NULL)'
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Roll back the producer first. Keep both restrictive read policies and forward-fix the Observation storage contract without reconstructing raw bytes from JSONB."
+backup_restore_requirement = "Existing Observation rows remain readable with NULL payload fields. Backups retain new payload bytes under the existing private.observations classification."

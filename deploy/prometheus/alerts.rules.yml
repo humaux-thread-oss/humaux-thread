@@ -37,6 +37,21 @@ groups:
         labels:
           severity: critical
 
+      - alert: KnowledgeExportStale
+        expr: time() - knowledge_export_last_verified_timestamp_seconds > (26 * 60 * 60)
+        labels:
+          severity: critical
+
+      - alert: KnowledgeExportFailed
+        expr: knowledge_export_failed == 1
+        labels:
+          severity: warning
+
+      - alert: DRRunningDrift
+        expr: dr_running_drift == 1
+        labels:
+          severity: warning
+
       # §42 "health gauges absent" (ADR-0061 D-D, ruling E8): INV-3, the lag row and the DEAD row have
       # no absent branch, so a dead or failing `humaux-maintenance health serve` (its /metrics answers
       # 503 and the series go stale) would silence all three. Only §41.2 names, no label key.

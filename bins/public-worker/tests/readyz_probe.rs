@@ -1,9 +1,9 @@
 //! `public-worker::tests::readyz_probe` — Card 15 / ADR-0037 — `humaux-public-worker --readyz` asserted against the
 //!   BINARY, in both directions, with each dependency really taken away.
-//! Depends-on: crates=[]; services=[subprocess(humaux-public-worker)]; env=[CARGO_BIN_EXE_humaux-public-worker,
+//! Depends-on: crates=[]; services=[PostgreSQL(owner), subprocess(humaux-public-worker)]; env=[CARGO_BIN_EXE_humaux-public-worker,
 //!   HUMAUX_PUBLIC_WORKER_CALLER, HUMAUX_PUBLIC_WORKER_CELL_ID, HUMAUX_PUBLIC_WORKER_PG_DSN,
 //!   HUMAUX_PUBLIC_WORKER_QDRANT_CIDR, HUMAUX_PUBLIC_WORKER_QDRANT_HOST, HUMAUX_PUBLIC_WORKER_QDRANT_PORT,
-//!   HUMAUX_PUBLIC_WORKER_QDRANT_TLS, HUMAUX_REQUIRE_DB, HUMAUX_TEST_QDRANT_PORT]; modules=[]
+//!   HUMAUX_PUBLIC_WORKER_QDRANT_TLS, HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [the probe test spawns its own humaux-public-worker subprocess against HUMAUX_PUBLIC_WORKER_PG_DSN/HUMAUX_TEST_QDRANT_PORT and fails, not skips, when HUMAUX_REQUIRE_DB is set and the DB is unreachable]
 //! Spec: Baseline §79.2; ADR-0037
@@ -79,9 +79,6 @@ fn stderr_of(output: &Output) -> String {
 
 /// ADR-0037 D2: PostgreSQL down ⇒ non-zero AND the object named. Needs no database — the point
 /// is that there is nothing listening on the port the DSN points at.
-///
-/// 注错: drop the `?` on `RolePool::connect` in `readyz()` (swallow the error) ⇒ this goes red,
-/// because a probe that cannot reach its database must never exit zero.
 #[test]
 fn readyz_names_postgresql_when_the_database_is_down() {
     warm_binary();
@@ -91,14 +88,44 @@ fn readyz_names_postgresql_when_the_database_is_down() {
     );
     let output = readyz(&dsn, "127.0.0.1", dead_port());
     let stderr = stderr_of(&output);
-    assert!(
-        !output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(2),
         "--readyz must fail when PostgreSQL is down: stderr={stderr}"
     );
     assert!(
         stderr.contains("missing object") && stderr.contains("PostgreSQL as role_public_worker"),
         "a failed readiness probe must NAME the object that is down, and the DB is checked \
          first so it must be the DB that is named here: stderr={stderr}"
+    );
+}
+
+#[test]
+fn readyz_rejects_malformed_postgresql_dsn() {
+    warm_binary();
+    let output = readyz("postgres://[", "127.0.0.1", dead_port());
+    let stderr = stderr_of(&output);
+    assert!(
+        output.status.code() == Some(2) && stderr.contains("invalid IPv6 address"),
+        "--readyz must reject the malformed DSN at parsing: stderr={stderr}"
+    );
+}
+
+#[test]
+fn readyz_rejects_wrong_postgresql_role() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        return skip(
+            "readyz_rejects_wrong_postgresql_role",
+            "HUMAUX_TEST_PG_DSN is not set (a non-public fixture login is required)",
+        );
+    };
+    warm_binary();
+    let output = readyz(&dsn, "127.0.0.1", dead_port());
+    let stderr = stderr_of(&output);
+    assert!(
+        output.status.code() == Some(2)
+            && stderr.contains("role mismatch: expected current_user = \"role_public_worker\""),
+        "--readyz must reject the authenticated non-public role: stderr={stderr}"
     );
 }
 

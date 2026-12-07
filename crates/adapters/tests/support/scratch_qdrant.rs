@@ -2,7 +2,7 @@
 //!   loopback port, created and removed by its guard (ADR-0064 S3: the rebuild tests delete and recreate
 //!   collections, so they never run against the shared dev Qdrant).
 //! Depends-on: crates=[]; services=[subprocess(docker), HTTP(loopback)]; env=[]; modules=[]
-//! Called-by: [adapters::tests::rebuild, maintenance::tests::drill, maintenance::tests::measure,
+//! Called-by: [adapters::tests::facet_contract, adapters::tests::rebuild, adapters::tests::switch_user_private, maintenance::tests::drill, maintenance::tests::measure,
 //!   maintenance::tests::rebuild_cli]
 //! Invariants: [the image is the pinned qdrant/qdrant:v1.19.0 arm64 digest; the container is capped (512 MiB, one
 //!   CPU), publishes 6333 on 127.0.0.1 only and carries the label humaux.c37=scratch; the guard exists before

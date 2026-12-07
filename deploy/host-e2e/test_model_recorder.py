@@ -1,14 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import hashlib
 from http.client import HTTPConnection
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Barrier, Thread
 import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from lookup_witness import codex_result
 from model_recorder import CHAT, HOSTS, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery, startup_frames
 
 
@@ -18,8 +21,18 @@ RESULT = "synthetic context result"
 GEMINI_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
 
 
+class LookupWitnessTests(unittest.TestCase):
+    def test_codex_result_preserves_tool_text_across_observed_wrappers(self):
+        body = '{"items":[{"verification":"未核验"}]}'
+        for heading in ("", "Output:\n"):
+            with self.subTest(heading=heading):
+                self.assertEqual(codex_result(f"Wall time: 0.0885 seconds\n{heading}{body}"), body)
+        with self.assertRaisesRegex(ValueError, "Unrecognized Codex tool result wrapper"):
+            codex_result(f"Wall time: 0.0885 seconds\n{body}\nextra")
+
+
 def post(server, path, request, headers=None):
-    raw = (json.dumps(request, indent=2) + "\n").encode()
+    raw = request if isinstance(request, bytes) else (json.dumps(request, indent=2) + "\n").encode()
     client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     try:
         client.request("POST", path, raw, {
@@ -710,6 +723,7 @@ class HeaderBindingTest(unittest.TestCase):
         if cross_session:
             hook = {**hook, "host_session_sha256": self.sha("other-native-session")}
         self.write("", hook)
+        return hook
 
     def gemini(self, text=None, *, role="user"):
         return {"contents": [
@@ -729,19 +743,145 @@ class HeaderBindingTest(unittest.TestCase):
         ]}
         return CHAT, request, self.sha(self.chat_frame)
 
-    def record(self, *requests, token=None, path=GEMINI_PATH):
-        with Recorder(0, self.evidence, {"text": "synthetic"}, self.receipts,
-                      bind_host=self.launch["host"]) as server:
+    @contextmanager
+    def running_recorder(self, *, bind=True, scenario=None):
+        with Recorder(0, self.evidence, scenario or {"text": "synthetic"}, self.receipts,
+                      bind_host=self.launch["host"] if bind else None) as server:
             worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
             worker.start()
             try:
-                for request in requests:
-                    _, status, _, reply = post(server, path, request, {self.header: token or self.token})
-                    self.assertEqual(status, 200, reply)
+                yield server
             finally:
                 server.shutdown()
                 worker.join()
+
+    def record(self, *requests, token=None, path=GEMINI_PATH):
+        with self.running_recorder() as server:
+            for request in requests:
+                _, status, _, reply = post(server, path, request, {self.header: token or self.token})
+                self.assertEqual(status, 200, reply)
         return [json.loads(path.read_bytes()) for path in sorted(self.evidence.glob("*.json"))]
+
+    def test_concurrent_identical_gemini_requests_keep_their_launch(self):
+        path, request, frame_sha = self.gemini_binding()
+        for swap in (True, False):
+            with self.subTest(swap=swap), ExitStack() as stack:
+                servers, tokens, receipts, hooks = [], [], [], []
+                for sequence in (37, 38):
+                    root = Path(stack.enter_context(TemporaryDirectory()))
+                    self.receipts, self.evidence = root / "hooks.jsonl", root / "model"
+                    token, session, launch = (uuid4().hex for _ in range(3))
+                    self.launch.update(launch_sha256=self.sha(launch), bind_header_sha256=self.sha(token))
+                    hooks.append(self.register(host_session_sha256=self.sha(session), sequence=sequence,
+                                               bind_frame_sha256=frame_sha))
+                    servers.append(stack.enter_context(self.running_recorder()))
+                    receipts.append(self.receipts)
+                    tokens.append(token)
+
+                start = Barrier(2, timeout=5)
+
+                def send(arm):
+                    start.wait()
+                    return post(servers[arm], path, request, {self.header: tokens[1 - arm if swap else arm]})
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = list(pool.map(send, range(2)))
+                self.assertEqual(replies[0][0], replies[1][0])
+                for arm, (raw, status, media, reply) in enumerate(replies):
+                    self.assertEqual((status, media), (200, "text/event-stream"), reply)
+                    first_path, = servers[arm].evidence.glob("*.json")
+                    first = json.loads(first_path.read_bytes())
+                    delivery, hook = first["startup_delivery"], hooks[arm]
+                    self.assertEqual(delivery["status"], "unknown_hook" if swap else "observed",
+                                     f"exchanged launch token accepted on arm {arm}" if swap else f"arm {arm}")
+                    self.assertEqual((first["turn"], first["body_sha256"]), (1, hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(first["bind_header_sha256"], [self.sha(tokens[1 - arm if swap else arm])])
+                    markers = list(receipts[arm].parent.glob("*.observed"))
+                    if swap:
+                        self.assertEqual(markers, [])
+                    else:
+                        keys = ("launch_sha256", "host_session_sha256", "sequence", "context_generation")
+                        self.assertEqual(tuple(delivery[key] for key in keys), tuple(hook[key] for key in keys))
+                        self.assertEqual([marker.name for marker in markers],
+                                         [f"hooks.jsonl.{hook['host_session_sha256']}.{hook['sequence']}.observed"])
+
+    def codex_binding(self):
+        request = json.loads(CODEX_REQUEST.read_bytes())
+        session = uuid4().hex
+        frame = '\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n'
+        item = {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": frame}]}
+        self.write("", {"host": "H-02", "source": "startup", "status": "included", "sequence": 37,
+                        "launch_sha256": self.launch["launch_sha256"], "host_session_sha256": self.sha(session),
+                        "hook_finished_unix_ns": 1, "additional_context_sha256": self.sha(frame)})
+        frameless = {**request, "prompt_cache_key": session}
+        return frameless, {**frameless, "input": [item, *request["input"]]}
+
+    def test_first_generation_failure_or_missing_frame_prevents_later_signature(self):
+        cases = [(path, first) for path in (RESPONSES, GEMINI_PATH)
+                 for first in ("malformed", "frameless", "clean")]
+        cases.extend([(RESPONSES, "duplicate-field"), (RESPONSES, "generation-refused"),
+                      (GEMINI_PATH, "unclassified-post"), (GEMINI_PATH, "other-model-protocol")])
+        for path, first_kind in cases:
+            with self.subTest(path=path, first=first_kind), TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.receipts, self.evidence = root / "hooks.jsonl", root / "model"
+                bind = path == GEMINI_PATH
+                if bind:
+                    self.register()
+                    frameless, valid = self.gemini("task"), self.gemini()
+                else:
+                    frameless, valid = self.codex_binding()
+                scenario = {"text": "synthetic"}
+                first_path = path
+                first, status, delivery = frameless, 200, "mismatch"
+                if first_kind == "malformed":
+                    first, status, delivery = b"{", 400, "unknown_hook"
+                elif first_kind == "duplicate-field":
+                    first = b'{"prompt_cache_key":"ambiguous",' + json.dumps(valid).encode()[1:]
+                    status, delivery = 400, "unknown_hook"
+                elif first_kind == "generation-refused":
+                    scenario["tool"] = {"name": "absent_from_catalog", "arguments": {}}
+                    status = 422
+                elif first_kind == "unclassified-post":
+                    first_path, status, delivery = "/unclassified", 404, "unknown_hook"
+                elif first_kind == "other-model-protocol":
+                    first_path, first, delivery = RESPONSES, {**valid, "model": "fixture"}, "unknown_hook"
+                elif first_kind == "clean":
+                    first, delivery = valid, "observed"
+                headers = {self.header: self.token} if bind else None
+                with self.running_recorder(bind=bind, scenario=scenario) as server:
+                    client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        client.request("GET", "/v1/models")
+                        discovery = client.getresponse()
+                        self.assertEqual(discovery.status, 200, discovery.read())
+                    finally:
+                        client.close()
+                    _, first_status, _, reply = post(server, first_path, first, headers)
+                    raw, second_status, media, second_reply = post(server, path, valid, headers)
+                records = sorted(self.evidence.glob("*.json"))
+                self.assertEqual(len(records), 3, "the first generation attempt must be recorded")
+                auxiliary, attempt, later = (json.loads(p.read_bytes()) for p in records)
+                self.assertNotIn("startup_delivery", later, "a later generation request received a startup signature")
+                self.assertEqual(first_status, status, reply)
+                self.assertEqual((second_status, media), (200, "text/event-stream"), second_reply)
+                self.assertIsNone(auxiliary["turn"])
+                self.assertNotIn("startup_delivery", auxiliary)
+                self.assertEqual(attempt["startup_delivery"]["status"], delivery)
+                self.assertEqual(later["body_sha256"], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(len(list(root.glob("*.observed"))), int(first_kind == "clean"))
+
+    def test_duplicate_launch_headers_cannot_be_resolved_by_the_next_request(self):
+        self.register()
+        with self.running_recorder() as server:
+            headers = {self.header: self.token, self.header.lower(): self.token}
+            self.assertEqual(post(server, GEMINI_PATH, self.gemini(), headers)[1], 200)
+            self.assertEqual(post(server, GEMINI_PATH, self.gemini(), {self.header: self.token})[1], 200)
+        first, second = (json.loads(p.read_bytes()) for p in sorted(self.evidence.glob("*.json")))
+        self.assertEqual(first["bind_header_sha256"], [self.header_sha, self.header_sha])
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+        self.assertNotIn("startup_delivery", second)
+        self.assertFalse(list(self.receipts.parent.glob("*.observed")))
 
     def test_gemini_issued_first_request_is_observed_and_header_is_hashed(self):
         path, request, frame_sha = self.gemini_binding()

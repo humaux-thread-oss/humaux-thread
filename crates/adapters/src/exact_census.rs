@@ -10,39 +10,7 @@
 //!   RLS, and the census never learns why]
 //! Spec: Baseline §22.4; §22.1; §23.4; §23.1; §60; ADR-0062 D-K; ADR-0067 D-G, D-J2; ADR-0078 D-D; ADR-0110 D-F
 //!
-//! Split of responsibilities (frozen by the pure crates' own docs):
-//! - `retrieval::predicate_registry` validates rows but "does not import sqlx or issue any
-//!   query itself" — the census IO lives here.
-//! - `retrieval::planner::decide` adjudicates §22.4 triggers 1–3 (no registry row / columns
-//!   unindexed / scope not enumerable) from two caller-supplied probe snapshots — produced
-//!   here by [`probe_predicate_inputs`].
-//! - This module observes only trigger 4 (the census itself failing) plus the §22.1 readout
-//!   when it succeeds; `classify()` stays the sole class constructor.
-//!
-//! §22.1's three disciplines, each landing on one concrete choice below:
-//! - "`total` 必须来自 `SELECT count(*) FROM <enumerable_scope> AND <sql_predicate>`，与返回
-//!   项取**同一事务快照**" ⇒ one `REPEATABLE READ` transaction for all three statements
-//!   (`context_repo::fetch_frozen`'s recipe).
-//! - "禁止用召回条数冒充 `total`" ⇒ `total` is its own `count(*)`, never derived from the
-//!   returned id list; `ExactEnumeration::new` additionally rejects any overrun.
-//! - "`excluded_secret` … > 0 时 `coverage` 相应扣减，不许静默少给" ⇒ secret-linked rows stay
-//!   in `total`, leave `returned`, and are counted by their own third statement.
-//!
-//! §23.4's deletion-tour requirement ("被 tombstone 的那 10 条一次都不许出现在 `items` 里 ——
-//! 包括第 5 步物理 purge 还没跑的那些采样点") is why every statement carries the tombstone
-//! overlay: a memory whose evidence's stream entry is `TOMBSTONED` leaves the EXACT channel
-//! (denominator *and* items) the moment `retention::tombstone` commits — same one-predicate-
-//! two-faces overlay §23.1② freezes, joined here via `private.memory_evidence` →
-//! `ops.outbox(evidence_id → stream_seq)` → `projection.stream_log(state)` under the caller's
-//! [`StreamKey`] (`ops.outbox` is written in the same transaction as the seq issuance, §60, so
-//! the mapping shares the write's atomicity).
-//!
-//! ADR-0110 D-F project axis: `project_id: Some(p)` narrows the universe of the count, the items and the secret
-//! statements to memories with a live link to `p`, decided only by `private.memory_in_project` (migration 0282,
-//! invoker rights, `role_gateway` EXECUTE), so the M29 reader arm stays the single read path (xtask
-//! `m29_attribution_reader`, G-M29-7). A memory with no live link at all is outside every project universe: it is
-//! neither counted nor returned, and never guessed into one (N09 R3). The candidate pass does not carry the axis; the
-//! three readout statements decide membership from one shared text.
+//! §23.4: apply the same tombstone overlay to the denominator and items so deletion is visible before physical purge.
 
 use std::collections::BTreeSet;
 
@@ -66,10 +34,7 @@ use humaux_application::recall_read::NoteEnumerationFilter;
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
-/// The `FROM` face of an `enumerable_scope` fragment, split into probe-able parts.
-/// `None` = the fragment does not parse as `schema.table WHERE …` — which is §22.4 trigger 3's
-/// shape (a mixed/foreign-domain scope has no single probe-able table), so the caller simply
-/// leaves it out of `enumerable_scopes` and `decide()` refuses it.
+/// §22.4 trigger 3: a mixed scope has no single table whose indexes can be probed.
 fn scope_table(scope: &str) -> Option<(&str, &str)> {
     let from = scope.split(" WHERE ").next()?.trim();
     let (schema, table) = from.split_once('.')?;
@@ -81,18 +46,7 @@ fn scope_table(scope: &str) -> Option<(&str, &str)> {
     (ident(schema) && ident(table)).then_some((schema, table))
 }
 
-/// Builds `decide()`'s two probe snapshots (§20.2 rule 3, both conjuncts) for one candidate
-/// predicate — probed from the live catalogs, never hardcoded (ADR-0006's probing discipline).
-///
-/// A required column counts as indexed if some index on the scope table carries it either as
-/// a key column **or** inside its partial-index predicate: `migrations/0078`'s
-/// `idx_memory_records_rejected_decisions_v1` puts `memory_type`/`superseded_at` in the
-/// `WHERE` clause and only `visibility_workspace_id` in the key — an indkey-only probe would
-/// report the registry's own seeded predicate unenumerable (a probe that fails its one real
-/// positive is measuring nothing).
-///
-/// # Errors
-/// [`ErrorCode::Internal`] when the catalog probe itself cannot run.
+/// ADR-0006 / §20.2: probe partial predicates too because a required column can be indexed in the WHERE clause.
 pub async fn probe_predicate_inputs(
     pool: &RuntimeDbPool,
     entry: &PredicateEntry,
@@ -154,23 +108,14 @@ pub async fn probe_predicate_inputs(
     Ok((indexed, scopes))
 }
 
-/// [`exact_enumerate`]'s return: the census verdict plus the returned item ids (sorted by
-/// `memory_id` — a deterministic order so two runs over the same snapshot compare bytewise).
+/// §22.1: order item IDs deterministically so equal snapshots compare bytewise.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExactCensusOutcome {
     pub census: CensusResult,
-    /// Empty whenever `census` is not `enumerated` — a failed census returns no items
-    /// (§22.4: the count that survives is `known_lower_bound`, carried inside the
-    /// enumeration when one exists, never a bare id list).
     pub returned_ids: Vec<Uuid>,
 }
 
-/// §23.1② overlay, EXACT-channel face (see module doc): scoped to one [`StreamKey`] via `$3..$7` (the registry's
-/// post-0079 `enumerable_scope` already claims `$1` = tenant and `$2` = workspace).
-///
-/// ADR-0071 D-A: uncorrelated — the stream's tombstoned memories are one set the planner hashes once (`NOT IN` over a
-/// `NOT NULL` key is the exact anti-join); `ob.tenant_id = $1` holds because the scope fixes
-/// `memory_records.tenant_id = $1`. Bounded by the stream, which the census scans whole anyway.
+/// ADR-0071 D-A: use the stream's tombstoned IDs as one uncorrelated set over a non-null key.
 const NOT_TOMBSTONED: &str = "memory_records.memory_id NOT IN ( \
    SELECT me.memory_id FROM private.memory_evidence me \
    JOIN ops.outbox ob ON ob.evidence_id = me.evidence_id AND ob.tenant_id = $1 \
@@ -180,24 +125,13 @@ const NOT_TOMBSTONED: &str = "memory_records.memory_id NOT IN ( \
     AND sl.commit_seq = ob.commit_seq \
    WHERE sl.state = 'TOMBSTONED')";
 
-/// The registry path's lifecycle: final materialization only exposes active, unsuperseded memory rows, and EXACT must
-/// not report identifiers that the read path will reject after this snapshot. Bound through the same
-/// [`Lifecycle::sql`] fragment as `memory.enumerate`'s selection (ADR-0067 D-J2), with the archive axis not
-/// consulted, exactly as the pre-40c-2 `status = 'active' AND superseded_by IS NULL` text.
+/// ADR-0067 D-J2: match final materialization's lifecycle so EXACT never counts rows it cannot materialize.
 const ACTIVE_FINAL: Lifecycle = Lifecycle::ACTIVE_FINAL;
 
-/// The candidate universe has already passed read_gate's sole source-visibility authority.
 const AUTHORIZED_CANDIDATE: &str = "memory_records.memory_id = ANY($8)";
 
-/// §6.1.3 (ADR-0028 D-D) subject axis, EXACT-channel face: the bound uuid being NULL means
-/// "not subject-scoped". `{n}` is the placeholder number, filled by [`subject_scoped`] — the
-/// candidate statement binds it as `$8` and the three readout statements as `$9`, so the
-/// one fragment cannot hardcode a single `$k` (a mismatch there would silently compare the
-/// subject id against an id array).
-///
-/// It rides inside the census's own WHERE, never as a post-filter, for the same reason
-/// `context_repo`'s manifest query carries it inline: a subject-scoped page whose denominator
-/// was counted unscoped would report a `coverage` for a universe it never enumerated.
+// NULL subject=不限制；非 NULL 为 EXACT 轴过滤（§6.1.3 / ADR-0028）
+/// §22.1 / ADR-0028 D-D: apply the subject filter before counting so the coverage uses the scoped denominator.
 const SUBJECT_SCOPED: &str = "(${n}::uuid IS NULL OR EXISTS ( \
    SELECT 1 FROM private.memory_subjects ms \
    WHERE ms.tenant_id = memory_records.tenant_id \
@@ -207,24 +141,16 @@ fn subject_scoped(placeholder: u8) -> String {
     SUBJECT_SCOPED.replace("{n}", &placeholder.to_string())
 }
 
-/// ADR-0062 D-K segment axis, EXACT-channel face: a later manifest segment of `memory.enumerate` counts only
-/// `memory_id < bound` (NULL = the first segment, the whole universe). Same placeholder rule as [`SUBJECT_SCOPED`]:
-/// the candidate statement binds it as `$9`, the three readout statements as `$10`.
+/// ADR-0062 D-K: count below the manifest segment bound so continuation pages report their own universe.
 const BEFORE_BOUNDED: &str = "(${n}::uuid IS NULL OR memory_records.memory_id < ${n})";
 
 fn before_bounded(placeholder: u8) -> String {
     BEFORE_BOUNDED.replace("{n}", &placeholder.to_string())
 }
 
-/// ADR-0110 D-F project axis, EXACT-channel face: the one place in the workspace's census code that names
-/// `private.memory_in_project` (migration 0282), which reads the live attribution view, so a revoked link is outside
-/// the project universe and the M29 reader arm stays the single read path. `$1` is the tenant (the
-/// `enumerable_scope` contract); `{n}` is the project placeholder, filled by [`project_scoped`].
 const IN_PROJECT: &str = "private.memory_in_project($1, memory_records.memory_id, ${n}::uuid)";
 
-/// ` AND ` + [`IN_PROJECT`] for a project-scoped call and the empty string otherwise. Unlike the `NULL`-guarded
-/// axes above, an absent project leaves no placeholder in the text, so a project-less census runs byte for byte the
-/// SQL it ran before ADR-0110 D-F; statement and bind agree through [`bind_project`].
+/// ADR-0110 D-F: omit both placeholder and bind when no project is named to preserve the unscoped SQL.
 fn project_scoped(project: Option<ProjectId>, placeholder: u8) -> String {
     project.map_or_else(String::new, |_| {
         format!(
@@ -234,8 +160,6 @@ fn project_scoped(project: Option<ProjectId>, placeholder: u8) -> String {
     })
 }
 
-/// Binds [`project_scoped`]'s one value after whatever `query` already bound; `None` binds nothing, because the
-/// statement then has no placeholder for it.
 fn bind_project<'q>(
     query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     project: Option<ProjectId>,
@@ -246,18 +170,13 @@ fn bind_project<'q>(
     }
 }
 
-/// ADR-0067 D-G note axes, both faces: `note_kind` ∈ the bound `text[]` of wire strings, then `occurred_at` in the
-/// half-open window `[since, until)`. A NULL bind means "axis absent"; a row with NULL `occurred_at` fails either bound
-/// (`NULL >= x` is not true), so it is outside every bounded window. Same placeholder rule as [`SUBJECT_SCOPED`].
+/// ADR-0067 D-G: SQL NULL occurrence times fall outside every bounded window.
 const NOTE_KIND_IN: &str = "(${n}::text[] IS NULL OR memory_records.note_kind = ANY(${n}))";
 const OCCURRED_SINCE: &str = "(${n}::timestamptz IS NULL OR memory_records.occurred_at >= ${n})";
 const OCCURRED_UNTIL: &str = "(${n}::timestamptz IS NULL OR memory_records.occurred_at < ${n})";
-/// ADR-0067 D-J2: an exact match on the version's note (NULL = any note or none).
 const NOTE_ID_IS: &str = "(${n}::uuid IS NULL OR memory_records.note_id = ${n})";
 
-/// The note-axis conjuncts on placeholders `first ..= first + 5` — kinds, since, until, note_id, then the D-J2
-/// lifecycle's statuses and archive mode ([`Lifecycle::sql`]) — the one text both `context_repo`'s manifest candidate
-/// query and every census statement run (§22.1 one predicate, two faces). [`bind_note_axes`] binds them in this order.
+/// §22.1: build one predicate for the candidate and census statements so both faces use the same note bounds.
 pub(crate) fn note_axes(first: u8) -> String {
     format!(
         "{} AND {} AND {} AND {} AND {}",
@@ -269,7 +188,6 @@ pub(crate) fn note_axes(first: u8) -> String {
     )
 }
 
-/// Binds [`note_axes`]' six values, in its placeholder order, after whatever `query` already bound.
 pub(crate) fn bind_note_axes<'q>(
     query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     notes: &NoteEnumerationFilter,
@@ -283,17 +201,12 @@ pub(crate) fn bind_note_axes<'q>(
         .bind(notes.lifecycle.archive_wire())
 }
 
-/// §18/§22.1 `SECRET_MATERIAL` linkage: a memory whose evidence chain carries secret material
-/// is excluded from `returned` and counted by `excluded_secret`. ADR-0071 D-A: an uncorrelated set (hashed once),
-/// bounded by the authorized ids `$8` every readout statement binds; `memory_evidence.memory_id` is `NOT NULL`, so
-/// `NOT ( … IN … )` is the exact negation.
+/// §18 / §22.1: secret-linked rows stay in `total` and leave `returned` so the coverage deduction is explicit.
 const SECRET_LINKED: &str = "memory_records.memory_id IN ( \
    SELECT me2.memory_id FROM private.memory_evidence me2 \
    JOIN private.evidence_objects eo ON eo.evidence_id = me2.evidence_id \
    WHERE me2.memory_id = ANY($8) AND eo.data_class = 'SECRET_MATERIAL')";
 
-/// The readout statements' binds: `$1..$7` tenant, workspace, stream key; `$8` authorized ids; `$9` subject; `$10`
-/// segment bound; `$11..$16` [`note_axes`]; `$17` the project, only when the call names one ([`project_scoped`]).
 fn bind_readout<'q>(
     sql: &'q str,
     args: &CensusArgs<'q>,
@@ -335,9 +248,6 @@ struct CensusArgs<'a> {
     project_id: Option<ProjectId>,
 }
 
-// ponytail: the candidate pass carries no project axis (the three readout statements decide membership), so a
-// project-scoped call still gates the whole stream's candidates through `readable_memory_ids`; bind the axis here
-// too if E-M13-1 shows that pass over budget (ADR-0110 D-F)
 struct CandidateQuery<'a> {
     authorization: &'a AuthorizationScope,
     workspace_id: WorkspaceId,
@@ -354,8 +264,6 @@ async fn authorized_candidate_ids(
     txn: &mut Txn<'_>,
     query: &CandidateQuery<'_>,
 ) -> Result<Vec<Uuid>, ErrorCode> {
-    // $1 tenant, $2 workspace, $3..$7 stream key, $8 subject, $9 segment bound, $10..$15 `note_axes` (kinds, since,
-    // until, note_id, then the ADR-0067 D-J2 lifecycle's statuses and archive mode).
     let candidates_sql = format!(
         "SELECT memory_id FROM {} AND ({}) AND {NOT_TOMBSTONED} AND {} AND {} \
          AND {} ORDER BY memory_id",
@@ -402,8 +310,7 @@ async fn authorized_candidate_ids(
     Ok(authorized_ids)
 }
 
-/// The three readout statements of one census run. Each is built from the one `axes` text, so the count, the items
-/// and the secret count cannot disagree on the universe they describe (§22.1 one predicate, several faces).
+/// §22.1: share the axes text so total, items and secret deductions describe one universe.
 struct ReadoutSql {
     total: String,
     ids: String,
@@ -411,8 +318,6 @@ struct ReadoutSql {
 }
 
 fn readout_sql(scope: &str, predicate: &str, project: Option<ProjectId>) -> ReadoutSql {
-    // `bind_readout`'s map: `$9` subject, `$10` segment bound, `$11..$16` `note_axes` (incl. the D-J2 lifecycle), then
-    // `$17` the project when the call names one (ADR-0110 D-F).
     let axes = format!(
         "{} AND {} AND {}{}",
         subject_scoped(9),
@@ -462,55 +367,25 @@ async fn census_readout(
     Ok((total, ids, excluded_secret))
 }
 
-/// One §22.1 census run's inputs, independent of where the `enumerable_scope` /
-/// `sql_predicate` fragments came from.
-///
-/// Both fragments are interpolated, not bound, so both callers must supply server-owned text —
-/// a `control.retrieval_predicates` row (§50 typed config, CHECK-constrained, the
-/// [`exact_enumerate`] path) or a `const` next to the query whose denominator it describes
-/// (`read_gate`'s trusted `memory.enumerate` route, whose predicate id is frozen in
-/// `domain::selection` and never reaches §20.2's surface-pattern planner). Caller input must
-/// never reach these two fields.
+/// §50: only server-owned SQL fragments may reach these fields because the census interpolates them.
 pub struct CensusInputs<'a> {
-    /// §22.0: the identity that rides on the wire with the readout; blank is unconstructible.
+    // 随 readout 上线的身份；空串不可构造（§22.0）
     pub predicate_id: &'a str,
-    /// §22.1 "计 total 的 FROM + 租户过滤" — `$1` = tenant, `$2` = workspace.
     pub enumerable_scope: &'a str,
     pub sql_predicate: &'a str,
-    /// Already narrowed to `workspace` by the caller; re-checked against `stream` below.
     pub authorization: &'a AuthorizationScope,
     pub workspace: WorkspaceId,
     pub stream: &'a StreamKey,
-    /// §6.1.3 (ADR-0028 D-D): restrict the universe to memories linked to this subject.
     pub subject_id: Option<Uuid>,
-    /// ADR-0062 D-K: restrict the universe to `memory_id < before_id` (a later manifest segment); `None` = whole.
     pub before_id: Option<Uuid>,
-    /// ADR-0067 D-G / D-J2: the note axes (kinds, `occurred_at` window, note) and the lifecycle selection, bound on
-    /// every statement; the default is "no note axis" under [`Lifecycle::CURRENT`].
     pub notes: &'a NoteEnumerationFilter,
-    /// ADR-0110 D-F: restrict the universe to memories with a live link to this project, decided by
-    /// `private.memory_in_project` on the count, items and secret statements alike; `None` = no project axis and the
-    /// pre-D-F SQL text.
     pub project_id: Option<ProjectId>,
-    /// ADR-0071 D-C: the shared final gate's `can_read` set, computed in this snapshot over a superset of this census's
-    /// candidates (`memory.enumerate`'s mint: same scope and predicate without the stream overlay). The census narrows
-    /// its own candidates by membership; `None` = run [`readable_memory_ids`] here. A candidate outside the set is
-    /// dropped, so a mismatch shrinks the census and fails the mint's set-equality cross-check, never widens it.
+    /// ADR-0071 D-C: intersect with the shared gate's authorized IDs so a mismatch cannot widen the census.
     pub readable: Option<&'a GateReadable>,
 }
 
-/// §22.1 census inside a transaction the caller owns (isolation level and the RLS GUCs are
-/// already installed — this function must run in the SAME snapshot as the items the readout
-/// describes, which is the whole point of it not opening its own transaction).
-///
-/// Every statement runs inside a `SAVEPOINT`: a statement-level failure (§22.4 trigger 4)
-/// aborts only the nested transaction, so the caller's outer transaction — which still has a
-/// page, bodies and a ledger to read in this snapshot — survives to return a degraded
-/// envelope instead of a transport error.
-///
-/// # Errors
-/// [`ErrorCode::Forbidden`] when `stream` is not the caller's own workspace stream.
-/// [`ErrorCode::Internal`] only when the savepoint itself cannot be opened or released.
+/// §22.1: use the caller's snapshot and RLS context so the census describes the same items.
+/// §22.4: isolate statement failures with a savepoint so the caller can still return a degraded envelope.
 pub(crate) async fn census_in_txn(
     txn: &mut Txn<'_>,
     inputs: &CensusInputs<'_>,
@@ -529,8 +404,6 @@ pub(crate) async fn census_in_txn(
             sp.commit().await.map_err(|_| ErrorCode::Internal)?;
             Ok(readout)
         }
-        // The savepoint is rolled back (not committed) so the outer transaction is usable
-        // again even when the failing statement aborted this nested one.
         Err(()) => {
             let _ = sp.rollback().await;
             Ok(ExactCensusOutcome {
@@ -541,8 +414,6 @@ pub(crate) async fn census_in_txn(
     }
 }
 
-/// The three §22.1 statements plus the authorized-candidate narrowing. `Err(())` = §22.4
-/// trigger 4 (this census cannot be established), never a transport error to propagate.
 async fn census_readout_in_savepoint(
     sp: &mut Txn<'_>,
     inputs: &CensusInputs<'_>,
@@ -576,13 +447,9 @@ async fn census_readout_in_savepoint(
             .await
             .map_err(|_| ())?;
 
-    // Negative counts cannot come out of count(*); the casts below are shape-only.
     let total = u64::try_from(total).map_err(|_| ())?;
     let excluded = u64::try_from(excluded_secret).map_err(|_| ())?;
     let returned = ids.len() as u64;
-    // The constructor refusing our own readout means the three statements disagree beyond what
-    // one snapshot allows — that *is* a failed census (§22.4 trigger 4), not a transport error.
-    // ponytail: unresolved count not reported until the recall.list(project) wire card names its field (ADR-0110 D-F)
     let enumeration =
         ExactEnumeration::new(inputs.predicate_id, total, returned, excluded).map_err(|_| ())?;
     Ok(ExactCensusOutcome {
@@ -591,14 +458,6 @@ async fn census_readout_in_savepoint(
     })
 }
 
-/// Runs the §22.1 census for one already-established registry predicate (the caller has run
-/// [`probe_predicate_inputs`] → `decide()` and got `PlannerDecision::Enumerate`; running this
-/// for an unestablished predicate measures nothing the classifier will ever consume).
-///
-/// This is [`exact_enumerate_in_project`] with no project axis; see there for the transaction and error contract.
-///
-/// # Errors
-/// As [`exact_enumerate_in_project`].
 pub async fn exact_enumerate(
     pool: &RuntimeDbPool,
     entry: &PredicateEntry,
@@ -617,29 +476,9 @@ pub async fn exact_enumerate(
     .await
 }
 
-/// [`exact_enumerate`] with the ADR-0110 D-F project axis: `Some(project)` counts and returns only the memories of the
-/// registry universe that have a live link to `project` (`private.memory_in_project`), on the count and the items
-/// statements of the same snapshot, so `returned_ids` is a subset of the counted `total` universe by construction
-/// (§22.1 one predicate, two faces). A memory with no live link is outside every project universe and is neither
-/// counted nor returned. `None` is the project-less census, whose SQL and results are those of [`exact_enumerate`].
-///
-/// One `REPEATABLE READ READ ONLY` transaction first establishes the raw scope/predicate
-/// candidate ids, passes them through `read_gate::readable_memory_ids` (the sole backing
-/// source-visibility authority), then performs independent total, returned-id, and
-/// excluded-secret statements over the resulting authorized candidate universe.
-///
-/// The registry fragments (`enumerable_scope` / `sql_predicate`) are interpolated, not bound:
-/// they are §50 typed config from `control.retrieval_predicates` (operator-written,
-/// fail-loud-validated, CHECK-constrained), not caller input — same trust boundary as the
-/// migration files themselves. The project id is bound, never interpolated.
-///
-/// # Errors
-/// [`ErrorCode::Internal`] only when the transaction itself cannot be opened/committed. A
-/// statement-level failure inside the census (e.g. a predicate referencing a column the
-/// snapshot does not have) is §22.4 trigger 4 — returned as `Ok` with
-/// [`CensusResult::failed`], so `classify()` renders it `cannot_establish/census_failed`
-/// instead of this adapter swallowing the verdict into a transport error. A project the caller cannot see yields
-/// `total` 0, not an error.
+/// ADR-0110 D-F: the project predicate narrows the shared snapshot so returned IDs remain inside the counted universe.
+/// §50: interpolate only registry-owned SQL fragments and bind caller-supplied project IDs.
+/// §22.4: census statement failures become a verdict so only transaction failures reach the caller as `Internal`.
 pub async fn exact_enumerate_in_project(
     pool: &RuntimeDbPool,
     entry: &PredicateEntry,
@@ -651,14 +490,13 @@ pub async fn exact_enumerate_in_project(
     let authorization = authorization.narrow(requested_workspace)?;
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(|_| ErrorCode::Internal)?;
-    // 必须是本事务第一条语句：隔离级在第一个取快照的语句之后就改不了了（context_repo 同款）。
+    // §22.1: set isolation before the first snapshot because PostgreSQL rejects a later change.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *txn)
         .await
         .map_err(|_| ErrorCode::Internal)?;
     set_authorization_local(&mut txn, &authorization).await?;
 
-    // ADR-0067 D-J2: the registry path keeps `ACTIVE_FINAL` and no note axis.
     let registry_axes = NoteEnumerationFilter {
         lifecycle: ACTIVE_FINAL,
         ..NoteEnumerationFilter::default()
@@ -686,7 +524,6 @@ pub async fn exact_enumerate_in_project(
             Ok(outcome)
         }
         Err(error) => {
-            // Commit rather than roll back: the transaction only read.
             let _ = txn.commit().await;
             Err(error)
         }
@@ -703,8 +540,6 @@ mod tests {
     const SCOPE: &str = "private.memory_records WHERE memory_records.tenant_id = $1";
     const CALL: &str = "private.memory_in_project($1, memory_records.memory_id, $17::uuid)";
 
-    /// ADR-0110 D-F: a project-less census runs the SQL it ran before the project axis existed. The expected text is
-    /// that earlier recipe spelled out, so touching the `None` path (a placeholder, a guard, a space) is red.
     #[test]
     fn project_less_readout_sql_is_the_pre_d_f_text() {
         let subject = format!(
@@ -729,8 +564,6 @@ mod tests {
         assert_eq!(project_scoped(None, 17), "");
     }
 
-    /// ADR-0110 D-F: the count, the items and the secret statements carry the identical project conjunct (so items stay
-    /// inside the counted universe), and it names the predicate, never the attribution table or its live view.
     #[test]
     fn project_axis_is_one_predicate_call_on_all_three_statements() {
         let project = ProjectId::new();
@@ -755,8 +588,6 @@ mod tests {
             scope_table("private.memory_records WHERE visibility_workspace_id = $1"),
             Some(("private", "memory_records"))
         );
-        // §22.4 trigger 3's shape: a mixed private+public enumeration has no single probe-able
-        // table face — the parser refuses, so `decide()` never sees it as established.
         assert_eq!(
             scope_table("private.memory_records JOIN public.pool USING (x) WHERE y = $1"),
             None

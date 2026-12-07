@@ -38,7 +38,7 @@ def result_texts(payload):
 
 
 def codex_result(payload):
-    match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{4} seconds\nOutput:\n([^\r\n]+)", payload)
+    match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{4} seconds\n(?:Output:\n)?([^\r\n]+)", payload)
              if isinstance(payload, str) else None)
     require(match is not None, "Unrecognized Codex tool result wrapper")
     return match.group(1)
@@ -129,8 +129,10 @@ def correlate(evidence, publication):
             candidates = result_texts(payload)
     matched = [value for value in candidates if sha(value) == publication["result_sha256"]]
     require(len(matched) == 1, "Tool role must contain the exact Gateway result once")
-    require(bool(json.loads(matched[0])["items"]), "The result must contain eligible experience")
-    return call, second, binding, payload
+    items = json.loads(matched[0])["items"]
+    require(isinstance(items, list) and len(items) == publication["items"],
+            "Host item count differs from the Gateway publication")
+    return call, second, binding, payload, items
 
 
 def count_tokens(tool, payload):
@@ -162,7 +164,12 @@ def run(args):
     bound = publication["server_token_bound"]
     require(type(bound) is int and bound > 0 and publication["items"] > 0,
             "Gateway witness requires a positive debit")
-    call, request, binding, payload = correlate(args.evidence, publication)
+    call, request, binding, payload, items = correlate(args.evidence, publication)
+    expected_digest = None
+    if args.expected_items is not None:
+        expected_bytes = args.expected_items.read_bytes()
+        require(items == json.loads(expected_bytes), "Host items differ from the synthetic fixture")
+        expected_digest = hashlib.sha256(expected_bytes).hexdigest()
     mode = request["lookup_witness"]["mode"]
     if binding is not None:
         require(binding["host_build"] == args.host_build, "Pinned host build differs")
@@ -181,6 +188,7 @@ def run(args):
         "model_request_sha256": request["body_sha256"],
         "model": request["lookup_witness"]["model"],
         "gateway": publication,
+        "expected_items_sha256": expected_digest,
         "renderer": f"openai-harmony=={EXPECTED_TOKENIZER}/HarmonyGptOss",
         "model_tool_frame_sha256": frame_digest,
         "actual_tokens": tokens,
@@ -197,6 +205,8 @@ def main():
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--gateway-receipts", type=Path, required=True)
+    parser.add_argument("--expected-items", type=Path,
+                        help="assert the exact items expected from the synthetic fixture")
     parser.add_argument("--host-build", required=True)
     parser.add_argument("--task", required=True)
     args = parser.parse_args()

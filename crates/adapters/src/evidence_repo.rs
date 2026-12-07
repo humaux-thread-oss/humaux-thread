@@ -1,7 +1,7 @@
 //! `adapters::evidence_repo` — the sole `INSERT INTO private.evidence_objects` door (M07 D9, gate G-M07-1): one `evidence_kind = 'EVENT'`
 //!   identity row, written in the caller's transaction.
-//! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) w=[private.events, private.evidence_objects, private.evidence_sources, private.evidence_task_runs]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::coord_repo, domain::dataclass, domain::evidence, domain::identity, domain::ids, domain::source]
-//! Called-by: [adapters::context_repo, adapters::coord_task_repo, adapters::remember]
+//! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) r=[private.evidence_objects, private.memory_evidence] w=[private.events, private.evidence_objects, private.evidence_sources, private.evidence_task_runs, private.observations]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::coord_repo, domain::dataclass, domain::evidence, domain::identity, domain::ids, domain::source]
+//! Called-by: [adapters::context_repo, adapters::coord_task_repo, adapters::distill_repo, adapters::remember]
 //! Invariants: [every non-test Evidence INSERT in the workspace is this one statement (xtask architecture-check G-M07-1, counted `== 1`); the
 //!   statement runs inside the caller's transaction and never commits, so a caller's rollback discards the row; `evidence_id` and `created_at`
 //!   are the table's own defaults, never bound; the digest comes from an `EvidencePayloadSha256`, so no caller can hand in bytes that
@@ -22,6 +22,61 @@ use humaux_domain::ids::TenantId;
 use humaux_domain::source::SourceIdentity;
 
 use crate::coord_repo::VerifiedTaskRun;
+
+pub(crate) enum ObservationOutput {
+    Memory(Uuid),
+    RejectedCandidate(Uuid),
+}
+
+pub(crate) struct NewObservation<'a> {
+    pub tenant_id: Uuid,
+    pub evidence_id: Uuid,
+    pub processing_run_id: Uuid,
+    pub source_revision: &'a [u8],
+    pub processor: &'a str,
+    pub model: &'a str,
+    pub content: &'a serde_json::Value,
+    pub raw_payload: &'a [u8],
+    pub output: ObservationOutput,
+}
+
+pub(crate) async fn insert_observation_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    new: NewObservation<'_>,
+) -> Result<bool, sqlx::Error> {
+    let (memory_id, rejected_candidate_id) = match new.output {
+        ObservationOutput::Memory(id) => (Some(id), None),
+        ObservationOutput::RejectedCandidate(id) => (None, Some(id)),
+    };
+    let result = sqlx::query(
+        "INSERT INTO private.observations
+            (tenant_id, evidence_id, processing_run_id, source_revision, processor, model,
+             content, raw_payload, memory_id, rejected_candidate_id)
+         SELECT source.tenant_id, source.evidence_id, $3, $4, $5, $6, $7, $8, $9, $10
+         FROM private.evidence_objects AS source
+         WHERE source.tenant_id = $1 AND source.evidence_id = $2
+           AND source.payload_sha256 = $4
+           AND ($9::uuid IS NULL OR EXISTS (
+               SELECT FROM private.memory_evidence AS link
+               WHERE link.memory_id = $9 AND link.evidence_id = source.evidence_id
+                 AND link.role = 'PRIMARY' AND link.grounding_mode = 'IMMUTABLE'
+                 AND link.recorded_version = encode($4, 'hex')
+           ))",
+    )
+    .bind(new.tenant_id)
+    .bind(new.evidence_id)
+    .bind(new.processing_run_id)
+    .bind(new.source_revision)
+    .bind(new.processor)
+    .bind(new.model)
+    .bind(new.content)
+    .bind(new.raw_payload)
+    .bind(memory_id)
+    .bind(rejected_candidate_id)
+    .execute(&mut **txn)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
 
 /// How the row's `occurred_at` is stamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

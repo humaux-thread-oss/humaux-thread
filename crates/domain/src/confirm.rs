@@ -1,23 +1,11 @@
 //! `domain::confirm` — §33.10 rule 9: destructive MCP actions must not assume the client supports MRTR; the two-step
-//!   fallback is `first call -> confirmation_required + confirm_token`, `second call(confirm_token) -> execute`
-//!   (ADR-0018).
+//!   fallback issues a confirmation token before execution (ADR-0018).
 //! Depends-on: crates=[sha2]; services=[]; env=[]; modules=[domain::error]
 //! Called-by: [adapters::confirm_token_repo, adapters::context_repo, adapters::distill_repo, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, application::archive, application::confirm, application::distill, application::forget, application::lifecycle_execution, application::pin, application::supersede, domain::context, gateway::guard, gateway::mcp_application, gateway::memory, protocol::mcp_catalog, tests, xtask::architecture_check]
 //! Invariants: [DestructiveOp::wire is exhaustive with no wildcard arm: every gated op chooses Mcp | McpPending | Rest]
 //! Spec: Baseline §78.2; §52.1; §33.10
 //!
-//! Two closed types, no strings (§78.2):
-//! - [`DestructiveOp`] is the closed set of operations that go through the gate. Its
-//!   `operation_key` is the *only* place the wire key of a gated operation is spelled; the
-//!   gateway's supported-operation table and its dispatch arm both read it from here.
-//!   [`DestructiveOp::wire`] classifies each op as [`ConfirmWire`], and the M26-1 catalog
-//!   invariant (G-M26-1) reads that class in both directions: only `Mcp` ops are in the registry.
-//! - [`ConfirmToken`] is the 32-byte nonce handed to the client (base64url on the wire,
-//!   sha256 at rest — the server never stores the nonce itself).
-//!
-//! "Needs confirmation" is **not** an error (§52.1: the `ErrorCode` set is frozen at 18);
-//! it is a success-shaped result carrying `confirmation_required` + the token. Rejections
-//! of a wrong/expired/consumed token map to the existing `Conflict`.
+//! ADR-0018 / §52.1: Return `confirmation_required` as a successful response to preserve the closed error vocabulary.
 
 use std::fmt;
 
@@ -26,75 +14,46 @@ use sha2::{Digest, Sha256};
 use crate::error::ErrorCode;
 
 closed_set! { operation_key, parse_operation_key, array;
-        /// Closed confirmation operations (Baseline §33.10 rule 9; ADR-0092 D-B).
     #[derive(Hash)]
     DestructiveOp {
-        /// §36 `memory.supersede`: mark one Memory superseded by a successor (G59-4).
         MemorySupersede => "memory.supersede",
-        /// §36 `memory.pin`: upsert one PINNED `context_bindings` row (ADR-0019).
         MemoryPin => "memory.pin",
-        /// §36 `memory.unpin`: revoke that binding row only — never Evidence/Memory (ADR-0019).
+        /// ADR-0019: Unpin revokes only the binding and leaves its Evidence and Memory intact.
         MemoryUnpin => "memory.unpin",
-        /// §36 `memory.restore`: undo a SUPERSEDE within the window (ADR-0020). Not itself
-        /// destructive, but it runs through the same confirm gate (reuse, no second token path).
+        /// ADR-0020: Restore requires confirmation even though it reverses a supersede.
         MemoryRestore => "memory.restore",
-        /// §36 `memory.archive`: hide one Memory from recall/context without destroying it
-        /// (ADR-0024, Q3). Sets `archived_at`; not a fifth AuthorityStatus. Runs the same gate.
         MemoryArchive => "memory.archive",
-        /// §36 `memory.unarchive`: clear `archived_at`, making the Memory visible again
-        /// (ADR-0024). The inverse of archive — never reachable via `memory.restore` (an ARCHIVE
-        /// head is NOT_REVERSIBLE there). Same gate, no successor.
+        /// ADR-0024: Archive is reversed through `memory.unarchive`.
         MemoryUnarchive => "memory.unarchive",
-        /// §Q4 `memory.correct` (ADR-0025): a user correction — one transaction inserts a new
-        /// Evidence + a new Memory version and supersedes the original (reason USER_CORRECTION).
-        /// Runs the same confirm gate; no successor argument on the wire (the successor is minted
-        /// inside the confirmed transaction, so the token carries no `successor_id`).
+        /// ADR-0025: The confirmed write creates the successor, so the token carries no successor ID.
         MemoryCorrect => "memory.correct",
-        /// §36/§10.1 `memory.confirm` (ADR-0026, Card 6): promote a `private.distill_candidates`
-        /// row into `UserConfirmed` Evidence + a new Memory version. Runs the same confirm gate; the
-        /// gate `target_id` is the `candidate_id` (not a memory_id), no successor argument.
+        /// ADR-0026: Bind this token to the candidate ID.
         MemoryConfirm => "memory.confirm",
-        /// §36 `memory.reject` (ADR-0026, Card 6): mark a pending candidate REJECTED. Same gate,
-        /// `target_id` is the candidate_id, no successor; writes no Evidence/Memory.
+        /// ADR-0026: Rejection binds to the candidate ID and creates no Evidence or Memory.
         MemoryReject => "memory.reject",
-        /// §25.4.A(8) `memory.bind` (card 22b, ADR-0045): create one MANDATORY
-        /// `context_bindings` row at a TASK scope — the controlled write path the ruling requires
-        /// before `task_explicit_context_v1` can have anything to read. Mirrors `memory.pin`'s
-        /// gate exactly; the difference is the mode (MANDATORY) and the scope kind (TASK), and
-        /// the envelope re-reads the memory's authority/type/evidence basis in the same
-        /// transaction before `domain::context::authorize_mandatory` may mint a grant.
+        /// ADR-0045: Re-read authority, type, and Evidence in the same transaction that authorizes the mandatory binding.
         MemoryBind => "memory.bind",
-        /// §25.4.A(9) `memory.unbind` (card 22b, ADR-0045): revoke that MANDATORY TASK binding.
-        /// Evidence/Memory untouched, same gate. The A->B authorized replacement is `memory.bind`
-        /// with `replaces_binding_id` (one transaction), not an unbind followed by a bind.
+        /// ADR-0045: Replace mandatory bindings atomically through `memory.bind` with `replaces_binding_id`.
         MemoryUnbind => "memory.unbind",
-        /// ADR-0067 D-J `memory.note_put` with `note_id` + `supersedes`: a confirmed replacement of a note's head version.
-        /// Target = `supersedes`, no successor; the token also binds the replacement intent digest
-        /// (`note::replace_intent_sha256`). A `note_put` create (no `note_id`) never enters the gate.
+        /// ADR-0067 D-J: Bind the replaced version and intent digest to the token for a note replacement.
         MemoryNoteReplace => "memory.note_put",
-        /// ADR-0092 D-B: confirms one frozen deletion request and its scope digest.
         MemoryForget => "memory.forget",
         /// ADR-0092 D-E: reserved for the separately re-authenticated tenant deletion entry.
         AccountDelete => "account.delete",
     }
 }
 
-/// How a confirm-gated operation is reachable on the wire (ADR-0092 D-B / C-M19-1). Closed: a new class is
-/// an architecture change, not a default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfirmWire {
     /// A live MCP operation: it is in the MCP registry with effect `destructive` (G-M26-1).
     Mcp,
-    /// Gated, but its MCP registry row has not landed yet: it must NOT be in the registry, so a pending op
-    /// never quietly appears as a live tool.
+    /// G-M26-1: Pending operations stay out of the MCP registry until activation.
     McpPending,
     /// REST entry only, never an MCP operation: it must NOT be in the registry.
     Rest,
 }
 
 impl DestructiveOp {
-    /// The wire class of this op. The match has no `_` arm on purpose: a new `DestructiveOp` variant must choose
-    /// its class here, and the M26-1 catalog invariant then checks the registry against it (§78.2).
     pub const fn wire(self) -> ConfirmWire {
         match self {
             Self::MemorySupersede
@@ -110,25 +69,18 @@ impl DestructiveOp {
             | Self::MemoryUnbind
             | Self::MemoryNoteReplace
             | Self::MemoryForget => ConfirmWire::Mcp,
-            // ADR-0092 D-E / C-M19-1: REST entry, never an MCP op.
             Self::AccountDelete => ConfirmWire::Rest,
         }
     }
 }
 
-/// Raw nonce length (D-A: 32 random bytes).
 pub const CONFIRM_TOKEN_BYTES: usize = 32;
 
-/// §77 `risk_tags` marker on the `MCP_REQUEST_FINISHED` audit of a gate's *first* call. The
-/// mint and the executed write are the same (action, resource_id, result) triple; this tag is
-/// what lets an auditor count destructive writes without counting abandoned confirmations.
+/// §77 / ADR-0018: Tag token minting so auditors can distinguish it from an executed write with the same audit fields.
 pub const RISK_TAG_CONFIRMATION_MINTED: &str = "CONFIRMATION_MINTED";
-/// base64url (no padding) length of a 32-byte nonce: ceil(32 * 8 / 6).
 const WIRE_LEN: usize = 43;
 
-/// One issued confirmation nonce. Constructed from random bytes by the application layer
-/// (the domain has no RNG) or decoded from the wire; compared and stored only as
-/// [`Self::sha256`]. Deliberately not `Debug`-printable in full.
+/// ADR-0018 D-A: Persist only the nonce digest and redact the raw nonce in debug output.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConfirmToken([u8; CONFIRM_TOKEN_BYTES]);
 
@@ -139,23 +91,20 @@ impl fmt::Debug for ConfirmToken {
 }
 
 impl ConfirmToken {
-    /// Wraps already-random bytes. The caller owns the RNG contract (D-A).
+    /// ADR-0018 D-A: The caller must supply bytes from a secure RNG.
     pub const fn from_bytes(bytes: [u8; CONFIRM_TOKEN_BYTES]) -> Self {
         Self(bytes)
     }
 
-    /// Wire form: base64url without padding, 43 characters.
     pub fn encode(&self) -> String {
         base64url_encode(&self.0)
     }
 
-    /// Strict wire decode: exact length, alphabet, and canonical trailing bits.
-    /// Anything else is `INVALID_INPUT` (§52.1) — never a distinguishable "unknown token".
+    /// ADR-0018: Accept only the canonical unpadded base64url wire form.
     pub fn decode(wire: &str) -> Result<Self, ErrorCode> {
         base64url_decode_32(wire).map(Self)
     }
 
-    /// What the server stores and matches (`control.confirm_tokens.nonce_sha256`).
     pub fn sha256(&self) -> [u8; 32] {
         Sha256::digest(self.0).into()
     }
@@ -216,7 +165,7 @@ fn base64url_decode_32(wire: &str) -> Result<[u8; CONFIRM_TOKEN_BYTES], ErrorCod
             acc &= (1 << bits) - 1;
         }
     }
-    // 43 * 6 = 258 bits carry 2 trailing bits; a canonical encoding leaves them zero.
+    // ADR-0018: Canonical base64url requires both unused trailing bits to be zero.
     if filled != CONFIRM_TOKEN_BYTES || acc != 0 {
         return Err(ErrorCode::InvalidInput);
     }
@@ -241,8 +190,6 @@ mod tests {
         assert_eq!(DestructiveOp::parse_operation_key(""), None);
     }
 
-    /// The ops whose wire is not `Mcp`, pinned with `==` both ways (ADR-0092 C-M19-1): adding a pending or REST op
-    /// is a reviewed edit of this table, never a silent widening of the M26-1 catalog invariant.
     #[test]
     fn non_mcp_wire_ops_are_pinned_exactly() {
         let pinned: HashSet<(DestructiveOp, ConfirmWire)> =
@@ -274,7 +221,6 @@ mod tests {
             ConfirmToken::decode(&wire).unwrap().sha256()
         );
         assert_eq!(format!("{token:?}"), "ConfirmToken(<redacted>)");
-        // all-0xff exercises the '-'/'_' arm and the trailing-bit rule
         let high = ConfirmToken::from_bytes([0xff; CONFIRM_TOKEN_BYTES]);
         assert_eq!(ConfirmToken::decode(&high.encode()).unwrap(), high);
     }
@@ -298,8 +244,6 @@ mod tests {
             ConfirmToken::decode(&format!("{}+", &good[..42])),
             Err(ErrorCode::InvalidInput)
         );
-        // last sextet with non-zero trailing bits: '/' is not in the alphabet, so use 'B'
-        // (000001) after a canonical prefix whose last sextet must be a multiple of 4.
         let mut noncanonical = good.clone();
         noncanonical.pop();
         noncanonical.push('B');

@@ -65,6 +65,10 @@ pub struct QdrantFace {
     transport: HttpIntraCellTransport,
 }
 
+pub fn provisioning_qdrant_face(host: &str, port: u16, cidr: &str) -> Result<QdrantFace> {
+    QdrantFace::new(host, port, cidr)
+}
+
 impl QdrantFace {
     /// `host`/`port` of the same-Cell Qdrant and the private CIDR its address must resolve into
     /// (§83.4 判据3).
@@ -682,17 +686,16 @@ impl CollectionProvisioningPort for QdrantFace {
     }
 }
 
-/// Existing workspace activation operation with its PG and Qdrant dependencies.
-pub struct WorkspaceActivationAdapter<'a> {
+struct WorkspaceActivationAdapter<'a> {
     pool: &'a MaintenanceDbPool,
     face: &'a QdrantFace,
 }
 
-impl<'a> WorkspaceActivationAdapter<'a> {
-    /// Binds the dependencies without accessing either service.
-    pub fn new(pool: &'a MaintenanceDbPool, face: &'a QdrantFace) -> Self {
-        Self { pool, face }
-    }
+pub fn workspace_activation_port<'a>(
+    pool: &'a MaintenanceDbPool,
+    face: &'a QdrantFace,
+) -> impl WorkspaceActivationPort + 'a {
+    WorkspaceActivationAdapter { pool, face }
 }
 
 #[async_trait::async_trait]

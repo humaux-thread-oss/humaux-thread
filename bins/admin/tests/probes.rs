@@ -378,10 +378,37 @@ fn db_probes_count_across_tenants() {
     assert_eq!(v["detail"]["families"][0]["family"], "private_memory");
 }
 
-/// A DB probe without its DSN names the key, and with a wrong role's login it names role_admin.
+/// A DB probe without its DSN names the key.
 #[test]
 fn a_db_probe_without_its_dsn_names_the_key() {
     assert_refuses_naming(&q("jobs.stuck", &[]), "HUMAUX_ADMIN_PG_DSN");
+}
+
+#[test]
+fn admin_pool_probe_rejects_malformed_dsn() {
+    let out = q(
+        "jobs.stuck",
+        &[("HUMAUX_ADMIN_PG_DSN", "not-a-postgres-dsn")],
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_refuses_naming(
+        &out,
+        "q jobs.stuck: fail — missing object: PostgreSQL as role_admin (HUMAUX_ADMIN_PG_DSN): postgres pool connect failed:",
+    );
+    assert_refuses_naming(&out, "relative URL without a base");
+}
+
+#[test]
+fn admin_pool_probe_rejects_wrong_role() {
+    const T: &str = "admin_pool_probe_rejects_wrong_role";
+    let Some((db, _)) = fixture(T) else { return };
+    let dsn = with_db(&db.owner_dsn, &db.name);
+    let out = q("jobs.stuck", &[("HUMAUX_ADMIN_PG_DSN", &dsn)]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_refuses_naming(
+        &out,
+        "§6.2.3 role mismatch: expected current_user = \"role_admin\", got ",
+    );
 }
 
 // ---- typed refusals ------------------------------------------------------------------------------------------

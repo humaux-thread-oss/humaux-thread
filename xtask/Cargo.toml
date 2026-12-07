@@ -23,10 +23,10 @@ humaux-adapters = { path = "../crates/adapters" }
 # why: async runtime for the ops subcommands that call async adapters; used-by: [tests, xtask::e2e_seed, xtask::mechanism_registry, xtask::soak]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Parsing `cargo metadata` output for dependency-rule checks (§78.3) and gate reports.
-# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::main, xtask::soak]
+# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::main, xtask::r4_fault_manifest, xtask::soak]
 serde_json = "1"
 # Phase 1: migration runner (migrate.rs) + live-DB enumerations (rls_check.rs, §48.2).
-# why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
+# why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::column_vitality, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 # e2e-seed.rs: same Uuid type postgres::Client's with-uuid-1 feature binds against.
 # why: id type shared with postgres's with-uuid-1 binding; used-by: [tests, xtask::e2e_onboard, xtask::e2e_seed, xtask::soak]
@@ -52,7 +52,7 @@ rand = "0.9"
 humaux-maintenance = { path = "../bins/maintenance" }
 
 # Card 28: the seed's entitlement period (now .. now + 1 h) for provisioning::onboard_tenant.
-# why: entitlement period timestamps for the onboarding library; used-by: [xtask::e2e_seed]
+# why: entitlement period timestamps for the onboarding library; used-by: [xtask::column_vitality, xtask::e2e_seed]
 time = "0.3"
 # ADR-0050 D-D: the throwaway-DB migrate tests skip through `skip_or_fail(ExternalDep::Postgres)`
 # so `HUMAUX_REQUIRE_DB=1` turns a missing database into a red instead of a silent pass; ADR-0063
@@ -63,12 +63,12 @@ humaux-testkit = { path = "../crates/testkit" }
 # why: the loadgen image runs this binary and deploy-check --release reads its `--version` line (ADR-0066 D-D / D-S); used-by: [xtask::main]
 humaux-telemetry = { path = "../crates/telemetry" }
 
-# why: §53.3 syntax-only Outcome fallback scan, reuse the workspace parser; used-by: [xtask::architecture_check]
+# why: §53.3 syntax-only Outcome fallback scan, reuse the workspace parser; used-by: [xtask::architecture_check, xtask::comment_check]
 syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
-# why: source line diagnostics and opaque macro token groups; used-by: [xtask::architecture_check]
+# why: source line diagnostics and opaque macro token groups; used-by: [xtask::architecture_check, xtask::comment_check]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 
-# why: ADR-0142 test signing and adapter verification; used-by: [xtask::main]
+# why: ADR-0142 test signing and adapter verification; used-by: [xtask::main, xtask::r4_fault_manifest]
 ring = "=0.17.14"
 
 [dev-dependencies]

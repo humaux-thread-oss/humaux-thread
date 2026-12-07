@@ -183,17 +183,17 @@ def s256(verifier):
 
 
 @contextmanager
-def witness(resource_path="/mcp/legacy", wire=Wire):
+def witness(resource_path="/mcp/legacy", wire=Wire, *, port=None):
     # One witness per client isolates wire facts. The gateway accepts one public origin, so the
     # clients run serially on the same port with fresh storage.
-    with ThreadingHTTPServer(("127.0.0.1", 18171), wire) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 18171 if port is None else port), wire) as server:
         server.resource_path = resource_path
         server.events = []
         server.pkce_challenge = ""
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield server.events
+            yield server.events if port is None else server
         finally:
             server.shutdown()
             thread.join()
@@ -285,7 +285,7 @@ def install_sdks(env):
 
 
 @contextmanager
-def gateway():
+def gateway(*, origin="http://127.0.0.1:18171"):
     env = {**os.environ}
     assert urlsplit(env["HUMAUX_TEST_PG_DSN"]).hostname == "127.0.0.1"
     assert urlsplit(env["HUMAUX_TEST_PG_DSN"]).path == "/humaux_thread_ci"
@@ -308,7 +308,7 @@ def gateway():
     email = "oauth-ci@example.test"
     query(f"INSERT INTO control.user_emails(user_id,original_email,canonical_email) "
           f"VALUES ('{ids['user_id']}','{email}','{email}') ON CONFLICT DO NOTHING", env)
-    origin = "http://127.0.0.1:18171"
+    host = urlsplit(origin).netloc
     bindir = TEMP / "oauth-browser"
     bindir.mkdir(exist_ok=True)
     (bindir / "xdg-open").symlink_to(HERE / "browser.py")
@@ -319,7 +319,7 @@ def gateway():
         OAUTH_TEST_EMAIL=email,
         OAUTH_TEST_WORKSPACE=ids["workspace_id"],
         HUMAUX_GATEWAY_BIND_ADDR=f"127.0.0.1:{GATEWAY}",
-        HUMAUX_GATEWAY_ALLOWED_HOSTS="127.0.0.1:18171",
+        HUMAUX_GATEWAY_ALLOWED_HOSTS=host,
         HUMAUX_GATEWAY_ALLOWED_ORIGINS=origin,
         HUMAUX_GATEWAY_PUBLIC_BASE_URL=origin,
         HUMAUX_GATEWAY_LOGIN_MAIL_FROM=email,
@@ -353,7 +353,7 @@ def gateway():
                     raise RuntimeError(f"gateway exited {proc.returncode}{detail}")
                 try:
                     connection = HTTPConnection("127.0.0.1", GATEWAY, timeout=1)
-                    connection.request("GET", "/livez", headers={"Host": "127.0.0.1:18171"})
+                    connection.request("GET", "/livez", headers={"Host": host})
                     if connection.getresponse().status == 200:
                         break
                 except (OSError, HTTPException):
