@@ -754,8 +754,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER`
 - env `HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER`
 - env `HUMAUX_TEST_PG_DSN`
-- env `NEXTEST_RUN_ID`
-- env `RUNNER_TEMP`
+- env `HUMAUX_TEST_PG_FIXTURE_RECEIPTS`
 - service `fs(nextest fixture receipt)`
 - service `PostgreSQL(any)`
 

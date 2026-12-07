@@ -6801,6 +6801,19 @@ modules:
 - `xtask::rls_check`
 - `xtask::serial_lane`
 
+### `HUMAUX_TEST_PG_FIXTURE_RECEIPTS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `humaux-testkit`
+
 ### `HUMAUX_TEST_QDRANT_PORT`
 - witness: literal
 - registry: raw
@@ -7001,19 +7014,6 @@ modules:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::support::live_minimax`
-
-### `NEXTEST_RUN_ID`
-- witness: literal
-- registry: raw
-
-kind:
-- runtime
-
-processes:
-- process(cargo-xtask)
-
-modules:
-- `humaux-testkit`
 
 ### `NO_PROXY`
 - witness: literal
@@ -7227,7 +7227,6 @@ processes:
 - process(cargo-xtask)
 
 modules:
-- `humaux-testkit`
 - `xtask::architecture_check`
 
 ### `SUBCOMMAND`
