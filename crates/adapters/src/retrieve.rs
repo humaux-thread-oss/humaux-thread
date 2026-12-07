@@ -2,7 +2,8 @@
 //!   delta overlay `recall`/`context` fall back to when serving Qdrant has not yet caught up to a token's write
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence,
+//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.document_extractions, private.document_nodes, private.document_versions,
+//!   private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, private.observations, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
@@ -1376,7 +1377,7 @@ async fn gate_recall_sources_in_txn(
             }
         }
     }
-    let refused = refused_recall_sources_in_txn(
+    let refused = refused_evidence_sources_in_txn(
         txn,
         authorization,
         (key.scope_kind == "workspace").then_some(key.scope_id),
@@ -1405,8 +1406,8 @@ async fn gate_recall_sources_in_txn(
     Ok(())
 }
 
-/// Roots rejected by the explicit Evidence lineage of already materialized Recall items.
-async fn refused_recall_sources_in_txn(
+/// Items whose explicit Evidence lineage cannot be read or resolved in this snapshot.
+pub(crate) async fn refused_evidence_sources_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     workspace: Option<Uuid>,
@@ -1449,6 +1450,26 @@ async fn refused_recall_sources_in_txn(
            OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
                SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
            ))
+           -- §8.3.1: a document source is the exact SNAPSHOT receipt, even after a newer upload.
+           OR (evidence.evidence_kind = 'ARTIFACT' AND evidence.origin_class = 'UploadedArtifact'
+               AND (lineage.ancestor OR lineage.item_id = ANY($2))
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM private.document_versions version
+                   JOIN private.document_extractions extraction
+                     USING (tenant_id, receipt_evidence_id)
+                   WHERE version.tenant_id = $1 AND version.receipt_evidence_id = lineage.evidence_id
+                     AND EXISTS (
+                         SELECT 1 FROM private.document_nodes node
+                         WHERE node.tenant_id = $1 AND node.extraction_id = extraction.extraction_id
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM private.memory_evidence link
+                         WHERE link.memory_id = lineage.item_id AND link.evidence_id = lineage.evidence_id
+                           AND (link.grounding_mode <> 'SNAPSHOT'
+                                OR link.recorded_version IS DISTINCT FROM version.version_id::text)
+                     )
+               ))
            OR EXISTS (
                SELECT 1 FROM ops.outbox ob
                JOIN projection.stream_log sl
