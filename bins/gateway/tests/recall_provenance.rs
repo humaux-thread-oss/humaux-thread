@@ -630,10 +630,10 @@ impl DocumentJourney {
                         "UPDATE projection.stream_checkpoints SET issued_highwater=$3
                  WHERE tenant_id=$1 AND scope_kind='workspace' AND scope_id=$2
                    AND domain='knowledge' AND projection_kind='ingest' AND projection_version='v1'
-                   AND issued_highwater=$3-2",
+                   AND issued_highwater=$3::bigint-2",
                         &[&owner.tenant_id, &workspace, &(old_seq + 1)],
                     )
-                    .unwrap(),
+                    .expect("advance the synthetic stream through both document tickets"),
                 1
             );
             let memory = seed_derivation(
