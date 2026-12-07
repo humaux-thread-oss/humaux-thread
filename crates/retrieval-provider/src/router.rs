@@ -1,7 +1,7 @@
 //! `retrieval-provider::router` — §19 Provider Route resolution (T7.2).
 //! Depends-on: crates=[humaux-domain, uuid]; services=[]; env=[]; modules=[domain::ids, retrieval-provider::contract,
 //!   retrieval-provider::failover]
-//! Called-by: [tests]
+//! Called-by: [retrieval-provider::adapters, tests]
 //! Invariants: []
 //! Spec: §19; §3; §78.3
 

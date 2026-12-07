@@ -1,6 +1,6 @@
 //! `application::query_embedding_execution` — registered query embedding execution.
 //! Depends-on: crates=[async-trait, humaux-domain, tokio, uuid]; services=[]; env=[]; modules=[domain::error, domain::identity]
-//! Called-by: [adapters::retrieval_embedding_rpc, retrieval-provider::adapters, retrieval-worker::rpc]
+//! Called-by: [adapters::retrieval_embedding_rpc, retrieval-provider::adapters, retrieval-worker::rpc, tests]
 //! Invariants: [replay/busy never dispatch; claim and completion transactions belong to the adapter]
 //! Spec: ADR-0012; ADR-0130 D2/D7
 

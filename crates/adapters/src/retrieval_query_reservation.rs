@@ -207,6 +207,7 @@ pub async fn embedding_routes(
     tenant: TenantId,
     region: &str,
 ) -> Result<Vec<EmbeddingRouteRow>, sqlx::Error> {
+    // dep: PostgreSQL(role_retrieval_worker) — RLS-scoped route lookup for the registered query.
     let mut txn = pool.pool().begin().await?;
     sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
         .bind(tenant.0.to_string())

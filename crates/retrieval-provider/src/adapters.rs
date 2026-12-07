@@ -1,17 +1,17 @@
 //! `retrieval-provider::adapters` — T7.1: §19 "dashscope" and "custom" adapter slots (spec's own
 //!   `retrieval-provider/` tree, line ~3483) plus the Contract Tests' test double.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-egress, humaux-local-secret-scan,
-//!   humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde, serde_json, tokio, uuid];
+//!   humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde, serde_json, tokio, tracing, uuid];
 //!   services=[PostgreSQL(any) r=[ops.data_disclosure_sources, ops.data_disclosures, ops.model_call_ledger,
-//!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
+//!   ops.retrieval_embedding_rpc_calls, ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
 //!   private.retrieval_query_sources] w=[control.egress_policies, control.memberships, control.private_reasoning_domains,
 //!   control.retrieval_provider_admission_limits, control.retrieval_provider_routes, control.tenants, control.users, control.workspaces,
-//!   ops.retrieval_embedding_rpc_calls, private.events,
+//!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations, private.events,
 //!   private.evidence_objects, private.memory_evidence, private.memory_records, private.retrieval_query_sources], PostgreSQL(owner),
-//!   PostgreSQL(role_retrieval_worker), DashScope];
+//!   PostgreSQL(role_gateway), PostgreSQL(role_retrieval_worker), DashScope];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
-//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_embedding_rpc, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
+//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
 //!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
 //!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics, retrieval-provider::router]
 //! Called-by: [retrieval-worker::main, tests]
@@ -1224,10 +1224,10 @@ impl DashscopeEmbeddingProvider {
             return Err(err);
         }
         let started_at = Instant::now();
-        // dep: DashScope — test double's transport.call dispatches the fake DashScope embedding response.
         let call_result = if permit.is_expired(started_at) {
             Err(ErrorCode::CostBudgetExceeded)
         } else {
+            // dep: DashScope — guarded embedding transport call.
             self.transport.call(permit, payload).await
         };
         let latency = started_at.elapsed();
@@ -3003,6 +3003,7 @@ mod tests {
                 let (call_id, registration) = handle.rt.block_on(async {
                     let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN")
                         .expect("disposable gateway role DSN");
+                    // dep: PostgreSQL(role_gateway) — register the expiry through the gateway's role.
                     let gateway = RuntimeDbPool::connect(&dsn)
                         .await
                         .expect("connect actual gateway role");
