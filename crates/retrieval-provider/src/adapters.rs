@@ -1174,6 +1174,19 @@ impl DashscopeEmbeddingProvider {
         batch_result
     }
 
+    async fn mark_embedding_dispatched(
+        &self,
+        tenant_id: TenantId,
+        reservation_id: uuid::Uuid,
+        permit: &egress::EgressPermit,
+    ) -> Result<(), ErrorCode> {
+        if permit.is_expired(Instant::now()) {
+            return Err(ErrorCode::CostBudgetExceeded);
+        }
+        provider_budget::mark_provider_budget_dispatched(&self.pool, tenant_id, reservation_id)
+            .await
+    }
+
     /// `HttpExternalCall::call` plus its two immediate, always-run obligations: finalize the
     /// disclosure row (§53 INV-3, best-effort, same as before) and — on a transport-level
     /// failure only — record the §41.2 metrics / §19.1 ledger tail via
@@ -1194,17 +1207,10 @@ impl DashscopeEmbeddingProvider {
         estimated_input_tokens: u64,
         admitted: &EmbeddingAdmission<'_>,
     ) -> Result<(Vec<u8>, Duration), ErrorCode> {
-        let dispatch = if permit.is_expired(Instant::now()) {
-            Err(ErrorCode::CostBudgetExceeded)
-        } else {
-            provider_budget::mark_provider_budget_dispatched(
-                &self.pool,
-                tenant_id,
-                provider_budget_reservation_id,
-            )
+        if let Err(err) = self
+            .mark_embedding_dispatched(tenant_id, provider_budget_reservation_id, permit)
             .await
-        };
-        if let Err(err) = dispatch {
+        {
             let _ = disclosure::finalize_retrieval(
                 &self.pool,
                 tenant_id.0,
@@ -1253,8 +1259,7 @@ impl DashscopeEmbeddingProvider {
             Err(
                 err @ (ErrorCode::Internal | ErrorCode::Forbidden | ErrorCode::CostBudgetExceeded),
             ) => {
-                // Neither case reached provider network I/O: `Internal` is credential/header
-                // construction failure and `Forbidden` is a local egress-policy denial. The
+                // These local failures precede provider network I/O. The
                 // persistent budget was deliberately marked dispatched before invoking the
                 // transport and therefore settles conservatively as consumed even when the
                 // transport rejects locally. Metrics still omit these from §41.2's frozen set,
