@@ -6749,6 +6749,7 @@ modules:
 - `gateway::tests::ops_listener`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `humaux-testkit`
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::rls_check`
@@ -6799,6 +6800,19 @@ modules:
 - `xtask::migration_rehearsal`
 - `xtask::rls_check`
 - `xtask::serial_lane`
+
+### `HUMAUX_TEST_PG_FIXTURE_RECEIPTS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `humaux-testkit`
 
 ### `HUMAUX_TEST_QDRANT_PORT`
 - witness: literal

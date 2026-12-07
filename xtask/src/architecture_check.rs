@@ -14245,6 +14245,223 @@ fn report(name: &str, verdict: &Verdict) -> bool {
     }
 }
 
+const P2_TEST_REPORT: &str =
+    "TEXT-AUDIT P2-TEST report-only (test bodies and new lint suppressions)";
+
+const P2_TEST_APPROVED_SUPPRESSIONS: &[(&str, usize, &str, &str)] = &[];
+
+fn p2_test_literal(expr: &syn::Expr) -> Option<(&'static str, String)> {
+    let syn::Expr::Lit(expr) = expr else {
+        return None;
+    };
+    match &expr.lit {
+        syn::Lit::Bool(value) => Some(("bool", value.value.to_string())),
+        syn::Lit::Int(value) => Some(("int", value.base10_digits().to_owned())),
+        syn::Lit::Str(value) => Some(("str", value.value())),
+        syn::Lit::Char(value) => Some(("char", value.value().to_string())),
+        _ => None,
+    }
+}
+
+fn p2_test_tautology(mac: &syn::Macro) -> bool {
+    use syn::{Expr, Token, punctuated::Punctuated};
+    let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    let mut args = args.iter();
+    let Some(left) = args.next().and_then(p2_test_literal) else {
+        return false;
+    };
+    match mac
+        .path
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .as_deref()
+    {
+        Some("assert") => left.0 == "bool" && left.1 == "true",
+        Some(op @ ("assert_eq" | "assert_ne")) => args
+            .next()
+            .and_then(p2_test_literal)
+            .is_some_and(|right| left.0 == right.0 && (left.1 == right.1) == (op == "assert_eq")),
+        _ => false,
+    }
+}
+
+fn p2_test_suppressions(meta: &syn::Meta) -> Vec<String> {
+    use syn::{Meta, Token, punctuated::Punctuated};
+    let Meta::List(list) = meta else {
+        return Vec::new();
+    };
+    let Ok(args) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return Vec::new();
+    };
+    if list.path.is_ident("cfg_attr") {
+        return args.iter().skip(1).flat_map(p2_test_suppressions).collect();
+    }
+    if list.path.is_ident("allow") || list.path.is_ident("expect") {
+        return args
+            .iter()
+            .filter_map(|arg| match arg {
+                Meta::Path(path) => Some(
+                    path.segments
+                        .iter()
+                        .map(|part| part.ident.to_string())
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                ),
+                _ => None,
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn p2_test_source(
+    path: &str,
+    source: &str,
+    touched: &BTreeSet<usize>,
+) -> Result<Vec<String>, String> {
+    use syn::visit::{self, Visit};
+
+    struct Check<'a> {
+        path: &'a str,
+        touched: &'a BTreeSet<usize>,
+        test: Option<String>,
+        issues: Vec<String>,
+    }
+    impl Check<'_> {
+        fn issue(&mut self, start: proc_macro2::Span, end: proc_macro2::Span, reason: &str) {
+            let line = start.start().line;
+            if self.touched.range(line..=end.end().line).next().is_some() {
+                self.issues.push(format!("{}:{line}: {reason}", self.path));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Check<'_> {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            let previous = self.test.take();
+            if item.attrs.iter().any(|attribute| attribute.path().is_ident("test")
+                || matches!(attribute.path().segments.last(), Some(segment) if segment.ident == "test"
+                    && attribute.path().segments.first().is_some_and(|prefix| prefix.ident == "tokio" || prefix.ident == "async_std")))
+            {
+                let name = item.sig.ident.to_string();
+                if item.block.stmts.is_empty() {
+                    self.issue(item.attrs[0].pound_token.span, item.block.brace_token.span.close(), &format!("{name}: empty test body; exercise the real path and assert its observed result"));
+                }
+                self.test = Some(name);
+            }
+            visit::visit_item_fn(self, item);
+            self.test = previous;
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if let Some(name) = &self.test
+                && p2_test_tautology(mac)
+            {
+                self.issue(mac.path.segments[0].ident.span(), mac.delimiter.span().close(), &format!("{name}: always-true literal assertion; assert a result from the path under test"));
+            }
+            visit::visit_macro(self, mac);
+        }
+
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            for lint in p2_test_suppressions(&attribute.meta) {
+                let start = attribute.pound_token.span;
+                let line = start.start().line;
+                if P2_TEST_APPROVED_SUPPRESSIONS.iter().any(
+                    |&(path, approved_line, approved_lint, authority)| {
+                        path == self.path
+                            && approved_line == line
+                            && approved_lint == lint
+                            && !authority.is_empty()
+                    },
+                ) {
+                    continue;
+                }
+                self.issue(start, attribute.bracket_token.span.close(), &format!("new allow/expect for {lint}; fix the lint or obtain a named authorization for this site"));
+            }
+        }
+    }
+
+    let syntax = syn::parse_file(source)
+        .map_err(|error| format!("{path}: cannot parse Rust source: {error}"))?;
+    let mut check = Check {
+        path,
+        touched,
+        test: None,
+        issues: Vec::new(),
+    };
+    check.visit_file(&syntax);
+    Ok(check.issues)
+}
+
+fn p2_test_diff(root: &Path, base: &str) -> Result<Verdict, String> {
+    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "expected the full comparison SHA from contract-impact --print-base".to_owned(),
+        );
+    }
+    let git_diff = |args: &[&str]| -> Result<String, String> {
+        // dep: subprocess(git) — read only the changed Rust files and their new line ranges.
+        let output = Command::new("git")
+            .current_dir(root)
+            .arg("diff")
+            .args(["--no-ext-diff", "--no-textconv"])
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "git diff failed against {base}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let paths = git_diff(&[
+        "--name-only",
+        "-z",
+        "--diff-filter=AMR",
+        base,
+        "HEAD",
+        "--",
+        "*.rs",
+    ])?;
+    if paths.is_empty() {
+        return Ok(Verdict::NotApplicable("changed Rust source".to_owned()));
+    }
+    let mut issues = Vec::new();
+    for path in paths.split_terminator('\0') {
+        let diff = git_diff(&["--unified=0", base, "HEAD", "--", path])?;
+        let mut touched = BTreeSet::new();
+        for range in diff.lines().filter_map(|line| {
+            line.strip_prefix("@@ ")?
+                .split_whitespace()
+                .nth(1)?
+                .strip_prefix('+')
+        }) {
+            let (start, len) = range.split_once(',').unwrap_or((range, "1"));
+            let start = start
+                .parse::<usize>()
+                .map_err(|error| error.to_string())?
+                .max(1);
+            let len = len
+                .parse::<usize>()
+                .map_err(|error| error.to_string())?
+                .max(1);
+            touched.extend(start..start + len);
+        }
+        let source =
+            fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+        issues.extend(p2_test_source(path, &source, &touched)?);
+    }
+    Ok(if issues.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(issues)
+    })
+}
+
 fn p2_arch_reports(root: &Path) -> [(&'static str, Verdict); 3] {
     [
         (
@@ -20294,6 +20511,13 @@ fn backup_catalog_gate(root: &Path, closure: bool) -> Verdict {
 #[allow(clippy::too_many_lines)] // §57.1: one flat, closed registry of every gate in declaration order — splitting it would hide the list this file exists to make visible.
 pub fn run(args: &[String]) -> i32 {
     let root = workspace_root();
+    if let [flag, base] = args
+        && flag == "--p2-test"
+    {
+        let verdict = p2_test_diff(&root, base).unwrap_or_else(|error| Verdict::Fail(vec![error]));
+        report(P2_TEST_REPORT, &verdict);
+        return 0;
+    }
     if args == ["--call-inventory"] {
         return direction_call_inventory(&root);
     }
@@ -20641,6 +20865,37 @@ pub fn run(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn p2_test_structure_red_green() {
+        use super::*;
+
+        let green = "#[test]\nfn observe() { assert_observed(); }\n";
+        for (red, reason) in [
+            ("#[test]\nfn observe() {}\n", "empty test body"),
+            (
+                "#[test]\nfn observe() { assert_eq!(1, 1); }\n",
+                "always-true literal assertion",
+            ),
+            (
+                "#[allow(dead_code)]\n#[test]\nfn observe() { assert_observed(); }\n",
+                "new allow/expect for dead_code",
+            ),
+            (
+                "#[cfg_attr(test, expect(clippy::too_many_lines))]\n#[test]\nfn observe() { assert_observed(); }\n",
+                "new allow/expect for clippy::too_many_lines",
+            ),
+        ] {
+            let touched = (1..=red.lines().count()).collect();
+            let issues = p2_test_source("fixture.rs", red, &touched).unwrap();
+            println!("P2-TEST red: {}", issues.join("; "));
+            assert_eq!(issues.len(), 1, "{red}");
+            assert!(issues[0].contains(reason), "{issues:?}");
+            let restored = p2_test_source("fixture.rs", green, &touched).unwrap();
+            assert!(restored.is_empty(), "{restored:?}");
+            println!("P2-TEST green: restored fixture -> pass");
+        }
+    }
+
     #[test]
     fn g52_5_pair_files_match_live_registry() {
         assert_eq!(

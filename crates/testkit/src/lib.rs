@@ -1,8 +1,8 @@
 //! `humaux-testkit` — 测试基建：DB fixture、注错（fault injection）夹具、正哨兵样本。
-//! Depends-on: crates=[]; services=[]; env=[HUMAUX_REQUIRE_DASHSCOPE, HUMAUX_REQUIRE_DB, HUMAUX_REQUIRE_DOCKER, HUMAUX_REQUIRE_MINIMAX,
+//! Depends-on: crates=[postgres]; services=[fs(nextest fixture receipt), PostgreSQL(any)]; env=[HUMAUX_REQUIRE_DASHSCOPE, HUMAUX_REQUIRE_DB, HUMAUX_REQUIRE_DOCKER, HUMAUX_REQUIRE_MINIMAX,
 //!   HUMAUX_REQUIRE_QDRANT, HUMAUX_REQUIRE_RERANK_MODEL, HUMAUX_ROLE_PASSWORD_ADMIN, HUMAUX_ROLE_PASSWORD_BATCH_ISSUER,
 //!   HUMAUX_ROLE_PASSWORD_CONSOLIDATION_WORKER, HUMAUX_ROLE_PASSWORD_GATEWAY, HUMAUX_ROLE_PASSWORD_MAINTENANCE,
-//!   HUMAUX_ROLE_PASSWORD_PRIVATE_WORKER, HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER, HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER];
+//!   HUMAUX_ROLE_PASSWORD_PRIVATE_WORKER, HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER, HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_PG_FIXTURE_RECEIPTS];
 //!   modules=[]
 //! Called-by: [crate(humaux-adapters), crate(humaux-admin), crate(humaux-billing-worker), crate(humaux-consolidation-worker), crate(humaux-gateway), crate(humaux-maintenance), crate(humaux-private-worker), crate(humaux-public-pool), crate(humaux-retrieval-provider), crate(humaux-retrieval-worker), crate(xtask), tests]
 //! Invariants: [skip_or_fail prints a visible SKIP naming the missing object, or panics when the matching
@@ -40,13 +40,99 @@ pub trait DbIntegrationFixture: Sized {
     fn isolate() -> Result<Self::Handle, DbFixtureSkipReason>;
 }
 
+pub const PG_FIXTURE_CASES: &[(&str, &str, &str)] = &[
+    (
+        "humaux-adapters::billing_doors",
+        "apply_is_idempotent",
+        "m04_doors",
+    ),
+    (
+        "humaux-adapters::billing_doors",
+        "apply_refuses_mismatched_tenant_guc",
+        "m04_doors",
+    ),
+    (
+        "humaux-adapters::mcp_chooser_storage",
+        "adr_0137_tenant_admin_write_contract",
+        "mcp_chooser",
+    ),
+];
+
+fn pg_fixture_identity(dsn: &str, prefix: &str) -> Option<(String, u32)> {
+    use postgres::{Config, NoTls};
+
+    let mut config = dsn.parse::<Config>().ok()?;
+    config.connect_timeout(std::time::Duration::from_secs(2));
+    // dep: PostgreSQL(any) — attest the database created by the standard test-process fixture.
+    let mut catalog = config.connect(NoTls).ok()?;
+    let shared: String = catalog
+        .query_one("SELECT current_database()::text", &[])
+        .ok()?
+        .get(0);
+    let stem = format!("humaux_thread_{prefix}_{}_", std::process::id());
+    let rows = catalog
+        .query(
+            "SELECT datname::text FROM pg_catalog.pg_database WHERE starts_with(datname::text, $1)",
+            &[&stem],
+        )
+        .ok()?;
+    let [row] = rows.as_slice() else { return None };
+    let database: String = row.get(0);
+    if database == shared || database.strip_prefix(&stem)?.parse::<u32>().is_err() {
+        return None;
+    }
+    // dep: PostgreSQL(any) — verify identity on a connection to the isolated database itself.
+    let mut fixture = config.dbname(&database).connect(NoTls).ok()?;
+    let oid = pg_fixture_oid(&mut fixture, &database)?;
+    Some((database, oid))
+}
+
+fn pg_fixture_oid(client: &mut postgres::Client, expected_database: &str) -> Option<u32> {
+    client.query_opt(
+        "SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database() AND datname::text = $1",
+        &[&expected_database],
+    ).ok()?.map(|row| row.get(0))
+}
+
+fn nextest_pg_receipt(test_name: &str) -> Option<(std::path::PathBuf, String, u32)> {
+    let directory =
+        std::env::var_os("HUMAUX_TEST_PG_FIXTURE_RECEIPTS").filter(|dir| !dir.is_empty())?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.iter().any(|arg| arg == test_name) || !args.iter().any(|arg| arg == "--exact") {
+        return None;
+    }
+    let executable = std::env::current_exe().ok()?;
+    let stem = executable.file_stem()?.to_str()?;
+    let (binary, _, prefix) = PG_FIXTURE_CASES.iter().find(|(binary, name, _)| {
+        *name == test_name
+            && binary.split_once("::").is_some_and(|(_, target)| {
+                stem.strip_prefix(target)
+                    .is_some_and(|suffix| suffix.starts_with('-'))
+            })
+    })?;
+    let (database, oid) = pg_fixture_identity(&std::env::var("HUMAUX_TEST_PG_DSN").ok()?, prefix)?;
+    let filename = format!("{}-{test_name}", binary.replace("::", "-"));
+    Some((
+        std::path::PathBuf::from(directory).join(filename),
+        database,
+        oid,
+    ))
+}
+
 pub fn run_db_fixture<F, R>(test_name: &str, body: impl FnOnce(F::Handle) -> R)
 where
     F: DbIntegrationFixture,
 {
     match F::isolate() {
         Ok(handle) => {
+            let evidence = nextest_pg_receipt(test_name);
             body(handle);
+            if let Some((path, database, oid)) = evidence {
+                // dep: fs(nextest fixture receipt) — CI allocates this directory to one nextest invocation.
+                if let Err(error) = std::fs::write(path, format!("{database} {oid}\n")) {
+                    eprintln!("P2-TEST {test_name}: could not write fixture receipt: {error}");
+                }
+            }
         }
         Err(reason) => {
             skip_or_fail(test_name, &reason.to_string(), ExternalDep::Postgres);
@@ -197,6 +283,49 @@ pub fn role_login_dsn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p2_test_live_fixture_red_green() {
+        use postgres::{Config, NoTls};
+
+        let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+            skip_or_fail(
+                "p2_test_live_fixture_red_green",
+                "HUMAUX_TEST_PG_DSN",
+                ExternalDep::Postgres,
+            );
+            return;
+        };
+        let mut config: Config = dsn.parse().unwrap();
+        // dep: PostgreSQL(any) — disposable CI catalog for the real fixture mutation controls.
+        let mut shared = config.connect(NoTls).unwrap();
+        let shared_name = disposable::require_disposable(&mut shared).unwrap();
+        let database = format!("humaux_thread_p2_control_{}_0", std::process::id());
+        assert_eq!(pg_fixture_identity(&dsn, "p2_control"), None);
+        println!("P2-TEST fail — mock/shared setup produced no isolated PostgreSQL fixture");
+        shared
+            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .unwrap();
+        let control = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (actual, oid) = pg_fixture_identity(&dsn, "p2_control").unwrap();
+            assert_eq!(actual, database);
+            assert_ne!(shared_name, actual);
+            assert_eq!(pg_fixture_oid(&mut shared, &actual), None);
+            println!(
+                "P2-TEST fail — wrong PostgreSQL instance {shared_name}; use the disposable fixture connection {actual}"
+            );
+            // dep: PostgreSQL(any) — reconnect to the actual per-test target and observe its live identity.
+            let mut target = config.dbname(&actual).connect(NoTls).unwrap();
+            assert_eq!(pg_fixture_oid(&mut target, &actual), Some(oid));
+            println!("P2-TEST pass — restored real PostgreSQL fixture {actual}, oid={oid}");
+        }));
+        shared
+            .batch_execute(&format!("DROP DATABASE {database}"))
+            .unwrap();
+        if let Err(panic) = control {
+            std::panic::resume_unwind(panic);
+        }
+    }
 
     struct AlwaysSkip;
 

@@ -753,6 +753,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_ROLE_PASSWORD_PRIVATE_WORKER`
 - env `HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER`
 - env `HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER`
+- env `HUMAUX_TEST_PG_DSN`
+- env `HUMAUX_TEST_PG_FIXTURE_RECEIPTS`
+- service `fs(nextest fixture receipt)`
+- service `PostgreSQL(any)`
 
 #### `infra-cell::permit`
 
@@ -15708,6 +15712,7 @@ executed by:
 - `domain::context`
 - `gateway::tests::auth_pages`
 - `gateway::tests::oauth_flow`
+- `humaux-testkit`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -16346,6 +16351,9 @@ executed by:
 
 ### `fs(erasure journal)`
 - `maintenance::erasure_journal`
+
+### `fs(nextest fixture receipt)`
+- `humaux-testkit`
 
 ### `fs(recovery registry)`
 - `maintenance::export::recovery`
@@ -19535,6 +19543,7 @@ modules naming it:
 why: blocking client type of require_disposable
 
 modules naming it:
+- `humaux-testkit`
 - `testkit::disposable`
 - `testkit::tests::disposable_guard`
 - `tests`
@@ -21677,6 +21686,7 @@ modules naming it:
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
+- `xtask::gate_truth`
 - `xtask::load`
 - `xtask::load_open`
 - `xtask::main`
@@ -21772,6 +21782,7 @@ modules naming it:
 - `tests`
 - `xtask::dep_map`
 - `xtask::e2e_seed`
+- `xtask::gate_truth`
 - `xtask::migration_rehearsal`
 - `xtask::serial_lane`
 
