@@ -1,0 +1,19 @@
+migration_id = "0347_retrieval_provider_budget_retry"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('ops.reserve_retrieval_provider_budget(uuid,uuid,text,text,text,text,bigint,bigint)') IS NOT NULL;
+"""
+
+postcheck = """
+SELECT p.prosecdef
+   AND pg_get_userbyid(p.proowner) = 'role_migration_owner'
+   AND has_function_privilege('role_retrieval_worker', p.oid, 'EXECUTE')
+   AND NOT has_function_privilege('role_gateway', p.oid, 'EXECUTE')
+   AND strpos(p.prosrc, 'humaux_provider_retry_ms=') > 0
+FROM pg_proc p
+WHERE p.oid = to_regprocedure('ops.reserve_retrieval_provider_budget(uuid,uuid,text,text,text,text,bigint,bigint)');
+"""
+
+rollback_or_forward_fix = "Roll back the worker first. Old callers still handle P0002. If needed, restore the 0117 function body via forward migration with the same signature and ACL."
+backup_restore_requirement = "No table, ownership, ACL or data changes. Existing provider budget restore procedures apply."

@@ -1,6 +1,6 @@
 //! `adapters::retrieval_query_reservation` — Owner commands for private retrieval-query provenance.
 //! Depends-on: crates=[humaux-domain, humaux-local-secret-scan, serde_json, sqlx];
-//!   services=[PostgreSQL(any) w=[private.retrieval_query_sources], PostgreSQL(role_maintenance),
+//!   services=[PostgreSQL(any) r=[control.retrieval_provider_routes] w=[private.retrieval_query_sources], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker)]; env=[]; modules=[adapters::disclosure,
 //!   adapters::postgres, domain::dataclass, domain::egress, domain::identity, domain::ids, humaux-local-secret-scan]
 //! Called-by: [adapters::retrieval_query_source, retrieval-provider::adapters, tests]

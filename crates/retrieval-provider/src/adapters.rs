@@ -5,14 +5,14 @@
 //!   services=[PostgreSQL(any) r=[ops.data_disclosure_sources, ops.data_disclosures, ops.model_call_ledger,
 //!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
 //!   private.retrieval_query_sources] w=[control.egress_policies, control.memberships, control.private_reasoning_domains,
-//!   control.retrieval_provider_admission_limits, control.tenants, control.users, control.workspaces, private.events,
+//!   control.retrieval_provider_admission_limits, control.retrieval_provider_routes, control.tenants, control.users, control.workspaces, private.events,
 //!   private.evidence_objects, private.memory_evidence, private.memory_records, private.retrieval_query_sources], PostgreSQL(owner),
 //!   PostgreSQL(role_retrieval_worker), DashScope];
 //!   env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
 //!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
 //!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
-//!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics]
+//!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics, retrieval-provider::router]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [the only module naming DashScope wire shapes (§19 gate); every call reserves budget/ledger first and
 //!   a refused reservation is CostBudgetExceeded with no dispatch; provider failures map to

@@ -70,6 +70,7 @@ uuid = "1.25.0"
 # already a workspace dependency (`humaux-telemetry`, `humaux-infra-egress`).
 # why: loud calibration stand-down warnings in the rerank failover path; used-by: [retrieval-provider::failover]
 tracing = "0.1.44"
+# why: deadline-bound fair turns and retry timers; used-by: [retrieval-provider::adapters, retrieval-provider::admission]
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
