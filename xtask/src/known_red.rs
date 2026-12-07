@@ -28,11 +28,9 @@ const LEDGER_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/known_red.toml")
 /// Name used in messages (what a reader opens).
 const LEDGER_FILE: &str = "xtask/known_red.toml";
 /// §78.1 / M01 D7: remove resolved ids only; a replacement violation cannot inherit a removed row.
-const MAGIC_LITERAL_HASHES: [u64; 12] = [
+const MAGIC_LITERAL_HASHES: [u64; 10] = [
     0x3bc3_7190_80ec_3519,
     0xc7d1_324c_9029_8475,
-    0xc7d1_2f4c_9029_7f5c,
-    0xc7d1_304c_9029_810f,
     0xa978_1de5_a170_a81c,
     0xea23_55cf_3a2e_10e4,
     0x35ea_5cad_739d_d46c,
