@@ -834,7 +834,7 @@ fn d11_document_recall_requires_authorized_hops_and_canonical_root() {
             journey.assert_pinned_root().await;
 
             let stream = StreamKey::new(TenantId(owner.tenant_id), "workspace", journey.workspace, "knowledge", "ingest", "v1");
-            assert!(forget_repo::tombstone(&owner.maintenance, &stream, journey.old_seq).await.unwrap());
+            assert!(forget_repo::tombstone(&owner.maintenance, &stream, journey.old_seq.try_into().unwrap()).await.unwrap());
             journey.assert_no_derived_disclosure(&journey.recalled().await, "root tombstoned");
             let root = get_artifact(address, &journey.artifact_bearer, journey.old.artifact).await;
             assert_refusal(&root, &["NOT_FOUND"]);
