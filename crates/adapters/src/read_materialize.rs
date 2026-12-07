@@ -36,7 +36,10 @@ use crate::private_projection_registry::read_private_memory_points_in_txn;
 use crate::read_gate::{
     BACKING_CLOSURE_SQL, ReadAuthorization, readable_memory_ids, visibility_readable,
 };
-use crate::retrieve::{OverlayCandidate, lookup_overlay_in_txn, read_lookup_frontier_in_txn};
+use crate::retrieve::{
+    OverlayCandidate, lookup_overlay_in_txn, read_lookup_frontier_in_txn,
+    refused_evidence_sources_in_txn,
+};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -2125,6 +2128,19 @@ async fn begin_get_snapshot(
         include_history,
     )
     .await?;
+    if refused_evidence_sources_in_txn(
+        &mut txn,
+        &read_authorization,
+        scope.workspace_id.map(|id| id.0),
+        &[memory_id.0],
+        &[],
+    )
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?
+    .contains(&memory_id.0)
+    {
+        return Err(ErrorCode::NotFound);
+    }
     let grounding = direct_get_grounding_in_txn(
         &mut txn,
         authorization,
