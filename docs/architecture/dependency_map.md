@@ -941,6 +941,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
+- reads `private.document_extractions`
+- reads `private.document_nodes`
+- reads `private.document_receipts`
+- reads `private.document_versions`
 - reads `private.event_identity`
 - reads `private.events`
 - reads `private.evidence_affects`
@@ -4194,6 +4198,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
+- reads `private.document_extractions`
+- reads `private.document_nodes`
+- reads `private.document_receipts`
+- reads `private.document_versions`
 - reads `private.event_identity`
 - reads `private.events`
 - reads `private.evidence_affects`
@@ -11860,6 +11868,8 @@ executed by:
 ### `private.document_extractions`
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -11869,6 +11879,8 @@ executed by:
 ### `private.document_nodes`
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -11877,6 +11889,8 @@ executed by:
 
 ### `private.document_receipts`
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -11886,6 +11900,8 @@ executed by:
 ### `private.document_versions`
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`

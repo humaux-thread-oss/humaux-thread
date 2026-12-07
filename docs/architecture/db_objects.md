@@ -12376,6 +12376,8 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -12405,6 +12407,8 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -12433,6 +12437,8 @@ foreign keys (outgoing):
 - fk: tenant_id, evidence_id -> private.document_versions (NOT NULL)
 
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
@@ -12463,6 +12469,8 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`

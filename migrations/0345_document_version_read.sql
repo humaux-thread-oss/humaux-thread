@@ -83,9 +83,11 @@ GRANT SELECT ON private.document_versions, private.document_receipts, private.do
 
 ALTER TABLE private.document_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.document_versions FORCE ROW LEVEL SECURITY;
+CREATE POLICY document_versions_tenant ON private.document_versions AS RESTRICTIVE
+  USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 CREATE POLICY document_versions_read ON private.document_versions FOR SELECT TO role_gateway USING (
-  tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
-  AND EXISTS (
+  EXISTS (
     SELECT FROM private.evidence_objects AS source
     WHERE (source.tenant_id, source.evidence_id) = (document_versions.tenant_id, document_versions.receipt_evidence_id)
       AND source.evidence_kind = 'ARTIFACT' AND source.origin_class = 'UploadedArtifact'
@@ -99,31 +101,36 @@ CREATE POLICY document_versions_read ON private.document_versions FOR SELECT TO 
   )
 );
 CREATE POLICY document_versions_erasure ON private.document_versions TO role_migration_owner
-  USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
-         AND private.evidence_purge_root(receipt_evidence_id)) WITH CHECK (false);
+  USING (private.evidence_purge_root(receipt_evidence_id)) WITH CHECK (false);
 
 ALTER TABLE private.document_receipts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.document_receipts FORCE ROW LEVEL SECURITY;
+CREATE POLICY document_receipts_tenant ON private.document_receipts AS RESTRICTIVE
+  USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 CREATE POLICY document_receipts_read ON private.document_receipts FOR SELECT TO role_gateway USING (
-  tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
-  AND EXISTS (SELECT FROM private.document_versions AS version
-              WHERE (version.tenant_id, version.receipt_evidence_id) = (document_receipts.tenant_id, document_receipts.evidence_id))
+  EXISTS (SELECT FROM private.document_versions AS version
+          WHERE (version.tenant_id, version.receipt_evidence_id) = (document_receipts.tenant_id, document_receipts.evidence_id))
 );
 
 ALTER TABLE private.document_extractions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.document_extractions FORCE ROW LEVEL SECURITY;
+CREATE POLICY document_extractions_tenant ON private.document_extractions AS RESTRICTIVE
+  USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 CREATE POLICY document_extractions_read ON private.document_extractions FOR SELECT TO role_gateway USING (
-  tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
-  AND EXISTS (SELECT FROM private.document_receipts AS receipt
-              WHERE (receipt.tenant_id, receipt.evidence_id) = (document_extractions.tenant_id, document_extractions.receipt_evidence_id))
+  EXISTS (SELECT FROM private.document_receipts AS receipt
+          WHERE (receipt.tenant_id, receipt.evidence_id) = (document_extractions.tenant_id, document_extractions.receipt_evidence_id))
 );
 
 ALTER TABLE private.document_nodes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.document_nodes FORCE ROW LEVEL SECURITY;
+CREATE POLICY document_nodes_tenant ON private.document_nodes AS RESTRICTIVE
+  USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 CREATE POLICY document_nodes_read ON private.document_nodes FOR SELECT TO role_gateway USING (
-  tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
-  AND EXISTS (SELECT FROM private.document_extractions AS extraction
-              WHERE (extraction.tenant_id, extraction.extraction_id) = (document_nodes.tenant_id, document_nodes.extraction_id))
+  EXISTS (SELECT FROM private.document_extractions AS extraction
+          WHERE (extraction.tenant_id, extraction.extraction_id) = (document_nodes.tenant_id, document_nodes.extraction_id))
 );
 
 -- §37: the erasure journal can reduce the receipt to an anchor without deleting its Evidence ID.
