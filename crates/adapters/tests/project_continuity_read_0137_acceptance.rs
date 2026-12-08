@@ -114,6 +114,58 @@ fn error_in_savepoint(client: &mut Client, sql: &str, params: &[&(dyn ToSql + Sy
     code
 }
 
+fn derived_slot_sqlstate(client: &mut Client, fixture: &Fixture, relation: &str) -> String {
+    client
+        .batch_execute("SAVEPOINT derived_slot_probe")
+        .unwrap();
+    let params: &[&(dyn ToSql + Sync)] = &[&fixture.tenant, &fixture.workspace, &fixture.project];
+    let result = client.query_one(
+        &format!(
+            "INSERT INTO {relation}(tenant_id,workspace_id,project_id,facet_kind) \
+             VALUES($1,$2,$3,'HANDOFF') RETURNING facet_kind,slot_version"
+        ),
+        params,
+    );
+    let actual = match result {
+        Ok(row) => {
+            let count: i64 = client
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM {relation} WHERE tenant_id=$1 AND workspace_id=$2 \
+                         AND project_id=$3 AND facet_kind='HANDOFF'"
+                    ),
+                    params,
+                )
+                .unwrap()
+                .get(0);
+            let kind: String = row.get(0);
+            let version: i64 = row.get(1);
+            assert_eq!((kind.as_str(), version, count), ("HANDOFF", 0, 1));
+            println!(
+                "W3_DERIVED_SLOT relation={relation} kind={kind} outcome=accepted slot_version={version} visible_rows={count}"
+            );
+            "accepted".to_owned()
+        }
+        Err(error) => {
+            let code = state(&error).unwrap_or("non-database-error");
+            let constraint = error
+                .as_db_error()
+                .and_then(|db| db.constraint())
+                .unwrap_or("-");
+            println!(
+                "W3_DERIVED_SLOT relation={relation} kind=HANDOFF outcome=rejected sqlstate={code} constraint={constraint}"
+            );
+            code.to_owned()
+        }
+    };
+    client
+        .batch_execute(
+            "ROLLBACK TO SAVEPOINT derived_slot_probe; RELEASE SAVEPOINT derived_slot_probe",
+        )
+        .unwrap();
+    actual
+}
+
 struct BarrierGuard {
     fixture: Fixture,
     object_id: Uuid,
@@ -688,6 +740,11 @@ fn structural_damage_and_unrepresentable_corruption_fail_closed() {
         dsn,
         "structural_damage_and_unrepresentable_corruption_fail_closed",
     );
+    let current = guarded.read().expect("authorized ordinary GOAL read");
+    assert_goal(&current, "CURRENT", None);
+    assert_eq!(goal(&current)["current"]["facet_version"], 1);
+    println!("W3_DERIVED_SLOT adapter_read kind=GOAL status=CURRENT facet_version=1");
+
     let mut admin = guarded.admin();
     admin.batch_execute("BEGIN").unwrap();
     let cases = [
@@ -701,12 +758,6 @@ fn structural_damage_and_unrepresentable_corruption_fail_closed() {
             "unknown slot",
             "INSERT INTO private.continuity_facet_slots(tenant_id,workspace_id,project_id,facet_kind) \
              VALUES($1,$2,$3,'UNKNOWN')",
-            "23514",
-        ),
-        (
-            "derived slot",
-            "INSERT INTO private.continuity_facet_slots(tenant_id,workspace_id,project_id,facet_kind) \
-             VALUES($1,$2,$3,'HANDOFF')",
             "23514",
         ),
     ];
@@ -741,7 +792,63 @@ fn structural_damage_and_unrepresentable_corruption_fail_closed() {
         "23514",
         "append-only link/array source closure"
     );
+    let product = derived_slot_sqlstate(&mut admin, &guarded, "private.continuity_facet_slots");
+    admin
+        .batch_execute(
+            "CREATE TEMP TABLE continuity_w3_slots (LIKE private.continuity_facet_slots INCLUDING ALL) \
+             ON COMMIT DROP",
+        )
+        .unwrap();
+    let persistence: String = admin
+        .query_one(
+            "SELECT relpersistence::text FROM pg_class WHERE oid='pg_temp.continuity_w3_slots'::regclass",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(persistence, "t");
+    let ordinary: i64 = admin
+        .query_one(
+            "INSERT INTO pg_temp.continuity_w3_slots(tenant_id,workspace_id,project_id,facet_kind) \
+             VALUES($1,$2,$3,'GOAL') RETURNING slot_version",
+            &[&guarded.tenant, &guarded.workspace, &guarded.project],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(ordinary, 0);
+    println!(
+        "W3_DERIVED_SLOT relation=pg_temp.continuity_w3_slots persistence={persistence} kind=GOAL outcome=accepted slot_version={ordinary}"
+    );
+    let unknown = error_in_savepoint(
+        &mut admin,
+        "INSERT INTO pg_temp.continuity_w3_slots(tenant_id,workspace_id,project_id,facet_kind) \
+         VALUES($1,$2,$3,'UNKNOWN')",
+        &[&guarded.tenant, &guarded.workspace, &guarded.project],
+    );
+    assert_eq!(unknown, "23514", "unknown temporary slot");
+    println!(
+        "W3_DERIVED_SLOT relation=pg_temp.continuity_w3_slots kind=UNKNOWN sqlstate={unknown}"
+    );
+    let temporary = derived_slot_sqlstate(&mut admin, &guarded, "pg_temp.continuity_w3_slots");
     admin.batch_execute("ROLLBACK").unwrap();
+    let row = admin
+        .query_one(
+            "SELECT to_regclass('pg_temp.continuity_w3_slots') IS NULL, \
+                    (SELECT count(*) FROM private.continuity_facet_slots \
+                     WHERE tenant_id=$1 AND project_id=$2 AND facet_kind='HANDOFF')",
+            &[&guarded.tenant, &guarded.project],
+        )
+        .unwrap();
+    let cleanup = (row.get::<_, bool>(0), row.get::<_, i64>(1));
+    assert_eq!(cleanup, (true, 0));
+    println!(
+        "W3_DERIVED_SLOT temporary_removed={} product_handoff_rows={}",
+        cleanup.0, cleanup.1
+    );
+    for (relation, result) in [("product", product), ("temporary", temporary)] {
+        assert_eq!(result, "23514", "derived slot ({relation})");
+        println!("W3_DERIVED_SLOT rejection_assertion relation={relation} PASS");
+    }
 }
 
 #[test]
