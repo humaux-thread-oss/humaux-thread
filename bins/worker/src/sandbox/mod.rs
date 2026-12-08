@@ -63,7 +63,6 @@ mod linux {
 
     const POISON: u8 = 65;
 
-    #[derive(Default)]
     struct Settings {
         limits: Limits,
         session: Option<PathBuf>,
@@ -77,7 +76,11 @@ mod linux {
         if mode == "--child" || mode == "--child-scratch" {
             return ExitCode::from(child(mode == "--child-scratch", args));
         }
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            limits: Limits::default(),
+            session: None,
+            cgroup: None,
+        };
         while let Some(flag) = args.next() {
             let Some(value) = args.next() else {
                 return report(64);
