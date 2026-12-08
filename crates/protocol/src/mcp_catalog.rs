@@ -747,6 +747,7 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_value::<Scope>(json!(wire)).unwrap(), scope);
             assert_eq!(scope.roles(), roles.as_slice());
+            println!("W3_PROJECT_SCOPE registered wire={wire} parsed={scope:?}");
         }
         let catalog = CanonicalCatalog::load().unwrap();
         let relay: BTreeSet<_> = catalog
@@ -758,6 +759,72 @@ mod tests {
         assert_eq!(
             relay,
             BTreeSet::from(["continuity.get", "coordinate.lock_release"])
+        );
+
+        let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let operation = manifest["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|operation| operation["op"] == "continuity.get")
+            .unwrap();
+        operation["scope"] = json!("project");
+        let manifest_error = serde_json::from_value::<Manifest>(manifest)
+            .err()
+            .expect("the embedded catalog's manifest parser rejects an unknown scope");
+        assert!(
+            manifest_error
+                .to_string()
+                .contains("unknown variant `project`")
+        );
+        println!("W3_PROJECT_SCOPE manifest_scope_rejected error={manifest_error}");
+
+        let project_id = "018d32a7-0000-7000-8000-000000000001";
+        let valid = json!({"action":"get","project_id":project_id});
+        let decoded = crate::mcp_profile::validate(ToolName::Continuity, &valid).unwrap();
+        assert_eq!(decoded.args, json!({"project_id":project_id}));
+        let descriptor = catalog
+            .validate(ToolName::Continuity, &decoded.args)
+            .unwrap();
+        assert_eq!(descriptor.operation_key(), "continuity.get");
+        assert_eq!(descriptor.required_scope(), "context:read");
+        println!(
+            "W3_PROJECT_SCOPE get_project_id={project_id} required_scope={}",
+            descriptor.required_scope()
+        );
+        let flat_rejection = crate::mcp_profile::validate(
+            ToolName::Continuity,
+            &json!({"action":"get","project_id":project_id,"scope":"project"}),
+        )
+        .unwrap_err();
+        assert_eq!(flat_rejection.code(), ErrorCode::InvalidInput);
+        assert_eq!(
+            flat_rejection.reason(),
+            "continuity.get: field `scope` is not accepted by this action"
+        );
+        println!(
+            "W3_PROJECT_SCOPE flat_profile code={} reason={}",
+            flat_rejection.code().as_str(),
+            flat_rejection.reason(),
+        );
+        assert_eq!(
+            catalog
+                .validate(
+                    ToolName::Continuity,
+                    &json!({"project_id":project_id,"scope":"project"})
+                )
+                .err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        println!("W3_PROJECT_SCOPE canonical_input code=INVALID_INPUT");
+
+        let native = serde_json::from_value::<Scope>(json!("project"));
+        println!("W3_PROJECT_SCOPE native_parse wire=project result={native:?}");
+        let observed = native.map(|scope| format!("{scope:?}"));
+        println!("W3_PROJECT_SCOPE observed_parse wire=project result={observed:?}");
+        assert!(
+            observed.is_err(),
+            "catalog Scope closed set must reject project; observed={observed:?}"
         );
     }
 
