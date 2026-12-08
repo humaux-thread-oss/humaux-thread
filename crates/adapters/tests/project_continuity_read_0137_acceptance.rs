@@ -807,6 +807,24 @@ fn structural_damage_and_unrepresentable_corruption_fail_closed() {
         .unwrap()
         .get(0);
     assert_eq!(persistence, "t");
+    let kind_check: String = admin
+        .query_one(
+            "SELECT pg_get_expr(conbin,conrelid) FROM pg_constraint \
+             WHERE conrelid='pg_temp.continuity_w3_slots'::regclass \
+               AND conname='continuity_facet_slots_kind_closed'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute(&format!(
+            "ALTER TABLE pg_temp.continuity_w3_slots \
+             DROP CONSTRAINT continuity_facet_slots_kind_closed, \
+             ADD CONSTRAINT continuity_facet_slots_kind_closed \
+             CHECK (({kind_check}) OR facet_kind = 'COVERAGE')"
+        ))
+        .unwrap();
+    println!("W3_DERIVED_SLOT relation=pg_temp.continuity_w3_slots mutation=allow_COVERAGE_only");
     let ordinary: i64 = admin
         .query_one(
             "INSERT INTO pg_temp.continuity_w3_slots(tenant_id,workspace_id,project_id,facet_kind) \
