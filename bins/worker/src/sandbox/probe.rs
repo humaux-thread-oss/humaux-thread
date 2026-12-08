@@ -88,6 +88,7 @@ fn seccomp() -> io::Result<()> {
         load(0),
     ];
     for syscall in [
+        libc::SYS_socket,
         libc::SYS_read,
         libc::SYS_write,
         libc::SYS_readv,
