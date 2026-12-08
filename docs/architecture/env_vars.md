@@ -5283,6 +5283,18 @@ processes:
 modules:
 - `public-worker::main`
 
+### `HUMAUX_Q03_ARM_BINARIES`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::support::semantic_recall_startup`
+
 ### `HUMAUX_QDRANT_CIDR`
 - witness: literal
 - registry: raw
@@ -5403,6 +5415,18 @@ processes:
 
 modules:
 - `humaux-testkit`
+
+### `HUMAUX_REQUIRE_Q03_GATEWAY_ARMS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::support::semantic_recall_startup`
 
 ### `HUMAUX_REQUIRE_QDRANT`
 - witness: literal

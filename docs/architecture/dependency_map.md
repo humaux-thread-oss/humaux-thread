@@ -20495,6 +20495,7 @@ modules naming it:
 - `gateway::rerank_client`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::semantic_recall_wiring`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `humaux-cache` (normal)

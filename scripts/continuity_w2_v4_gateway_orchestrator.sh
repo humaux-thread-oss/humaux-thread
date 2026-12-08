@@ -11,7 +11,14 @@ authority_sha='64c138228902d3839174bc499200289bb9d0e1f7eae8443f00b3453fa80b0e4c'
 adjudication_sha='315eaf6ab2d7144a20020e7a37c0c52792ef027ec24743499a27d9e38c809762'
 review_sha='04279fdf7e08d88ffa64467b87a22ae56299c65a1e5e903065791a83f11965a1'
 
-sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+sha256() {
+    sum=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+    lines=$(printf '%s\n' "$sum" | grep -c . || true)
+    [ "$lines" -eq 1 ] || return 1
+    hash=$(printf '%s\n' "$sum" | awk '{print $1}')
+    printf '%s\n' "$hash" | grep -Eq '^[0-9a-f]{64}$' || return 1
+    printf '%s\n' "$hash"
+}
 file_size() { wc -c <"$1" | tr -d '[:space:]'; }
 
 qualify_one_pass_log() {
@@ -201,7 +208,7 @@ on_signal() {
 }
 
 self_test() {
-    self_tmp=$(mktemp -d /Volumes/data/.humaux-w2-gateway-self-test.XXXXXX)
+    self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/humaux-w2-gateway-self-test.XXXXXX")
     trap 'rm -rf "$self_tmp"' EXIT
     cat >"$self_tmp/pass.log" <<EOF
 running 1 test
@@ -346,10 +353,293 @@ b.set'
     echo 'SELF_TEST_OK'
 }
 
+pairwise_distinct() {
+    printf '%s\n' "$@" | awk 'NF { if (seen[$0]++) bad=1 } END { exit bad ? 1 : 0 }'
+}
+
+# Three-way compare: 0 distinct, 1 duplicate, 2 comparator/input error (empty token).
+q03_three_pairwise_distinct() {
+    [ "$#" -eq 3 ] || return 2
+    a=$1
+    b=$2
+    c=$3
+    [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] || return 2
+    [ "$a" = "$b" ] && return 1
+    [ "$a" = "$c" ] && return 1
+    [ "$b" = "$c" ] && return 1
+    return 0
+}
+
+# q03_g23_5_verify sets: ok | duplicate | error
+Q03_G23_5_VERIFY_OUTCOME=error
+
+# Parse a single-line humaux_telemetry::version_line (ADR-0066 D-D); rejects multiline stdout.
+q03_parse_gateway_version_stdout() {
+    out=$1
+    lines=$(printf '%s\n' "$out" | grep -c . || true)
+    [ "$lines" -eq 1 ] || return 1
+    line=$(printf '%s\n' "$out" | sed -n '1p')
+    printf '%s\n' "$line" | grep -Eq \
+        '^humaux-gateway [^ ]+ git_sha=[0-9a-f]{40} build_time=(missing|[^[:space:]]+)$' || return 1
+    printf '%s\n' "$line"
+}
+
+q03_git_sha_from_identity_line() {
+    printf '%s\n' "$1" | sed -En 's/^humaux-gateway [^ ]+ git_sha=([0-9a-f]{40}) build_time=.*$/\1/p'
+}
+
+# One digest sample + one --version sample per arm; fields come from the same validated read.
+q03_sample_gateway_arm() {
+    binary=$1
+    [ -x "$binary" ] || {
+        echo "G23-5 red: not an executable gateway arm: $binary" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    }
+    sha=$(sha256 "$binary") || {
+        echo "G23-5 red: cannot hash gateway arm artifact: $binary" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    }
+    version_out=$("$binary" --version 2>/dev/null) || {
+        echo "G23-5 red: gateway --version failed: $binary" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    }
+    identity=$(q03_parse_gateway_version_stdout "$version_out") || {
+        echo "G23-5 red: gateway --version is not exactly one valid product identity line: $binary" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    }
+    git_sha=$(q03_git_sha_from_identity_line "$identity") || true
+    [ -n "$git_sha" ] || {
+        echo "G23-5 red: cannot read git_sha from validated identity line: $binary" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    }
+    printf '%s\t%s\n' "$sha" "$git_sha"
+}
+
+q03_gateway_product_identity_line() {
+    binary=$1
+    [ -x "$binary" ] || return 1
+    version_out=$("$binary" --version 2>/dev/null) || return 1
+    q03_parse_gateway_version_stdout "$version_out"
+}
+
+q03_binary_git_sha() {
+    line=$(q03_gateway_product_identity_line "$1") || return 1
+    q03_git_sha_from_identity_line "$line"
+}
+
+q03_g23_5_distinct_failure() {
+    field=$1
+    a=$2
+    b=$3
+    c=$4
+    q03_three_pairwise_distinct "$a" "$b" "$c"
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
+        echo "G23-5 red: $field not pairwise distinct ($a $b $c)" >&2
+        Q03_G23_5_VERIFY_OUTCOME=duplicate
+        return 1
+    fi
+    if [ "$rc" -eq 2 ]; then
+        echo "G23-5 red: $field comparator error (empty or missing value)" >&2
+        Q03_G23_5_VERIFY_OUTCOME=error
+        return 1
+    fi
+    return 0
+}
+
+q03_g23_5_verify() {
+    [ "$#" -eq 3 ] || { echo 'q03-g23-5 requires exactly three executable binaries' >&2; return 64; }
+    Q03_G23_5_VERIFY_OUTCOME=error
+    samp_a=$(q03_sample_gateway_arm "$1") || return 1
+    samp_b=$(q03_sample_gateway_arm "$2") || return 1
+    samp_c=$(q03_sample_gateway_arm "$3") || return 1
+    sha_a=$(printf '%s\n' "$samp_a" | cut -f1)
+    sha_b=$(printf '%s\n' "$samp_b" | cut -f1)
+    sha_c=$(printf '%s\n' "$samp_c" | cut -f1)
+    id_a=$(printf '%s\n' "$samp_a" | cut -f2)
+    id_b=$(printf '%s\n' "$samp_b" | cut -f2)
+    id_c=$(printf '%s\n' "$samp_c" | cut -f2)
+    q03_g23_5_distinct_failure 'binary artifact sha256' "$sha_a" "$sha_b" "$sha_c" || return 1
+    q03_g23_5_distinct_failure 'burned-in git_sha' "$id_a" "$id_b" "$id_c" || return 1
+    Q03_G23_5_VERIFY_OUTCOME=ok
+    printf 'q03_g23_5_ok\tartifact_sha256\t%s\t%s\t%s\ngit_sha\t%s\t%s\t%s\n' \
+        "$sha_a" "$sha_b" "$sha_c" "$id_a" "$id_b" "$id_c"
+}
+
+q03_g23_5_negative() {
+    [ "$#" -eq 1 ] || { echo 'q03-g23-5-negative requires one executable binary' >&2; return 64; }
+    Q03_G23_5_VERIFY_OUTCOME=error
+    if q03_g23_5_verify "$1" "$1" "$1" >/dev/null; then
+        echo 'G23-5 negative failed: duplicate binary was accepted' >&2
+        return 1
+    fi
+    if [ "$Q03_G23_5_VERIFY_OUTCOME" != duplicate ]; then
+        echo "G23-5 negative: expected duplicate-build outcome, got: $Q03_G23_5_VERIFY_OUTCOME" >&2
+        return 1
+    fi
+    echo 'Q03_G23_5_NEGATIVE_OK'
+}
+
+q03_write_mock_arm() {
+    dir=$1
+    name=$2
+    sha=$3
+    body=$4
+    printf '%s' "$body" >"$dir/$name"
+    cat >>"$dir/$name" <<EOF
+
+# mock arm for Q03 self-test
+case "\${1-}" in
+    --version)
+        printf 'humaux-gateway 0.0.0 git_sha=$sha build_time=2026-01-01T00:00:00Z\n'
+        ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod +x "$dir/$name"
+}
+
+q03_self_test() {
+    self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/humaux-q03-self-test.XXXXXX")
+    trap 'rm -rf "$self_tmp"' EXIT
+    pairwise_distinct a b c || exit 1
+    if pairwise_distinct a b a; then
+        echo 'q03-self-test: expected pairwise_distinct duplicate detection' >&2
+        return 1
+    fi
+    q03_write_mock_arm "$self_tmp" arm-a aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa '#!/bin/sh'
+    q03_write_mock_arm "$self_tmp" arm-b bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb '#!/bin/sh'
+    q03_write_mock_arm "$self_tmp" arm-c cccccccccccccccccccccccccccccccccccccccc '#!/bin/sh'
+    q03_binary_git_sha "$self_tmp/arm-a" | grep -qx aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    q03_g23_5_verify "$self_tmp/arm-a" "$self_tmp/arm-b" "$self_tmp/arm-c" >/dev/null
+    q03_g23_5_negative "$self_tmp/arm-a" | grep -Fqx 'Q03_G23_5_NEGATIVE_OK'
+    printf '#!/bin/sh\nexit 2\n' >"$self_tmp/bad-version"
+    chmod +x "$self_tmp/bad-version"
+    if q03_g23_5_negative "$self_tmp/bad-version" >/dev/null 2>&1; then
+        echo 'q03-self-test: bad --version must not pass negative' >&2
+        return 1
+    fi
+    if q03_g23_5_negative "$self_tmp/missing" >/dev/null 2>&1; then
+        echo 'q03-self-test: missing arm must not pass negative' >&2
+        return 1
+    fi
+    cat >"$self_tmp/arm-bogus" <<'EOF'
+#!/bin/sh
+case "${1-}" in
+    --version)
+        printf '%s\n' 'unrelated-program bogus git_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb build_time=missing'
+        ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod +x "$self_tmp/arm-bogus"
+    if q03_g23_5_negative "$self_tmp/arm-bogus" >/dev/null 2>&1; then
+        echo 'q03-self-test: non-gateway version line must not pass negative' >&2
+        return 1
+    fi
+    mkdir -p "$self_tmp/bin"
+    printf '%s\n' '#!/bin/sh' 'echo "this-is-not-a-sha  $3"' >"$self_tmp/bin/shasum"
+    chmod +x "$self_tmp/bin/shasum"
+    if PATH="$self_tmp/bin:$PATH" sha256 "$self_tmp/arm-a" >/dev/null 2>&1; then
+        echo 'q03-self-test: invalid sha256 token must be rejected' >&2
+        return 1
+    fi
+    mkdir -p "$self_tmp/bin2"
+    cat >"$self_tmp/bin2/shasum" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  '"$3"
+printf '%s\n' 'this-is-not-a-sha  '"$3"
+EOF
+    chmod +x "$self_tmp/bin2/shasum"
+    if PATH="$self_tmp/bin2:$PATH" sha256 "$self_tmp/arm-a" >/dev/null 2>&1; then
+        echo 'q03-self-test: multiline shasum output must be rejected' >&2
+        return 1
+    fi
+    cat >"$self_tmp/arm-multiline-version" <<'EOF'
+#!/bin/sh
+case "${1-}" in
+    --version)
+        printf '%s\n' 'unrelated-program bogus git_sha=ffffffffffffffffffffffffffffffffffffffff build_time=missing'
+        printf '%s\n' 'humaux-gateway 0.0.0 git_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa build_time=missing'
+        ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod +x "$self_tmp/arm-multiline-version"
+    if q03_sample_gateway_arm "$self_tmp/arm-multiline-version" >/dev/null 2>&1; then
+        echo 'q03-self-test: multiline --version must be rejected' >&2
+        return 1
+    fi
+    cp "$self_tmp/arm-a" "$self_tmp/binary-artifact-sha256-not-pairwise-distinct-trap"
+    q03_g23_5_negative "$self_tmp/binary-artifact-sha256-not-pairwise-distinct-trap" \
+        | grep -Fqx 'Q03_G23_5_NEGATIVE_OK'
+    printf '#!/bin/sh\nexit 2\n' >"$self_tmp/binary-artifact-sha256-not-pairwise-distinct-trap"
+    chmod +x "$self_tmp/binary-artifact-sha256-not-pairwise-distinct-trap"
+    if q03_g23_5_negative "$self_tmp/binary-artifact-sha256-not-pairwise-distinct-trap" >/dev/null 2>&1; then
+        echo 'q03-self-test: diagnostic path name must not forge duplicate outcome' >&2
+        return 1
+    fi
+    rm -rf "$self_tmp"
+    trap - EXIT
+    echo 'Q03_SELF_TEST_OK'
+}
+
+q03_prereq_check() {
+    orchestrator_root=${HUMAUX_ORCHESTRATOR_ROOT:-/Volumes/data/humaux-thread/.orchestrator}
+    q01=$orchestrator_root/cards/CORE/Q01/evidence/Q01.tar
+    q04=$orchestrator_root/cards/CORE/Q04/evidence/Q04.tar
+    q05=$orchestrator_root/cards/CORE/Q05/evidence/Q05.tar
+    for path in "$q01" "$q04" "$q05"; do
+        [ -f "$path" ] || { echo "missing prereq archive: $path" >&2; return 1; }
+    done
+    q01_sha=$(sha256 "$q01")
+    q04_sha=$(sha256 "$q04")
+    q05_sha=$(sha256 "$q05")
+    [ "$q01_sha" = 0dba528d70b67c544bcf26b4e2151ecfe4f55eee5e3a3da4b755d700712c8bd5 ] || {
+        echo "Q01.tar sha256 mismatch: $q01_sha" >&2
+        return 1
+    }
+    [ "$q04_sha" = 07befc2da580925fa8537900ae74aa249869ee97f9736474bc3262c4b66342ea ] || {
+        echo "Q04.tar sha256 mismatch: $q04_sha" >&2
+        return 1
+    }
+    [ "$q05_sha" = 3cad75bc3e29659383165e3ad3985bcefb630f48f4165561d4a5ec55b062e1a6 ] || {
+        echo "Q05.tar sha256 mismatch: $q05_sha" >&2
+        return 1
+    }
+    printf 'q03_prereq_ok\nQ01\t%s\nQ04\t%s\nQ05\t%s\n' "$q01_sha" "$q04_sha" "$q05_sha"
+}
+
 case ${1-} in
     --self-test) [ "$#" -eq 1 ] || exit 64; self_test; exit 0 ;;
+    --q03-self-test) [ "$#" -eq 1 ] || exit 64; q03_self_test; exit 0 ;;
+    --q03-prereq-check) [ "$#" -eq 1 ] || exit 64; q03_prereq_check; exit 0 ;;
+    --q03-g23-5)
+        [ "$#" -eq 4 ] || {
+            echo 'usage: continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 <bin-a> <bin-b> <bin-c>' >&2
+            exit 64
+        }
+        q03_g23_5_verify "$2" "$3" "$4"
+        exit 0
+        ;;
+    --q03-g23-5-negative)
+        [ "$#" -eq 2 ] || {
+            echo 'usage: continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5-negative <bin>' >&2
+            exit 64
+        }
+        q03_g23_5_negative "$2"
+        exit 0
+        ;;
     '') ;;
-    *) echo 'usage: continuity_w2_v4_gateway_orchestrator.sh [--self-test]' >&2; exit 64 ;;
+    *)
+        echo 'usage: continuity_w2_v4_gateway_orchestrator.sh [--self-test|--q03-self-test|--q03-prereq-check|--q03-g23-5 a b c|--q03-g23-5-negative bin]' >&2
+        exit 64
+        ;;
 esac
 
 repo_root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
