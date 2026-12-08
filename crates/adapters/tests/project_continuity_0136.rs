@@ -418,6 +418,84 @@ fn execute_error_in_savepoint(
     code
 }
 
+type ImmutableFixtureState = (Value, Vec<u8>, Vec<(Uuid, Vec<u8>)>);
+
+fn immutable_fixture_state(
+    client: &mut Client,
+    schema: &str,
+    version: Uuid,
+) -> ImmutableFixtureState {
+    let row = client
+        .query_one(
+            &format!(
+                "SELECT body,body_sha256 FROM {schema}.continuity_facet_versions \
+                 WHERE facet_version_id=$1"
+            ),
+            &[&version],
+        )
+        .unwrap();
+    let links = client
+        .query(
+            &format!(
+                "SELECT memory_id,memory_sha256 FROM {schema}.continuity_facet_memory_links \
+                 WHERE facet_version_id=$1 ORDER BY memory_id"
+            ),
+            &[&version],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.get(0), link.get(1)))
+        .collect();
+    (row.get(0), row.get(1), links)
+}
+
+fn immutable_mutation_probes(client: &mut Client, schema: &str, version: Uuid) -> [String; 2] {
+    let versions = format!("{schema}.continuity_facet_versions");
+    let links = format!("{schema}.continuity_facet_memory_links");
+    [
+        (
+            "UPDATE",
+            &versions,
+            format!(
+                "UPDATE {versions} SET body='{{}}'::jsonb, \
+                 body_sha256=sha256(convert_to('{{}}'::jsonb::text,'UTF8')) WHERE facet_version_id=$1"
+            ),
+        ),
+        (
+            "DELETE",
+            &links,
+            format!("DELETE FROM {links} WHERE facet_version_id=$1"),
+        ),
+    ]
+    .map(|(operation, relation, sql)| {
+        client.batch_execute("SAVEPOINT immutable_probe").unwrap();
+        let outcome = match client.execute(&sql, &[&version]) {
+            Err(error) => {
+                let db = error.as_db_error().expect("append-only database rejection");
+                let code = state(&error).unwrap();
+                println!(
+                    "W3_IMMUTABLE operation={operation} relation={relation} outcome=rejected sqlstate={code} message={:?}",
+                    db.message()
+                );
+                code.to_owned()
+            }
+            Ok(affected) => {
+                assert_eq!(affected, 1, "the intended synthetic row was mutated");
+                let (body, _, surviving_links) = immutable_fixture_state(client, schema, version);
+                println!(
+                    "W3_IMMUTABLE operation={operation} relation={relation} outcome=accepted affected={affected} body={body} memory_links={}",
+                    surviving_links.len()
+                );
+                "accepted".into()
+            }
+        };
+        client
+            .batch_execute("ROLLBACK TO SAVEPOINT immutable_probe; RELEASE SAVEPOINT immutable_probe")
+            .unwrap();
+        outcome
+    })
+}
+
 #[test]
 fn migration_static_contract_witnesses() {
     let sql = include_str!("../../../migrations/0136_project_continuity.sql");
@@ -902,6 +980,10 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         .unwrap()
         .get(0);
     assert_eq!(gateway_execute_count, 2);
+    let original = immutable_fixture_state(&mut admin, "private", goal_version);
+    assert_eq!(original.0, json!({"guard":"goal"}));
+    assert_eq!(original.1, goal.get::<_, Vec<u8>>("body_sha256"));
+    assert_eq!(original.2, [(f.memory, f.memory_hash.clone())]);
 
     // dep: PostgreSQL(role_migration_owner) — role switch before the scoped statements for `owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced`
     admin
@@ -930,22 +1012,7 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         ),
         "23514"
     );
-    assert_eq!(
-        execute_error_in_savepoint(
-            &mut admin,
-            "UPDATE private.continuity_facet_versions SET body='{}' WHERE facet_version_id=$1",
-            &[&goal_version],
-        ),
-        "23514"
-    );
-    assert_eq!(
-        execute_error_in_savepoint(
-            &mut admin,
-            "DELETE FROM private.continuity_facet_memory_links WHERE facet_version_id=$1",
-            &[&goal_version],
-        ),
-        "23514"
-    );
+    let product = immutable_mutation_probes(&mut admin, "private", goal_version);
     assert_eq!(
         execute_error_in_savepoint(
             &mut admin,
@@ -956,6 +1023,13 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         "23514"
     );
     admin.batch_execute("COMMIT").unwrap();
+    assert_eq!(
+        immutable_fixture_state(&mut admin, "private", goal_version),
+        original
+    );
+    println!(
+        "W3_IMMUTABLE product_owner_commit body_unchanged=true body_hash_unchanged=true memory_link_unchanged=true"
+    );
 
     let orphan_version = Uuid::now_v7();
     // dep: PostgreSQL(role_migration_owner) — role switch before the scoped statements for `owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced`
@@ -1025,6 +1099,106 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         .unwrap()
         .get(0);
     assert_eq!(trigger_count, 5);
+
+    let successor_body = json!({"guard":"ordinary append"});
+    let successor = publish(
+        &mut gateway,
+        f.tenant,
+        f.workspace,
+        project,
+        f.principal,
+        None,
+        "GOAL",
+        1,
+        &successor_body,
+        &[f.memory],
+        std::slice::from_ref(&f.memory_hash),
+        &[],
+        &[],
+    )
+    .expect("ordinary successor publication commits");
+    let successor_id: Uuid = successor.get("facet_version_id");
+    assert_ne!(successor_id, goal_version);
+    assert_eq!(successor.get::<_, i64>("facet_version"), 2);
+    assert_eq!(successor.get::<_, i64>("slot_version"), 2);
+    let appended = immutable_fixture_state(&mut admin, "private", successor_id);
+    assert_eq!(
+        appended,
+        (
+            successor_body,
+            successor.get::<_, Vec<u8>>("body_sha256"),
+            original.2.clone()
+        )
+    );
+    let pointer: Uuid = admin
+        .query_one(
+            "SELECT current_version_id FROM private.continuity_facet_slots \
+             WHERE project_id=$1 AND facet_kind='GOAL'",
+            &[&project],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(pointer, successor_id);
+    assert_eq!(
+        immutable_fixture_state(&mut admin, "private", goal_version),
+        original
+    );
+    println!(
+        "W3_IMMUTABLE ordinary_append facet=GOAL version=2 slot_version=2 committed=true original_version_unchanged=true new_memory_links=1"
+    );
+
+    admin.batch_execute(
+        "BEGIN; \
+         CREATE TEMP TABLE continuity_facet_versions (LIKE private.continuity_facet_versions INCLUDING ALL) ON COMMIT DROP; \
+         CREATE TEMP TABLE continuity_facet_memory_links (LIKE private.continuity_facet_memory_links INCLUDING ALL) ON COMMIT DROP; \
+         CREATE TRIGGER continuity_facet_versions_append_only BEFORE UPDATE OR DELETE \
+           ON pg_temp.continuity_facet_versions FOR EACH ROW EXECUTE FUNCTION private.continuity_append_only_guard(); \
+         CREATE TRIGGER continuity_facet_memory_links_append_only BEFORE UPDATE OR DELETE \
+           ON pg_temp.continuity_facet_memory_links FOR EACH ROW EXECUTE FUNCTION private.continuity_append_only_guard()"
+    ).unwrap();
+    assert_eq!(admin.execute(
+        "INSERT INTO pg_temp.continuity_facet_versions SELECT * FROM private.continuity_facet_versions WHERE facet_version_id=$1",
+        &[&goal_version],
+    ).unwrap(), 1);
+    assert_eq!(admin.execute(
+        "INSERT INTO pg_temp.continuity_facet_memory_links SELECT * FROM private.continuity_facet_memory_links WHERE facet_version_id=$1",
+        &[&goal_version],
+    ).unwrap(), 1);
+    assert_eq!(
+        immutable_fixture_state(&mut admin, "pg_temp", goal_version),
+        original
+    );
+    let temporary = immutable_mutation_probes(&mut admin, "pg_temp", goal_version);
+    assert_eq!(
+        immutable_fixture_state(&mut admin, "pg_temp", goal_version),
+        original
+    );
+    println!(
+        "W3_IMMUTABLE temporary_after_savepoints body_unchanged=true body_hash_unchanged=true memory_link_unchanged=true"
+    );
+    admin.batch_execute("ROLLBACK").unwrap();
+    let removed: bool = admin
+        .query_one(
+            "SELECT to_regclass('pg_temp.continuity_facet_versions') IS NULL \
+             AND to_regclass('pg_temp.continuity_facet_memory_links') IS NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(removed);
+    assert_eq!(
+        immutable_fixture_state(&mut admin, "private", goal_version),
+        original
+    );
+    println!(
+        "W3_IMMUTABLE temporary_removed={removed} product_version_and_memory_link_unchanged=true"
+    );
+    for (schema, results) in [("private", product), ("pg_temp", temporary)] {
+        for (operation, actual) in ["UPDATE", "DELETE"].into_iter().zip(results) {
+            assert_eq!(actual, "23514", "immutable {operation} ({schema})");
+            println!("W3_IMMUTABLE rejection_assertion operation={operation} schema={schema} PASS");
+        }
+    }
 }
 
 #[test]
