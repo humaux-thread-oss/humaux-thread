@@ -6737,7 +6737,6 @@ modules:
 - `adapters::tests::support::throwaway_db`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
-- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `admin::tests::probes`
 - `consolidation-worker::tests::consolidation_hop_e2e`

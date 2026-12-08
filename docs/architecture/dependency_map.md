@@ -15989,7 +15989,6 @@ executed by:
 - `adapters::tests::switch_user_private`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
-- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `admin::tests::probes`
 - `billing-worker::tests::process`
@@ -18105,7 +18104,6 @@ modules naming it:
 - `adapters::tests::support::truncate_probe`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
-- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -18345,7 +18343,6 @@ modules naming it:
 - `adapters::tests::switch_user_private`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
-- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -23986,15 +23983,6 @@ db-bound (default run): no
 services (computed):
 
 default run:
-
-### `crates/adapters/tests/upload_deadline.rs`
-db-bound (default run): yes
-
-services (computed):
-- PostgreSQL
-
-default run:
-- PostgreSQL
 
 ### `crates/adapters/tests/visible_index_count.rs`
 db-bound (default run): yes
