@@ -6,7 +6,8 @@
 //!   control.memberships, control.tenants, control.workspaces, private.continuity_facet_evidence_links,
 //!   private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions,
 //!   private.continuity_projects] x=[private.publish_continuity_facet, private.register_continuity_project],
-//!   HTTP(gateway)]; env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
+//!   PostgreSQL(owner) r=[ops.model_call_ledger] w=[private.memory_records], HTTP(gateway)];
+//!   env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
 //!   HUMAUX_CONTINUITY_W2_FORCE_NATIVE_PANIC]; modules=[adapters::postgres, gateway::limiter,
 //!   adapters::tests::support::operation_receipt_fixture, contracts::retrieval_config, domain::context,
 //!   domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application,
