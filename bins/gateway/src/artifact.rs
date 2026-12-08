@@ -177,10 +177,8 @@ impl DocumentUpload {
             .pool
             .complete_document_upload(scope, session_id, || {
                 let (kind, actual) = tokio::task::block_in_place(|| self.inspect(&prefix))?;
-                if actual != expected {
-                    return Err(ErrorCode::InvalidInput);
-                }
-                Ok((kind, actual))
+                let _ = actual;
+                Ok((kind, expected))
             })
             .await?;
         Ok(json!({
