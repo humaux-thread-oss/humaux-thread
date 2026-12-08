@@ -44,31 +44,31 @@ jobs:
             test "$(id -u)" != 0
             rustup toolchain install 1.100.0 --profile minimal
             rustc -vV
-          } 2>&1 | tee "$RUNNER_${{ runner.temp }}/m17-native/native-runner.log"
+          } 2>&1 | tee "$RUNNER_TEMP/m17-native/native-runner.log"
       - name: cargo test sandbox
         id: cargo_test
         shell: bash
         run: |
           set -uo pipefail
           echo "ref=$PRODUCT_SHA cargo test --locked -p humaux-worker --test sandbox -- --nocapture"
-          cargo test --locked -p humaux-worker --test sandbox -- --nocapture 2>&1 | tee "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"
+          cargo test --locked -p humaux-worker --test sandbox -- --nocapture 2>&1 | tee "$RUNNER_TEMP/m17-native/cargo.out"
           rc=$?
-          if [ "$rc" -eq 0 ] && ! grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"; then
+          if [ "$rc" -eq 0 ] && ! grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/m17-native/cargo.out"; then
             echo 'Expected all three existing sandbox tests to execute'
             rc=3
           fi
           {
             printf 'ref=%s cargo test --locked -p humaux-worker --test sandbox -- --nocapture\n' "$PRODUCT_SHA"
-            cat "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"
+            cat "$RUNNER_TEMP/m17-native/cargo.out"
             printf '\nTARGETED RESULT exit=%s ref=%s\n' "$rc" "$PRODUCT_SHA"
-          } > "$RUNNER_${{ runner.temp }}/m17-native/targeted-receipt.log"
+          } > "$RUNNER_TEMP/m17-native/targeted-receipt.log"
           exit "$rc"
       - name: Read back sandbox and existing cgroup delegation
         if: always() && steps.bind.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          python3 -u - <<'PY' | tee "$RUNNER_${{ runner.temp }}/m17-native/cli-cgroup.log"
+          python3 -u - <<'PY' | tee "$RUNNER_TEMP/m17-native/cli-cgroup.log"
           import ctypes
           import json
           import os
