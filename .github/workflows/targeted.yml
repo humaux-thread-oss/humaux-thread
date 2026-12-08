@@ -372,7 +372,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo test -p humaux-gateway --test semantic_recall_wiring \
-            -- --ignored --exact g23_5_three_gateway_arms_distinct_provenance --nocapture \
+            semantic_recall_startup::g23_5_three_gateway_arms_distinct_provenance \
+            -- --ignored --exact --nocapture \
             2>&1 | tee "$RUNNER_TEMP/q03-three-arm-green.log"
           grep -Fq 'G23_5_THREE_ARM_OK' "$RUNNER_TEMP/q03-three-arm-green.log"
           scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 \
