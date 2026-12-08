@@ -1010,7 +1010,7 @@ impl GatewayGuard {
             }
             self.postauth_rate(context, &scope, operation)?;
             let facts = self.ports.quota.policy_facts(&scope).await?;
-            read_quota::quota_policy(&facts, "mcp.billable_operations.per_period")?;
+            read_quota::quota_policy(&facts, read_quota::BMO_ENTITLEMENT)?;
             tokio::time::timeout(self.settings.handler_timeout, handler(scope.clone()))
                 .await
                 .unwrap_or(Err(ErrorCode::DependencyUnavailable))

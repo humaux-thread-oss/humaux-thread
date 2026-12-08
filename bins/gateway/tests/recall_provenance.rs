@@ -603,6 +603,18 @@ fn m17_upload_resumes_chunks_and_commits_server_digest() {
                 )
                 .await;
                 assert_refusal(&reply, &["NOT_FOUND"]);
+                let hash_lookup = tool_call(
+                    address,
+                    "artifact",
+                    bearer,
+                    json!({
+                        "action": "get",
+                        "artifact_id": session["session_id"],
+                        "sha256": hex::encode(&expected),
+                    }),
+                )
+                .await;
+                assert_refusal(&hash_lookup, &["INVALID_INPUT"]);
                 server.abort();
                 session
             });
@@ -641,6 +653,8 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
             let mut oversize = tiny_png.clone();
             oversize[16..20].copy_from_slice(&50_000_u32.to_be_bytes());
             oversize[20..24].copy_from_slice(&50_000_u32.to_be_bytes());
+            let mut trailing = tiny_png.clone();
+            trailing.extend_from_slice(b"fixture after end marker");
             let sessions = owner.rt.block_on(async {
                 let (address, server) = start(app).await;
                 let bearer = &credential.bearer;
@@ -661,6 +675,13 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
                         true,
                     ),
                     ("size.png", "image/png", oversize.as_slice(), false, true),
+                    (
+                        "trailing.png",
+                        "image/png",
+                        trailing.as_slice(),
+                        false,
+                        true,
+                    ),
                     ("sharing.png", "image/png", tiny_png.as_slice(), true, true),
                     (
                         "private-image.png",

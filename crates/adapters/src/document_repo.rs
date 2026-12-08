@@ -115,7 +115,7 @@ impl RuntimeDbPool {
         visibility: VisibilityClass,
         review_window: bool,
     ) -> Result<Uuid, ErrorCode> {
-        self.open_document_upload(scope, visibility, review_window, |_| Ok(()))
+        self.open_document_upload(scope, visibility, review_window)
             .await
             .map(|session| session.id)
     }
@@ -125,7 +125,6 @@ impl RuntimeDbPool {
         scope: &AuthorizationScope,
         visibility: VisibilityClass,
         review_window: bool,
-        prepare: impl FnOnce(Uuid) -> Result<(), ErrorCode>,
     ) -> Result<DocumentUploadSession, ErrorCode> {
         let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
         // dep: PostgreSQL(role_gateway) — one transaction pins authorization and session storage.
@@ -154,7 +153,6 @@ impl RuntimeDbPool {
         .fetch_one(&mut *transaction)
         .await
         .map_err(intake_error)?;
-        prepare(session_id)?;
         transaction.commit().await.map_err(intake_error)?;
         Ok(DocumentUploadSession {
             id: session_id,

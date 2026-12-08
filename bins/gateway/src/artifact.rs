@@ -107,16 +107,15 @@ impl DocumentUpload {
         let review = value["review_window"].as_bool().unwrap_or(false);
         let session = self
             .pool
-            .open_document_upload(scope, visibility, review, |session| {
-                let prefix = temp_prefix(scope.tenant_id().0, session);
-                let bytes = serde_json::to_vec(&declaration).map_err(|_| ErrorCode::Internal)?;
-                tokio::task::block_in_place(|| {
-                    self.store
-                        .put(&object(&prefix, "declaration")?, &bytes)
-                        .map_err(storage_error)
-                })
-            })
+            .open_document_upload(scope, visibility, review)
             .await?;
+        let prefix = temp_prefix(scope.tenant_id().0, session.id);
+        let bytes = serde_json::to_vec(&declaration).map_err(|_| ErrorCode::Internal)?;
+        tokio::task::block_in_place(|| {
+            self.store
+                .put(&object(&prefix, "declaration")?, &bytes)
+                .map_err(storage_error)
+        })?;
         Ok(json!({
             "session_id": session.id,
             "deadline_at": session.deadline_at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)?,

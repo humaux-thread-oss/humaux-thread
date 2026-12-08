@@ -1396,6 +1396,19 @@ modules:
 - `gateway::tests::oauth_flow`
 - `xtask::e2e_onboard`
 
+### `HUMAUX_GATEWAY_ARTIFACT_UPLOAD_ROOT`
+- witness: literal
+- registry: gateway
+
+kind:
+- runtime
+
+processes:
+- process(humaux-gateway)
+
+modules:
+- `gateway::bootstrap`
+
 ### `HUMAUX_GATEWAY_AUTH_HMAC_KEY`
 - witness: literal
 - registry: gateway
