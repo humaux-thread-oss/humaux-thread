@@ -1206,6 +1206,14 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         1
     );
     assert_eq!(evidence_links(&mut admin, "pg_temp", version), original);
+    admin
+        .batch_execute(
+            "DROP TRIGGER evidence_link_delete_guard ON pg_temp.continuity_facet_evidence_links",
+        )
+        .unwrap();
+    println!(
+        "W3_IMMUTABLE_EVIDENCE temporary_control operation=DELETE relation=pg_temp.continuity_facet_evidence_links trigger_removed=true"
+    );
     let temporary = evidence_link_mutation_probes(&mut admin, "pg_temp", version, &f);
     assert_eq!(evidence_links(&mut admin, "pg_temp", version), original);
     admin.batch_execute("ROLLBACK").unwrap();
