@@ -1805,7 +1805,8 @@ impl GatewayMcpApplication {
                 )
                 .await;
         }
-        self.guard
+        let result = self
+            .guard
             .run_continuity_read(
                 context,
                 operation,
@@ -1828,7 +1829,43 @@ impl GatewayMcpApplication {
                     .await
                 },
             )
+            .await?;
+        // Isolated mutation control for the existing service-egress assertion.
+        if let Ok(value) = std::env::var("Q03_PROVIDER_CONTROL_ADDR") {
+            use std::net::{Ipv4Addr, SocketAddrV4};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let address: SocketAddrV4 = value.parse().map_err(|_| ErrorCode::Internal)?;
+            if *address.ip() != Ipv4Addr::LOCALHOST || address.port() == 0 {
+                return Err(ErrorCode::Internal);
+            }
+            let body = r#"{"model":"host-recorder","messages":[{"role":"user","content":""}]}"#;
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let mut socket = tokio::net::TcpStream::connect(address)
+                    .await
+                    .map_err(|_| ErrorCode::Internal)?;
+                let request = format!(
+                    "POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket
+                    .write_all(request.as_bytes())
+                    .await
+                    .map_err(|_| ErrorCode::Internal)?;
+                let mut status = [0; 12];
+                socket
+                    .read_exact(&mut status)
+                    .await
+                    .map_err(|_| ErrorCode::Internal)?;
+                if !status.starts_with(b"HTTP/1.") || !status.ends_with(b" 200") {
+                    return Err(ErrorCode::Internal);
+                }
+                Ok(())
+            })
             .await
+            .map_err(|_| ErrorCode::Internal)??;
+        }
+        Ok(result)
     }
 
     /// ADR-0094 `continuity.publish`: the accepted-write path over [`GatewayGuard::run_local_write`]. The

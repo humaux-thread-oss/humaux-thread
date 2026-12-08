@@ -370,7 +370,7 @@ jobs:
                   }
 
                   run = capture(tmp / "service", [executable, test, "--exact", "--nocapture"],
-                                env=fixture_env, timeout=60)
+                                env=fixture_env | {"Q03_PROVIDER_CONTROL_ADDR": target}, timeout=60)
                   require(run.returncode == 0, "named Gateway test failed")
                   records = [json.loads(line.removeprefix("W3_SERVICE_EGRESS_WINDOW "))
                              for line in run.stdout.splitlines()
@@ -404,6 +404,14 @@ jobs:
                           start * 1000 <= row["received_unix_ns"] <= end * 1000 for row in all_posts
                       ),
                       "model_recorder_posts_total_including_control": len(all_posts),
+                      "model_endpoint_connect_events": [
+                          {"pid": pid, "unix_us": at, "destination": dst}
+                          for at, dst, pid in sockets if dst == target
+                      ],
+                      "model_endpoint_posts_in_window": [
+                          {key: row[key] for key in ("method", "target", "received_unix_ns", "body_sha256")}
+                          for row in all_posts if start * 1000 <= row["received_unix_ns"] <= end * 1000
+                      ],
                   }
                   receipt["observation"] = "GATEWAY_CONNECT_AND_RECORDER_ENDPOINT"
                   require(not any(dst == target for _, dst, _ in sockets) and len(all_posts) == 1,
