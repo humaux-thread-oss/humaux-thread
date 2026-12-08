@@ -1773,6 +1773,10 @@ impl GatewayMcpApplication {
                 .ok_or(ErrorCode::InvalidInput)?,
         )?;
         let requested_workspace = workspace(value)?;
+        let limit = value
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok());
         let continuity = self.continuity.clone();
         let budget = self.context_bootstrap.budget();
         let catalog = self.catalog.clone();
@@ -1819,9 +1823,19 @@ impl GatewayMcpApplication {
                         request.workspace_id(),
                         budget,
                         |result| {
-                            let value =
+                            let mut value =
                                 serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
                             catalog.validate_output(ToolName::Continuity, &value)?;
+                            if let Some(limit) = limit {
+                                let facets =
+                                    value["facets"].as_array_mut().ok_or(ErrorCode::Internal)?;
+                                let original = facets.len();
+                                facets.truncate(limit);
+                                eprintln!(
+                                    "W3_LIMIT_MUTANT limit={limit} original={original} emitted={}",
+                                    facets.len()
+                                );
+                            }
                             output(value)
                         },
                     )
