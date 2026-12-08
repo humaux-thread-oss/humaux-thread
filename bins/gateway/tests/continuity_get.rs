@@ -1200,6 +1200,44 @@ fn associate_fixture_evidence(owner: &mut Client, tenant: Uuid, evidence: Uuid, 
     ).unwrap();
 }
 
+fn assert_transport_calibration(handle: &Handle, transport: &CountingContinuityTransport) {
+    handle.rt.block_on(async {
+        assert!(
+            transport
+                .embed_query(RetrievalEmbeddingInput {
+                    authorization: &handle.auth,
+                    workspace_id: WorkspaceId(handle.workspace_id),
+                    request_id: Uuid::now_v7(),
+                    logical_call_id: Uuid::now_v7(),
+                    attempt_no: 1,
+                    profile_fingerprint: "fixture",
+                    dimension: 4,
+                    query: "fixture",
+                    deadline_unix_ms: 0,
+                })
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            transport
+                .rerank(RerankCall {
+                    call_id: Uuid::now_v7(),
+                    query: "fixture",
+                    documents: &[],
+                    max_len: 1,
+                })
+                .await,
+            RerankAnswer::Failed { class: "transport" }
+        ));
+    });
+    assert_eq!(
+        transport.counts(),
+        [1, 1, 0],
+        "synthetic transport calibration"
+    );
+    eprintln!("W3_TRANSPORT_CALIBRATION embedding=1 rerank=1");
+}
+
 #[test]
 fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
     run_db_fixture::<Fixture, _>(
@@ -1270,41 +1308,7 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                 eprintln!(
                     "W3_DIRECT_EVIDENCE current -> visibility stale -> same version -> source stale; embedding=0 rerank=0 qdrant=0"
                 );
-                handle.rt.block_on(async {
-                    assert!(
-                        transport
-                            .embed_query(RetrievalEmbeddingInput {
-                                authorization: &handle.auth,
-                                workspace_id: WorkspaceId(workspace),
-                                request_id: Uuid::now_v7(),
-                                logical_call_id: Uuid::now_v7(),
-                                attempt_no: 1,
-                                profile_fingerprint: "fixture",
-                                dimension: 4,
-                                query: "fixture",
-                                deadline_unix_ms: 0,
-                            })
-                            .await
-                            .is_err()
-                    );
-                    assert!(matches!(
-                        transport
-                            .rerank(RerankCall {
-                                call_id: Uuid::now_v7(),
-                                query: "fixture",
-                                documents: &[],
-                                max_len: 1,
-                            })
-                            .await,
-                        RerankAnswer::Failed { class: "transport" }
-                    ));
-                });
-                assert_eq!(
-                    transport.counts(),
-                    [1, 1, 0],
-                    "synthetic transport calibration"
-                );
-                eprintln!("W3_TRANSPORT_CALIBRATION embedding=1 rerank=1");
+                assert_transport_calibration(&handle, &transport);
             }));
             handle.rt.block_on(stop_server(server)).unwrap();
             if let Err(error) = observed {
