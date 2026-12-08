@@ -1190,6 +1190,7 @@ impl IntraCellHttpTransport for CountingContinuityTransport {
         _permit: &CellAccessPermit,
         _request: IntraCellRequest,
     ) -> Result<IntraCellResponse, IntraCellError> {
+        self.qdrant.fetch_add(1, Ordering::SeqCst);
         Err(IntraCellError::WriteDenied)
     }
 }
