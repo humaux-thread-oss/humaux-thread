@@ -987,6 +987,8 @@ files = [
   "crates/adapters/src/object_store/fs.rs",
   "crates/adapters/src/object_store/mod.rs",
   "crates/adapters/src/s3.rs",
+  "crates/adapters/tests/artifact_intake.rs",
+  "crates/adapters/tests/upload_deadline.rs",
   "crates/application/src/document_read.rs",
   "crates/domain/src/document.rs",
 ]
