@@ -697,7 +697,12 @@ async fn begin_read<'a>(
         .begin()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    let isolation = if std::env::var_os(RR_WITNESS_PROJECT).is_some() {
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY"
+    } else {
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    };
+    sqlx::query(isolation)
         .execute(&mut *tx)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
