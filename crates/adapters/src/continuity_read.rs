@@ -255,9 +255,9 @@ async fn validate_memories(
     tx: &mut Txn<'_>,
     authorization: &impl ContinuityReadAuthorization,
     expected: &[(Uuid, [u8; 32])],
-) -> Result<bool, ErrorCode> {
+) -> Result<SourceValidation, ErrorCode> {
     if expected.is_empty() {
-        return Ok(true);
+        return Ok(SourceValidation::Valid);
     }
     let ids: Vec<Uuid> = expected.iter().map(|item| item.0).collect();
     let final_ids = final_memory_ids_in_txn(tx, authorization, &ids)
@@ -267,7 +267,28 @@ async fn validate_memories(
             other => other,
         })?;
     if final_ids != ids {
-        return Ok(false);
+        let rejected: Vec<_> = ids
+            .iter()
+            .filter(|id| final_ids.binary_search(id).is_err())
+            .copied()
+            .collect();
+        // 0136's continuity_memory_links_source_fkey proves each exact linked Memory exists
+        // in this snapshot. An absent row in this unfiltered, caller-RLS read is hidden.
+        let visible_rows = sqlx::query(
+            "SELECT visibility_class, visibility_user_id, visibility_workspace_id \
+             FROM private.memory_records WHERE tenant_id=$1 AND memory_id=ANY($2)",
+        )
+        .bind(authorization.tenant_id().0)
+        .bind(&rejected)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        for row in &visible_rows {
+            if visibility_readable(authorization, &visibility_from_row(row)?) {
+                return Ok(SourceValidation::SourceFailed);
+            }
+        }
+        return Ok(SourceValidation::VisibilityFailed);
     }
     let rows = sqlx::query(
         r#"SELECT m.memory_id,sha256(convert_to(m.content::text,'UTF8')) AS content_sha256,
@@ -285,7 +306,7 @@ async fn validate_memories(
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     if rows.len() != expected.len() {
-        return Ok(false);
+        return Ok(SourceValidation::SourceFailed);
     }
     for (row, (expected_id, expected_hash)) in rows.iter().zip(expected) {
         let id: Uuid = row
@@ -296,14 +317,14 @@ async fn validate_memories(
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
         if id != *expected_id || digest(hash)? != *expected_hash || !memory_grounding_current(row)?
         {
-            return Ok(false);
+            return Ok(SourceValidation::SourceFailed);
         }
     }
-    Ok(true)
+    Ok(SourceValidation::Valid)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EvidenceValidation {
+enum SourceValidation {
     Valid,
     VisibilityFailed,
     SourceFailed,
@@ -313,9 +334,9 @@ async fn validate_evidence(
     tx: &mut Txn<'_>,
     authorization: &impl ContinuityReadAuthorization,
     expected: &[(Uuid, [u8; 32])],
-) -> Result<EvidenceValidation, ErrorCode> {
+) -> Result<SourceValidation, ErrorCode> {
     if expected.is_empty() {
-        return Ok(EvidenceValidation::Valid);
+        return Ok(SourceValidation::Valid);
     }
     let ids: Vec<Uuid> = expected.iter().map(|item| item.0).collect();
     let rows = sqlx::query(
@@ -330,7 +351,7 @@ async fn validate_evidence(
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     if rows.len() != expected.len() {
-        return Ok(EvidenceValidation::SourceFailed);
+        return Ok(SourceValidation::SourceFailed);
     }
     for (row, (expected_id, expected_hash)) in rows.iter().zip(expected) {
         let id: Uuid = row
@@ -343,12 +364,12 @@ async fn validate_evidence(
             .try_get("data_class")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
         if id != *expected_id || digest(hash)? != *expected_hash {
-            return Ok(EvidenceValidation::SourceFailed);
+            return Ok(SourceValidation::SourceFailed);
         }
         if data_class.as_deref() == Some("SECRET_MATERIAL")
             || !visibility_readable(authorization, &visibility_from_row(row)?)
         {
-            return Ok(EvidenceValidation::VisibilityFailed);
+            return Ok(SourceValidation::VisibilityFailed);
         }
     }
     let lifecycle = sqlx::query(
@@ -367,7 +388,7 @@ async fn validate_evidence(
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     if lifecycle.len() != expected.len() {
-        return Ok(EvidenceValidation::SourceFailed);
+        return Ok(SourceValidation::SourceFailed);
     }
     for (row, expected_id) in lifecycle.iter().zip(&ids) {
         let id: Uuid = row
@@ -380,10 +401,10 @@ async fn validate_evidence(
             .try_get("has_tombstone")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
         if id != *expected_id || count <= 0 || tombstoned {
-            return Ok(EvidenceValidation::SourceFailed);
+            return Ok(SourceValidation::SourceFailed);
         }
     }
-    Ok(EvidenceValidation::Valid)
+    Ok(SourceValidation::Valid)
 }
 
 async fn close_slot(
@@ -445,17 +466,21 @@ async fn close_slot(
         Some("CURRENT") => {
             if W2_FORCED_UNAVAILABLE.contains(&kind) {
                 SourceFacetState::Stale(DiagnosticCode::AuthoritativeSourceUnavailable)
-            } else if !validate_memories(tx, authorization, &memories).await? {
-                SourceFacetState::Stale(DiagnosticCode::SourceRevalidationFailed)
             } else {
-                match validate_evidence(tx, authorization, &evidence).await? {
-                    EvidenceValidation::VisibilityFailed => {
+                let validation = match validate_memories(tx, authorization, &memories).await? {
+                    SourceValidation::Valid => {
+                        validate_evidence(tx, authorization, &evidence).await?
+                    }
+                    failure => failure,
+                };
+                match validation {
+                    SourceValidation::VisibilityFailed => {
                         SourceFacetState::Stale(DiagnosticCode::VisibilityRevalidationFailed)
                     }
-                    EvidenceValidation::SourceFailed => {
+                    SourceValidation::SourceFailed => {
                         SourceFacetState::Stale(DiagnosticCode::SourceRevalidationFailed)
                     }
-                    EvidenceValidation::Valid => SourceFacetState::Current(
+                    SourceValidation::Valid => SourceFacetState::Current(
                         VerifiedCurrentFacet::from_authoritative_jsonb_text(
                             version_id,
                             slot_version,
