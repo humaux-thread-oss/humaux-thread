@@ -12,7 +12,7 @@
 //!   ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.finish_derived_work_v2],
 //!   PostgreSQL(role_private_worker) r=[private.observations] w=[private.observations], PostgreSQL(role_consolidation_worker),
 //!   PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_maintenance) x=[control.set_workspace_membership]];
-//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres,
+//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres, domain::source,
 //!   humaux-testkit, testkit::disposable, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [every scenario ends with I-SLOT (each PROCESSING distill job with a dispatch_state holds exactly one

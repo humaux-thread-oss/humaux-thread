@@ -59,8 +59,8 @@ fn document_repo_creates_and_classifies_scoped_quarantine() {
     // dep: PostgreSQL(owner) — seed an active user PAT and its actual workspace.
     let mut transaction = client.transaction().unwrap();
     for (sql, bindings) in [
-        ("INSERT INTO control.tenants (tenant_id, name) VALUES ($1,'fixture')", &[&tenant][..]),
-        ("INSERT INTO control.users (user_id) VALUES ($1)", &[&user]),
+        ("INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1,'fixture','ACTIVE')", &[&tenant][..]),
+        ("INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')", &[&user]),
         ("INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'OWNER','ACTIVE')", &[&tenant,&user]),
         ("INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'fixture')", &[&tenant,&workspace]),
         ("INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role) VALUES ($1,$2,$3,'OWNER')", &[&tenant,&workspace,&user]),
