@@ -126,6 +126,7 @@ CREATE TABLE private.document_state (
     CHECK (authority_state IN ('UNKNOWN', 'RESOLVED', 'CONFLICT')),
   head_version_id uuid,
   head_generation bigint NOT NULL DEFAULT 0 CHECK (head_generation >= 0),
+  head_erased boolean NOT NULL DEFAULT false CHECK (NOT head_erased OR authority_state = 'UNKNOWN'),
   UNIQUE NULLS NOT DISTINCT (tenant_id, document_id, scope_project_id),
   CHECK ((scope_kind = 'GLOBAL') = (scope_project_id IS NULL)),
   CHECK ((authority_state = 'RESOLVED') = (head_version_id IS NOT NULL)),
@@ -241,7 +242,9 @@ CREATE POLICY memory_source_spans_tenant ON private.memory_source_spans AS RESTR
   WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 
 CREATE POLICY document_state_read ON private.document_state FOR SELECT TO role_gateway USING (
-  EXISTS (SELECT FROM private.document_versions version
+  -- An erased head keeps its CAS fence without exposing its generation through another version.
+  NOT head_erased
+  AND EXISTS (SELECT FROM private.document_versions version
     WHERE (version.tenant_id, version.document_id) = (document_state.tenant_id, document_state.document_id)
       AND (head_version_id IS NULL OR version.version_id = head_version_id))
   AND (scope_project_id IS NULL OR private.declared_project_visible(
@@ -280,7 +283,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog SET humaux.tenant
 BEGIN
   PERFORM set_config('humaux.tenant_id', OLD.tenant_id::text, true);
   UPDATE private.document_state
-  SET head_version_id = NULL, authority_state = 'UNKNOWN', head_generation = head_generation + 1
+  SET head_version_id = NULL, authority_state = 'UNKNOWN', head_generation = head_generation + 1, head_erased = true
   WHERE (tenant_id, document_id, head_version_id) = (OLD.tenant_id, OLD.document_id, OLD.version_id);
   RETURN OLD;
 END

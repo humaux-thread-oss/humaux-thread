@@ -38,6 +38,7 @@ DECLARE
   ver uuid;
   first_ver uuid;
   first_receipt uuid;
+  second_receipt uuid;
   observation uuid;
   alternate_observation uuid;
   extraction uuid;
@@ -94,6 +95,8 @@ BEGIN
           RAISE EXCEPTION 'receipt retained an original';
         EXCEPTION WHEN check_violation THEN NULL;
         END;
+      ELSIF i = 2 THEN
+        second_receipt := receipt;
       END IF;
       INSERT INTO private.document_receipts
         (tenant_id, evidence_id, ingest_channel, received_payload_kind, original_bytes_verified, coverage, attribution_mode)
@@ -227,10 +230,20 @@ BEGIN
     ASSERT (SELECT count(*) = 0 FROM private.document_adoptions WHERE document_id = doc),
       'adoption leaked with visible version but hidden basis';
     RESET ROLE;
+    UPDATE private.evidence_objects SET visibility_class = 'USER_PRIVATE', visibility_user_id = actor
+    WHERE evidence_id = first_receipt;
+    UPDATE private.evidence_objects SET visibility_class = 'TENANT_SHARED', visibility_user_id = NULL
+    WHERE evidence_id = second_receipt;
     DELETE FROM private.document_versions WHERE version_id = first_ver;
     ASSERT (SELECT head_version_id IS NULL AND authority_state = 'UNKNOWN' AND head_generation = 3
       FROM private.document_state WHERE tenant_id = tenant AND document_id = doc AND scope_kind = 'GLOBAL'),
       'erasure did not clear head and preserve generation fencing';
+    SET LOCAL ROLE role_gateway;
+    ASSERT (SELECT count(*) = 1 FROM private.document_versions WHERE document_id = doc),
+      'erasure-disclosure fixture lacks a visible surviving version';
+    ASSERT (SELECT count(*) = 0 FROM private.document_state WHERE document_id = doc),
+      'erasing a hidden head disclosed its generation';
+    RESET ROLE;
   END LOOP;
 END
 $$;
