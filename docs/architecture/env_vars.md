@@ -2330,6 +2330,7 @@ processes:
 - process(humaux-retrieval-worker)
 
 modules:
+- `adapters::tests::artifact_intake`
 - `adapters::tests::code_rls`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::mandatory_context_lane`
@@ -6630,6 +6631,7 @@ modules:
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::postgres`
 - `adapters::stream_repo`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::authority_g59_5`
@@ -6735,6 +6737,7 @@ modules:
 - `adapters::tests::support::throwaway_db`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
+- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `admin::tests::probes`
 - `consolidation-worker::tests::consolidation_hop_e2e`

@@ -294,6 +294,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::project_tree`
@@ -1728,6 +1729,7 @@ grants (runtime roles):
 
 foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, granted_by -> control.memberships (NULL)
 
 read by:
 - process(humaux-retrieval-worker): `adapters::egress_policy`
@@ -2276,6 +2278,22 @@ written by:
 
 executed by:
 
+### `control.guard_document_probe_profile_version`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0349_document_intake
+
+grants (runtime roles):
+- PUBLIC (default): EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.identity_connections`
 - kind: table
 - owner: role_migration_owner
@@ -2660,6 +2678,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_pipeline`
@@ -4500,6 +4519,38 @@ written by:
 
 executed by:
 
+### `control.reasoning_capability_probes`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0349_document_intake
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_public_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, profile_id -> control.user_reasoning_profiles (NOT NULL)
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.reasoning_credential_accounts`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -6303,6 +6354,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::authority_g59_5`
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_repo`
@@ -6714,6 +6766,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::a2_point_identity`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::console_session`
@@ -6859,6 +6912,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::auth_scope_rls`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
@@ -6927,6 +6981,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::a2_point_identity`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::continuity_publish`
@@ -11072,6 +11127,41 @@ written by:
 
 executed by:
 
+### `private.artifact_poison`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0349_document_intake
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: INSERT
+- role_private_worker: SELECT
+- role_private_worker: UPDATE
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, artifact_id -> private.upload_sessions (NOT NULL)
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.artifacts`
 - kind: table
 - owner: role_migration_owner
@@ -12591,6 +12681,22 @@ read by:
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.enforce_upload_session_identity`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0349_document_intake
+
+grants (runtime roles):
+- PUBLIC (default): EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 
@@ -16659,6 +16765,45 @@ written by:
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
+
+executed by:
+
+### `private.upload_sessions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0349_document_intake
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: INSERT
+- role_private_worker: SELECT
+- role_private_worker: UPDATE
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, owner_user_id -> control.memberships (NOT NULL)
+- fk: tenant_id, visibility_workspace_id -> control.workspaces (NULL)
+
+read by:
+- (no process): `adapters::document_repo`
+- (no process): `adapters::tests::artifact_intake`
+
+written by:
+- (no process): `adapters::document_repo`
 
 executed by:
 

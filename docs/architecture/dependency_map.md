@@ -6538,6 +6538,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::project_tree`
@@ -7577,6 +7578,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_pipeline`
@@ -9134,6 +9136,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::authority_g59_5`
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_repo`
@@ -9377,6 +9380,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::a2_point_identity`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::console_session`
@@ -9472,6 +9476,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::auth_scope_rls`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
@@ -9515,6 +9520,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::a2_point_identity`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::continuity_publish`
@@ -14229,6 +14235,16 @@ written by:
 
 executed by:
 
+### `private.upload_sessions`
+read by:
+- (no process): `adapters::document_repo`
+- (no process): `adapters::tests::artifact_intake`
+
+written by:
+- (no process): `adapters::document_repo`
+
+executed by:
+
 ### `private.verify_erasure_journal_v2`
 read by:
 
@@ -15901,6 +15917,7 @@ executed by:
 - `adapters::role_hygiene`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
 - `adapters::tests::billing_slot_handover`
@@ -15972,6 +15989,7 @@ executed by:
 - `adapters::tests::switch_user_private`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
+- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `admin::tests::probes`
 - `billing-worker::tests::process`
@@ -16094,6 +16112,7 @@ executed by:
 - `adapters::subject_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_repo`
 - `adapters::tests::candidates`
@@ -16987,6 +17006,7 @@ modules naming it:
 - `adapters::subject_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::authority_g59_5`
 - `adapters::tests::billing_doors`
@@ -17011,6 +17031,7 @@ modules naming it:
 - `adapters::tests::cost_repo`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
+- `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::document_storage`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
@@ -17728,6 +17749,7 @@ modules naming it:
 - `adapters::retrieval_provisioning`
 - `adapters::structured_reasoning`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
@@ -17825,6 +17847,7 @@ why: self-reference for test-support feature
 modules naming it:
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
@@ -17965,6 +17988,7 @@ modules naming it:
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::postgres`
 - `adapters::tests::a2_point_identity`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::authority_g59_5`
@@ -18081,6 +18105,7 @@ modules naming it:
 - `adapters::tests::support::truncate_probe`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
+- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -18129,6 +18154,7 @@ modules naming it:
 - `adapters::retrieval_provisioning`
 - `adapters::structured_reasoning`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
@@ -18208,6 +18234,7 @@ modules naming it:
 - `adapters::stream_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::authority_g59_5`
@@ -18318,6 +18345,7 @@ modules naming it:
 - `adapters::tests::switch_user_private`
 - `adapters::tests::task_grant_contract`
 - `adapters::tests::tenant_placements_migration`
+- `adapters::tests::upload_deadline`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -18336,6 +18364,7 @@ modules naming it:
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::postgres`
 - `adapters::stream_repo`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
 - `adapters::tests::billing_slot_handover`
@@ -22813,6 +22842,15 @@ services (computed):
 default run:
 - PostgreSQL
 
+### `crates/adapters/tests/artifact_intake.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
 ### `crates/adapters/tests/auth_contract.rs`
 db-bound (default run): yes
 
@@ -23948,6 +23986,15 @@ db-bound (default run): no
 services (computed):
 
 default run:
+
+### `crates/adapters/tests/upload_deadline.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `crates/adapters/tests/visible_index_count.rs`
 db-bound (default run): yes
