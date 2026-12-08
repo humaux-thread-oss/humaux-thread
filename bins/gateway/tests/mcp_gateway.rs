@@ -17678,6 +17678,42 @@ fn concurrent_wiring_continuity(
     (first, second)
 }
 
+fn install_cas_fault_in_disposable_fixture(handle: &mut Handle, project: Uuid) -> String {
+    assert_eq!(
+        std::env::var("HUMAUX_TEST_DISPOSABLE_CLUSTER").as_deref(),
+        Ok("1")
+    );
+    let database: String = handle
+        .admin
+        .query_one("SELECT current_database()::text", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(database, "humaux_thread_ci");
+    let original: String = handle
+        .admin
+        .query_one(
+            "SELECT pg_get_functiondef(\
+             'private.publish_continuity_facet(uuid,uuid,uuid,uuid,uuid,text,bigint,text,jsonb,uuid[],bytea[],uuid[],bytea[])'::regprocedure)",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let check = "IF locked_version<>p_expected_slot_version THEN";
+    assert_eq!(original.matches(check).count(), 1);
+    let fixture_fault = format!(
+        "IF p_project_id = '{project}'::uuid AND p_facet_kind = 'GOAL' AND p_expected_slot_version = 2 THEN\n\
+           p_expected_slot_version := locked_version;\n\
+         END IF;\n\
+         {check}"
+    );
+    handle
+        .admin
+        .batch_execute(&original.replacen(check, &fixture_fault, 1))
+        .expect("install wrong publish semantics only for the disposable project");
+    println!("Q03_PUBLISH_CAS fixture_fault project={project} stage=after_slot_lock");
+    original
+}
+
 #[test]
 fn wiring_continuity_production_read_publish_and_cas() {
     run_db_fixture::<Fixture, _>(
@@ -17747,8 +17783,14 @@ fn wiring_continuity_production_read_publish_and_cas() {
 
                 let mut race = args.clone();
                 race["body"] = json!({"goal":"primary"});
+                let project: Uuid = serde_json::from_value(race["project_id"].clone()).unwrap();
+                let original = install_cas_fault_in_disposable_fixture(&mut a, project);
                 let (first, second) =
                     concurrent_wiring_continuity(&a, &server, &a_write, &peer_write, race);
+                a.admin
+                    .batch_execute(&original)
+                    .expect("restore the original function before business assertions");
+                println!("Q03_PUBLISH_CAS database_function_restored=true");
                 let final_get = call(&a_write, wiring_continuity_get(&args), 13);
                 let state = read_wiring_continuity_state(&mut a);
                 println!(
