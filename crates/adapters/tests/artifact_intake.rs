@@ -1,7 +1,8 @@
 //! `adapters::tests::artifact_intake` — Forced privacy for classified upload media.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.upload_sessions] w=[control.api_keys, control.memberships,
-//!   control.tenants, control.users, control.workspace_memberships, control.workspaces]];
+//!   control.tenants, control.users, control.workspace_memberships, control.workspaces],
+//!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::throwaway_db, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
