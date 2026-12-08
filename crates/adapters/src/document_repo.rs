@@ -102,6 +102,7 @@ impl RuntimeDbPool {
         review_window: bool,
     ) -> Result<Uuid, ErrorCode> {
         let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
+        // dep: PostgreSQL(role_gateway) — one transaction pins authorization and session storage.
         let mut transaction = self.pool().begin().await.map_err(intake_error)?;
         let workspace = set_write_authorization_local(&mut transaction, scope).await?;
         let (class, destination) = match visibility {
@@ -140,6 +141,7 @@ impl RuntimeDbPool {
         kind: UploadMediaKind,
     ) -> Result<(), ErrorCode> {
         let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
+        // dep: PostgreSQL(role_gateway) — one transaction pins authorization and session storage.
         let mut transaction = self.pool().begin().await.map_err(intake_error)?;
         let workspace = set_write_authorization_local(&mut transaction, scope).await?;
         // dep: PostgreSQL(role_gateway) — lock the owner's live quarantine row during classification.

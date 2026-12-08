@@ -1,5 +1,5 @@
-//! M17-4b session, consent and probe database contracts.
-//! Depends-on: crates=[humaux-testkit, postgres]; services=[PostgreSQL(owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[humaux-testkit]
+//! `adapters::tests::upload_deadline` — Session, consent and probe database contracts.
+//! Depends-on: crates=[humaux-testkit, postgres]; services=[PostgreSQL(owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::tests::support::throwaway_db, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [migration and deadlines run against PostgreSQL with disposable fixtures]
 //! Spec: ADR-0115, ADR-0116; M17-4b
@@ -19,6 +19,7 @@ fn c6_document_session_deadline_cannot_move() {
     }
     let db = throwaway_db::create("m17_intake")
         .unwrap_or_else(|error| panic!("new database fixture: {error:?}"));
+    // dep: PostgreSQL(owner) — run the migration or fixture assertions on the isolated test database.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
     let mut transaction = client.transaction().unwrap();
     transaction
@@ -37,6 +38,7 @@ fn document_intake_probe_and_poison_contracts() {
         );
         return;
     };
+    // dep: PostgreSQL(owner) — run the migration or fixture assertions on the isolated test database.
     let mut client = Client::connect(&dsn, NoTls).unwrap();
     let mut transaction = client.transaction().unwrap();
     transaction
@@ -60,6 +62,7 @@ fn document_intake_upgrade_preserves_legacy_parts_and_defaults_to_no_raw_consent
     }
     let db = throwaway_db::create_before("m17_upgrade", Some("0349_document_intake"))
         .unwrap_or_else(|error| panic!("upgrade fixture: {error:?}"));
+    // dep: PostgreSQL(owner) — run the migration or fixture assertions on the isolated test database.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
     for sql in [
         include_str!("document_intake_upgrade_before.sql"),

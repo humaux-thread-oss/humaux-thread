@@ -2,7 +2,7 @@
 //!   v1 claim's distill refusal and the cutover block (0193), the tenant budget (0196), the fair-share tenant order (0206)
 //!   and the capability CHECKs (0206) against
 //!   the real PostgreSQL, driven through `adapters::jobs` as role_private_worker.
-//! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, sqlx, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[control.processor_models, control.reasoning_profiles,
 //!   control.user_reasoning_profiles, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.distill_calls,
 //!   ops.distill_tenant_scheduler, ops.provider_arbiters] w=[control.memberships, control.private_reasoning_domains,

@@ -1,9 +1,9 @@
-//! M17-4b forced-privacy storage boundary for classified upload media.
+//! `adapters::tests::artifact_intake` — Forced privacy for classified upload media.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.upload_sessions] w=[control.api_keys, control.memberships,
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces]];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::postgres, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::postgres, adapters::tests::support::throwaway_db, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [gateway session access and privacy are checked using rolled-back data]
 //! Spec: G-M17-7; ADR-0115 D-A
@@ -21,6 +21,7 @@ fn g_m17_7_workspace_shared_screenshot_is_rejected() {
         );
         return;
     };
+    // dep: PostgreSQL(owner) — fixture setup and assertions on a disposable database.
     let mut client = Client::connect(&dsn, NoTls).unwrap();
     let mut transaction = client.transaction().unwrap();
     transaction
@@ -52,6 +53,7 @@ fn document_repo_creates_and_classifies_scoped_quarantine() {
         return;
     };
     let db = throwaway_db::create("m17_repo").unwrap_or_else(|error| panic!("{error:?}"));
+    // dep: PostgreSQL(owner) — fixture setup and assertions on a disposable database.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
     let [tenant, user, workspace, principal] = std::array::from_fn(|_| Uuid::new_v4());
     // dep: PostgreSQL(owner) — seed an active user PAT and its actual workspace.
@@ -78,6 +80,7 @@ fn document_repo_creates_and_classifies_scoped_quarantine() {
     );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = runtime.block_on(async {
+        // dep: PostgreSQL(role_gateway) — exercise the production adapter with a synthetic credential.
         let gateway = RuntimeDbPool::connect(&throwaway_db::with_db(&dsn, &db.name))
             .await
             .unwrap();
