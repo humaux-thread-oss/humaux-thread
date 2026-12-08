@@ -135,6 +135,18 @@ modules:
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
 
+### `CARGO_BIN_EXE_humaux-worker`
+- witness: literal
+- registry: raw
+
+kind:
+- build-time
+
+processes:
+
+modules:
+- `worker::tests::sandbox`
+
 ### `CARGO_BIN_EXE_xtask`
 - witness: literal
 - registry: raw
@@ -7231,6 +7243,18 @@ processes:
 
 modules:
 - `xtask::architecture_check`
+
+### `SANDBOX_SYNTHETIC`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+
+modules:
+- `worker::tests::sandbox`
 
 ### `SUBCOMMAND`
 - witness: literal
