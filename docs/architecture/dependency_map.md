@@ -6438,6 +6438,15 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `worker::main`
 
+#### `worker::sandbox`
+- service `subprocess(current_exe)`
+
+#### `worker::sandbox::frame`
+
+#### `worker::sandbox::limits`
+
+#### `worker::sandbox::probe`
+
 ## Reverse index: database object → readers / writers / executors
 
 ### `control.ack_notice`
@@ -16542,6 +16551,7 @@ executed by:
 - `adapters::tests::contribution_scan`
 - `private-worker::tests::support::startup_metrics_witness`
 - `telemetry::metrics`
+- `worker::sandbox`
 
 ### `subprocess(df)`
 - `maintenance::export`
@@ -16644,6 +16654,9 @@ executed by:
 - `retrieval-worker::tests::rerank_pin`
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
+
+### `subprocess(humaux-worker)`
+- `worker::tests::sandbox`
 
 ### `subprocess(id)`
 - `xtask::e2e_onboard`
@@ -21820,6 +21833,16 @@ modules naming it:
 - `retrieval-worker::tests::same_uid_boot`
 - `tests`
 
+### humaux-worker → `libc` (normal)
+why: Linux Landlock, seccomp and process limits
+
+modules naming it:
+- `tests`
+- `worker::sandbox`
+- `worker::sandbox::limits`
+- `worker::sandbox::probe`
+- `worker::tests::sandbox`
+
 ### xtask → `toml` (normal)
 why: parse migration manifests and dep-map header lists
 
@@ -22788,6 +22811,15 @@ default run:
 - subprocess
 
 ### `bins/retrieval-worker/tests/serve_drain.rs`
+db-bound (default run): no
+
+services (computed):
+- subprocess
+
+default run:
+- subprocess
+
+### `bins/worker/tests/sandbox.rs`
 db-bound (default run): no
 
 services (computed):

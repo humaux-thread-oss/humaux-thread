@@ -8,5 +8,9 @@ publish.workspace = true
 [package.metadata.humaux]
 edition = "core"
 
+[target.'cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
+# why: Linux Landlock, seccomp and process limits; used-by: [tests, worker::sandbox, worker::sandbox::limits, worker::sandbox::probe, worker::tests::sandbox]
+libc = "0.2"
+
 [lints]
 workspace = true
