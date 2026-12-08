@@ -40,21 +40,6 @@ impl Limits {
     }
 }
 
-pub(super) fn lower(resource: libc::__rlimit_resource_t, cap: u64) -> std::io::Result<()> {
-    let mut value = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    super::probe::checked(unsafe { libc::getrlimit(resource, &mut value) } as _)?;
-    let cap = cap.min(value.rlim_cur).min(value.rlim_max);
-    value = libc::rlimit {
-        rlim_cur: cap,
-        rlim_max: cap,
-    };
-    super::probe::checked(unsafe { libc::setrlimit(resource, &value) } as _)?;
-    Ok(())
-}
-
 pub(super) fn install([as_bytes, cpu, file_bytes, fds]: [u64; 4]) -> std::io::Result<()> {
     for (resource, cap) in [
         (libc::RLIMIT_AS, as_bytes),
@@ -63,7 +48,17 @@ pub(super) fn install([as_bytes, cpu, file_bytes, fds]: [u64; 4]) -> std::io::Re
         (libc::RLIMIT_NOFILE, fds),
         (libc::RLIMIT_CORE, 0),
     ] {
-        lower(resource, cap)?;
+        let mut value = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        super::probe::checked(unsafe { libc::getrlimit(resource, &mut value) } as _)?;
+        let cap = cap.min(value.rlim_cur).min(value.rlim_max);
+        value = libc::rlimit {
+            rlim_cur: cap,
+            rlim_max: cap,
+        };
+        super::probe::checked(unsafe { libc::setrlimit(resource, &value) } as _)?;
     }
     Ok(())
 }
