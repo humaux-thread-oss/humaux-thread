@@ -1350,7 +1350,7 @@ fn two_connection_isolation_preserves_continuity_slot_snapshot() {
         .unwrap()
         .get(0);
     assert_ne!(reader_pid, writer_pid);
-    let isolation = IsolationLevel::RepeatableRead;
+    let isolation = IsolationLevel::ReadCommitted;
     let mut tx = reader
         .build_transaction()
         .isolation_level(isolation)
