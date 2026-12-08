@@ -12,12 +12,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 5fa0874d68309fd1cd84e4a33a8c4165cb41cd4a
           persist-credentials: false
       - name: Build Linux ARM64 release binaries
-        run: bash deploy/host-e2e/build-artifact.sh "$RUNNER_TEMP/host-e2e-artifact"
+        run: |
+          test "$(git rev-parse HEAD)" = "5fa0874d68309fd1cd84e4a33a8c4165cb41cd4a"
+          test -z "$(git status --porcelain)"
+          echo '1271a69436c7906d3e272f952342ef72cebdaf75095edb7d9df455e7153baa46  docs/decisions/columns.md' | sha256sum -c -
+          python3 - <<'PYBUILD'
+          from pathlib import Path
+          p = Path("deploy/host-e2e/build-artifact.sh")
+          script = p.read_text()
+          old = "  docs/architecture deploy/images deploy/env/example\n"
+          assert script.count(old) == 1
+          archive = old.replace("docs/architecture", "docs/architecture docs/decisions/columns.md")
+          record = 'sha256sum "$stage/source.tar" | cut -d " " -f1 > "$out/SOURCE_TAR_SHA256"\n'
+          p.write_text(script.replace(old, archive + record))
+          PYBUILD
+          git diff -- deploy/host-e2e/build-artifact.sh
+          bash deploy/host-e2e/build-artifact.sh "$RUNNER_TEMP/host-e2e-artifact"
+          cat "$RUNNER_TEMP/host-e2e-artifact"/{SOURCE_SHA,SOURCE_TAR_SHA256,bin.tar.gz.sha256,BUILD_RUN}
       - uses: actions/upload-artifact@v4
         with:
-          name: host-e2e-linux-arm64-${{ github.sha }}
+          name: host-e2e-linux-arm64-5fa0874d68309fd1cd84e4a33a8c4165cb41cd4a
           path: ${{ runner.temp }}/host-e2e-artifact/
           retention-days: 3
           if-no-files-found: error
