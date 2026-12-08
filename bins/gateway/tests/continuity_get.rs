@@ -7,7 +7,7 @@
 //!   control.memberships, control.tenants, control.workspaces, private.continuity_facet_evidence_links,
 //!   private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions,
 //!   private.continuity_projects] x=[private.publish_continuity_facet, private.register_continuity_project],
-//!   PostgreSQL(owner) r=[ops.commit_seq_seq, ops.model_call_ledger] w=[ops.outbox,
+//!   PostgreSQL(owner) r=[ops.commit_seq_seq, ops.model_call_ledger] w=[ops.outbox, private.evidence_objects,
 //!   private.memory_records, projection.stream_log], HTTP(gateway)];
 //!   env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
 //!   HUMAUX_CONTINUITY_W2_FORCE_NATIVE_PANIC]; modules=[adapters::postgres, gateway::limiter,
@@ -1239,12 +1239,13 @@ fn assert_transport_calibration(handle: &Handle, transport: &CountingContinuityT
 }
 
 #[test]
-fn native_gateway_counts_transport_on_direct_evidence_and_tombstone() {
+fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
     run_db_fixture::<Fixture, _>(
-        "native_gateway_counts_transport_on_direct_evidence_and_tombstone",
+        "native_gateway_revalidates_direct_evidence_without_transport_calls",
         |mut handle| {
             let (tenant, workspace) = (handle.tenant_id, handle.workspace_id);
             let project = Uuid::now_v7();
+            let other_workspace = handle.seed_workspace();
             let evidence = handle.seed_workspace_visible_context_record().evidence_id;
             associate_fixture_evidence(&mut handle.admin, tenant, evidence, "DONE");
             let mut gateway = handle.gateway_client().unwrap();
@@ -1270,17 +1271,26 @@ fn native_gateway_counts_transport_on_direct_evidence_and_tombstone() {
             let (address, server) = handle.rt.block_on(start(gateway));
             let forwarded = fixture_forwarded(tenant);
             let observed = panic::catch_unwind(AssertUnwindSafe(|| {
-                let response = handle.rt.block_on(request(
-                    address,
-                    &credential.bearer,
-                    json!({"action":"get","project_id":project,"workspace_id":workspace}),
-                    forwarded,
-                ));
-                assert_continuity_result(
-                    &response,
-                    project,
-                    json!({"kind":"GOAL","mode":"SOURCE_BACKED","status":"CURRENT","current":goal}),
-                );
+                for visible_workspace in [workspace, other_workspace, workspace] {
+                    assert_eq!(handle.admin.execute(
+                        "UPDATE private.evidence_objects SET visibility_workspace_id=$3 \
+                         WHERE tenant_id=$1 AND evidence_id=$2 AND visibility_class='WORKSPACE_SHARED'",
+                        &[&tenant, &evidence, &visible_workspace],
+                    ).unwrap(), 1);
+                    let response = handle.rt.block_on(request(
+                        address,
+                        &credential.bearer,
+                        json!({"action":"get","project_id":project,"workspace_id":workspace}),
+                        forwarded,
+                    ));
+                    let expected = if visible_workspace == workspace {
+                        json!({"kind":"GOAL","mode":"SOURCE_BACKED","status":"CURRENT","current":goal})
+                    } else {
+                        json!({"kind":"GOAL","mode":"SOURCE_BACKED","status":"STALE",
+                            "diagnostic_code":"VISIBILITY_REVALIDATION_FAILED"})
+                    };
+                    assert_continuity_result(&response, project, expected);
+                }
                 associate_fixture_evidence(&mut handle.admin, tenant, evidence, "TOMBSTONED");
                 handle.rt.block_on(assert_stale_source(
                     address,
@@ -1296,7 +1306,7 @@ fn native_gateway_counts_transport_on_direct_evidence_and_tombstone() {
                     "embedding, rerank and Qdrant calls"
                 );
                 eprintln!(
-                    "W3_DIRECT_EVIDENCE current -> source stale after tombstone; embedding=0 rerank=0 qdrant=0"
+                    "W3_DIRECT_EVIDENCE current -> visibility stale -> same version -> source stale; embedding=0 rerank=0 qdrant=0"
                 );
                 assert_transport_calibration(&handle, &transport);
             }));
