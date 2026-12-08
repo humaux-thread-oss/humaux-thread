@@ -11,7 +11,12 @@ authority_sha='64c138228902d3839174bc499200289bb9d0e1f7eae8443f00b3453fa80b0e4c'
 adjudication_sha='315eaf6ab2d7144a20020e7a37c0c52792ef027ec24743499a27d9e38c809762'
 review_sha='04279fdf7e08d88ffa64467b87a22ae56299c65a1e5e903065791a83f11965a1'
 
-sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+sha256() {
+    sum=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+    hash=$(printf '%s\n' "$sum" | awk '{print $1}')
+    [ -n "$hash" ] || return 1
+    printf '%s\n' "$hash"
+}
 file_size() { wc -c <"$1" | tr -d '[:space:]'; }
 
 qualify_one_pass_log() {
@@ -358,18 +363,41 @@ q03_binary_git_sha() {
     printf '%s\n' "$line" | sed -n 's/.* git_sha=\([0-9a-f]\{40\}\) .*/\1/p' | head -n 1
 }
 
+q03_assert_valid_gateway_arm() {
+    binary=$1
+    [ -x "$binary" ] || {
+        echo "G23-5 red: not an executable gateway arm: $binary" >&2
+        return 1
+    }
+    sha=$(sha256 "$binary") || {
+        echo "G23-5 red: cannot hash gateway arm artifact: $binary" >&2
+        return 1
+    }
+    [ -n "$sha" ] || {
+        echo "G23-5 red: empty artifact sha256 for $binary" >&2
+        return 1
+    }
+    q03_binary_git_sha "$binary" >/dev/null || {
+        echo "G23-5 red: cannot read git_sha from $binary" >&2
+        return 1
+    }
+}
+
 q03_g23_5_verify() {
     [ "$#" -eq 3 ] || { echo 'q03-g23-5 requires exactly three executable binaries' >&2; return 64; }
+    q03_assert_valid_gateway_arm "$1" || return 1
+    q03_assert_valid_gateway_arm "$2" || return 1
+    q03_assert_valid_gateway_arm "$3" || return 1
     sha_a=$(sha256 "$1") || return 1
     sha_b=$(sha256 "$2") || return 1
     sha_c=$(sha256 "$3") || return 1
-  pairwise_distinct "$sha_a" "$sha_b" "$sha_c" || {
+    pairwise_distinct "$sha_a" "$sha_b" "$sha_c" || {
         echo "G23-5 red: binary artifact sha256 not pairwise distinct ($sha_a $sha_b $sha_c)" >&2
         return 1
     }
-    id_a=$(q03_binary_git_sha "$1") || { echo "G23-5 red: cannot read git_sha from $1" >&2; return 1; }
-    id_b=$(q03_binary_git_sha "$2") || { echo "G23-5 red: cannot read git_sha from $2" >&2; return 1; }
-    id_c=$(q03_binary_git_sha "$3") || { echo "G23-5 red: cannot read git_sha from $3" >&2; return 1; }
+    id_a=$(q03_binary_git_sha "$1") || return 1
+    id_b=$(q03_binary_git_sha "$2") || return 1
+    id_c=$(q03_binary_git_sha "$3") || return 1
     pairwise_distinct "$id_a" "$id_b" "$id_c" || {
         echo "G23-5 red: burned-in git_sha not pairwise distinct ($id_a $id_b $id_c)" >&2
         return 1
@@ -380,19 +408,20 @@ q03_g23_5_verify() {
 
 q03_g23_5_negative() {
     [ "$#" -eq 1 ] || { echo 'q03-g23-5-negative requires one executable binary' >&2; return 64; }
-    [ -x "$1" ] || { echo 'q03-g23-5-negative requires an executable binary path' >&2; return 64; }
-    if q03_g23_5_verify "$1" "$1" "$1" 2>/dev/null; then
+    q03_assert_valid_gateway_arm "$1" || return 1
+    if q03_g23_5_verify "$1" "$1" "$1" >/dev/null 2>&1; then
         echo 'G23-5 negative failed: duplicate binary was accepted' >&2
         return 1
     fi
     err=$(q03_g23_5_verify "$1" "$1" "$1" 2>&1 >/dev/null || true)
     case "$err" in
-        *'artifact sha256 not pairwise distinct'*|*'git_sha not pairwise distinct'*) return 0 ;;
+        *'artifact sha256 not pairwise distinct'*|*'git_sha not pairwise distinct'*) ;;
         *)
             echo "G23-5 negative: expected duplicate-build rejection, got: $err" >&2
             return 1
             ;;
     esac
+    echo 'Q03_G23_5_NEGATIVE_OK'
 }
 
 q03_write_mock_arm() {
@@ -424,8 +453,17 @@ q03_self_test() {
     q03_write_mock_arm "$self_tmp" arm-c cccccccccccccccccccccccccccccccccccccccc '#!/bin/sh'
     q03_binary_git_sha "$self_tmp/arm-a" | grep -qx aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     q03_g23_5_verify "$self_tmp/arm-a" "$self_tmp/arm-b" "$self_tmp/arm-c" >/dev/null
-    q03_g23_5_negative "$self_tmp/arm-a" >/dev/null
-    ! q03_g23_5_negative "$self_tmp/missing" 2>/dev/null
+    q03_g23_5_negative "$self_tmp/arm-a" | grep -Fqx 'Q03_G23_5_NEGATIVE_OK'
+    printf '#!/bin/sh\nexit 2\n' >"$self_tmp/bad-version"
+    chmod +x "$self_tmp/bad-version"
+    if q03_g23_5_negative "$self_tmp/bad-version" >/dev/null 2>&1; then
+        echo 'q03-self-test: bad --version must not pass negative' >&2
+        return 1
+    fi
+    if q03_g23_5_negative "$self_tmp/missing" >/dev/null 2>&1; then
+        echo 'q03-self-test: missing arm must not pass negative' >&2
+        return 1
+    fi
     rm -rf "$self_tmp"
     trap - EXIT
     echo 'Q03_SELF_TEST_OK'

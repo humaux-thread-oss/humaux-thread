@@ -371,10 +371,31 @@ fn q03_three_build_arms_or_skip(test: &str) -> Option<[PathBuf; 3]> {
     Some([paths[0].clone(), paths[1].clone(), paths[2].clone()])
 }
 
-fn g23_5_witness_three_gateway_build_arms(arms: &[PathBuf; 3]) {
+const G23_5_PAIRWISE_DISTINCT_RED: &str =
+    "G23-5 red: provenance.binary_build not pairwise distinct";
+
+fn panic_payload_str(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        return (*s).to_string();
+    }
+    if let Some(s) = payload.downcast_ref::<String>() {
+        return s.clone();
+    }
+    format!("{payload:?}")
+}
+
+fn g23_5_assert_product_builds_pairwise_distinct(product_builds: &[String]) {
     use humaux_retrieval::envelope::binary_builds_pairwise_distinct;
 
-    run_db_fixture::<Fixture, _>("g23_5_witness_three_gateway_build_arms", |mut handle| {
+    let refs: Vec<&str> = product_builds.iter().map(String::as_str).collect();
+    assert!(
+        binary_builds_pairwise_distinct(&refs),
+        "{G23_5_PAIRWISE_DISTINCT_RED}: {product_builds:?}"
+    );
+}
+
+fn g23_5_witness_collect_product_builds(arms: &[PathBuf; 3]) -> (Vec<String>, Vec<String>) {
+    run_db_fixture::<Fixture, _>("g23_5_witness_collect_product_builds", |mut handle| {
         handle.assert_gateway_login();
         let prefix = format!("q03{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
@@ -417,13 +438,14 @@ fn g23_5_witness_three_gateway_build_arms(arms: &[PathBuf; 3]) {
             (product, expected)
         });
         fixture.teardown(&handle);
-        let refs: Vec<&str> = product_builds.iter().map(String::as_str).collect();
-        assert!(
-            binary_builds_pairwise_distinct(&refs),
-            "G23-5 red: provenance.binary_build not pairwise distinct: {product_builds:?}"
-        );
-        eprintln!("G23_5_THREE_ARM_OK expected={expected_builds:?} product={product_builds:?}");
-    });
+        (product_builds, expected_builds)
+    })
+}
+
+fn g23_5_witness_three_gateway_build_arms(arms: &[PathBuf; 3]) {
+    let (product_builds, expected_builds) = g23_5_witness_collect_product_builds(arms);
+    g23_5_assert_product_builds_pairwise_distinct(&product_builds);
+    eprintln!("G23_5_THREE_ARM_OK expected={expected_builds:?} product={product_builds:?}");
 }
 
 /// G23-5 e2e: three Gateway **build arms** (distinct compiled `humaux-gateway` artifacts at different
@@ -446,12 +468,36 @@ fn g23_5_duplicate_gateway_arm_binary_build_red() {
         return;
     };
     let dup = [arms[0].clone(), arms[0].clone(), arms[1].clone()];
+    let (product_builds, _) = g23_5_witness_collect_product_builds(&dup);
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        g23_5_witness_three_gateway_build_arms(&dup);
+        g23_5_assert_product_builds_pairwise_distinct(&product_builds);
     }));
+    let Err(payload) = caught else {
+        panic!("duplicate A/A/B product builds must not pass pairwise-distinct check");
+    };
+    let msg = panic_payload_str(payload);
     assert!(
-        caught.is_err(),
-        "duplicate gateway build arms must hit G23-5 pairwise-distinct red via recall envelope"
+        msg.contains(G23_5_PAIRWISE_DISTINCT_RED),
+        "expected named duplicate-build red, not unrelated witness failure: {msg}"
     );
     eprintln!("G23_5_DUPLICATE_ARM_RED_OK");
+}
+
+#[test]
+fn g23_5_pairwise_distinct_red_is_named() {
+    let product = vec![
+        "humaux-gateway 0.1.0 git_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa build_time=missing"
+            .to_owned(),
+        "humaux-gateway 0.1.0 git_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa build_time=missing"
+            .to_owned(),
+        "humaux-gateway 0.1.0 git_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb build_time=missing"
+            .to_owned(),
+    ];
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        g23_5_assert_product_builds_pairwise_distinct(&product);
+    }));
+    let Err(payload) = caught else {
+        panic!("A/A/B builds must hit pairwise-distinct red");
+    };
+    assert!(panic_payload_str(payload).contains(G23_5_PAIRWISE_DISTINCT_RED));
 }
