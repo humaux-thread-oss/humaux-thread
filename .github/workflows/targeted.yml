@@ -1,5 +1,5 @@
 name: targeted
-run-name: M17-5 native x64 sandbox at 46e2f36a
+run-name: M17-5 native x64 wall-clock witness at 46e2f36a
 on:
   workflow_dispatch:
     inputs:
@@ -13,8 +13,8 @@ permissions:
   contents: read
 jobs:
   targeted:
-    if: github.ref == 'refs/heads/proof/w9-m17-5-native-x64' && inputs.ref == '46e2f36adf15e197be704b9a1f285ad64f2671c7' && inputs.cargo_args == '-p humaux-worker --test sandbox -- --nocapture'
-    name: targeted cargo test (native x64)
+    if: github.ref == 'refs/heads/proof/w9-m17-5-native-x64' && inputs.ref == '46e2f36adf15e197be704b9a1f285ad64f2671c7' && inputs.cargo_args == 'wall-witness'
+    name: targeted sandbox wall-clock witness (native x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -45,126 +45,89 @@ jobs:
             rustup toolchain install 1.100.0 --profile minimal
             rustc -vV
           } 2>&1 | tee "$RUNNER_TEMP/m17-native/native-runner.log"
-      - name: cargo test sandbox
-        id: cargo_test
-        shell: bash
-        run: |
-          set -uo pipefail
-          echo "ref=$PRODUCT_SHA cargo test --locked -p humaux-worker --test sandbox -- --nocapture"
-          cargo test --locked -p humaux-worker --test sandbox -- --nocapture 2>&1 | tee "$RUNNER_TEMP/m17-native/cargo.out"
-          rc=$?
-          if [ "$rc" -eq 0 ] && ! grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/m17-native/cargo.out"; then
-            echo 'Expected all three existing sandbox tests to execute'
-            rc=3
-          fi
-          {
-            printf 'ref=%s cargo test --locked -p humaux-worker --test sandbox -- --nocapture\n' "$PRODUCT_SHA"
-            cat "$RUNNER_TEMP/m17-native/cargo.out"
-            printf '\nTARGETED RESULT exit=%s ref=%s\n' "$rc" "$PRODUCT_SHA"
-          } > "$RUNNER_TEMP/m17-native/targeted-receipt.log"
-          exit "$rc"
-      - name: Read back sandbox and existing cgroup delegation
-        if: always() && steps.bind.outcome == 'success'
+      - name: Build the pinned worker without running tests
         shell: bash
         run: |
           set -euo pipefail
-          python3 -u - <<'PY' | tee "$RUNNER_TEMP/m17-native/cli-cgroup.log"
-          import ctypes
+          cargo build --locked -p humaux-worker 2>&1 | tee "$RUNNER_TEMP/m17-native/wall-build.log"
+          sha256sum target/debug/humaux-worker | tee -a "$RUNNER_TEMP/m17-native/wall-build.log"
+      - name: Paired short-frame wall-clock and reap witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            if ! command -v strace; then
+              printf 'NOT_RUN: runner has no preinstalled strace\n'
+              exit 2
+            fi
+            strace --version | head -1
+            python3 -u - <<'PY'
           import json
           import os
           from pathlib import Path
-          import stat
+          import re
           import subprocess
-          import tempfile
+          import time
 
-          def record(case, **facts):
-              print(json.dumps({"case": case, **facts}, sort_keys=True))
-
-          libc = ctypes.CDLL(None, use_errno=True)
-          abi = libc.syscall(444, 0, 0, 1)
-          record("landlock_version", abi=abi, errno=ctypes.get_errno())
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "m17-native"
           binary = Path("target/debug/humaux-worker").resolve()
           frame = bytes.fromhex("000000054474657374")
-          limits = ["--address-space-bytes", "536870912", "--cpu-seconds", "60",
-                    "--file-bytes", "67108864", "--open-files", "32",
-                    "--wall-ms", "5000", "--frame-bytes", "64"]
 
-          def observe(case, args, data, expected):
-              result = subprocess.run([binary, "parse-sandbox", *args], input=data,
-                                      capture_output=True, timeout=10)
-              record(case, args=args, data_hex=data.hex(), exit=result.returncode,
-                     stdout_hex=result.stdout.hex(), stderr=result.stderr.decode(errors="replace"))
-              return (result.returncode, result.stdout, result.stderr) == expected
+          def witness(case, timeout_ms, expected):
+              prefix = evidence / f"{case}.strace"
+              command = [
+                  "strace", "-ff", "-ttt", "-T", "-o", str(prefix),
+                  "-e", "trace=execve,landlock_create_ruleset,wait4,waitid,kill,pidfd_send_signal",
+                  "-e", "inject=landlock_create_ruleset:delay_enter=900ms:when=1",
+                  str(binary), "parse-sandbox", "probe", "--wall-ms", str(timeout_ms),
+              ]
+              start = time.monotonic()
+              output = subprocess.run(command, input=frame, capture_output=True, timeout=12)
+              elapsed_ms = (time.monotonic() - start) * 1000
+              print(json.dumps({"case": case, "elapsed_ms": round(elapsed_ms, 1),
+                                "delay_ms": 900, "wall_ms": timeout_ms,
+                                "frame_hex": frame.hex(), "exit": output.returncode,
+                                "stdout_hex": output.stdout.hex(),
+                                "stderr": output.stderr.decode(errors="replace")}, sort_keys=True))
+              traces = {int(p.suffix[1:]): p.read_text() for p in evidence.glob(f"{prefix.name}.*")}
+              child = [(pid, trace) for pid, trace in traces.items()
+                       if any("execve(" in line and '"--child"' in line for line in trace.splitlines())]
+              parent = [(pid, trace) for pid, trace in traces.items()
+                        if any("execve(" in line and '"--wall-ms"' in line for line in trace.splitlines())]
+              assert (output.returncode, output.stdout, output.stderr) == expected
+              assert len(child) == len(parent) == 1, (len(child), len(parent))
+              child_pid, child_trace = child[0]
+              parent_pid, parent_trace = parent[0]
+              assert (pid_path := Path(f"/proc/{child_pid}")).exists() is False, pid_path
+              reaps = [line for line in parent_trace.splitlines()
+                       if ((f"wait4({child_pid}," in line and re.search(rf"=\s+{child_pid}\b", line))
+                           or ("waitid(" in line and f"si_pid={child_pid}" in line))
+                       and "WNOHANG" not in line]
+              if timeout_ms == 250:
+                  signals = [line for line in parent_trace.splitlines()
+                             if f"kill({child_pid}, SIGKILL)" in line or "pidfd_send_signal(" in line]
+                  assert any("SIGKILL" in line and re.search(r"=\s+0(?:\s|$)", line) for line in signals), signals
+                  assert "killed by SIGKILL" in child_trace, child_trace
+                  assert any("SIGKILL" in line for line in reaps), reaps
+              else:
+                  assert elapsed_ms >= 750 and "landlock_create_ruleset(" in child_trace
+                  assert "killed by SIGKILL" not in child_trace
+                  # Success may be observed via the nonblocking wait4 in try_wait.
+                  reaps = [line for line in parent_trace.splitlines()
+                           if f"wait4({child_pid}," in line and re.search(rf"=\s+{child_pid}\b", line)] or reaps
+                  assert reaps, parent_trace
+              print(json.dumps({"case": case, "parent_pid": parent_pid, "child_pid": child_pid,
+                                "parent_reap": reaps, "child_proc_absent": True}, sort_keys=True))
 
-          def delegated_probe():
-              mounts = [line.split(" - ", 1) for line in Path("/proc/self/mountinfo").read_text().splitlines()]
-              mount = next((left.split() for left, right in mounts
-                            if right.split()[0] == "cgroup2" and left.split()[4] == "/sys/fs/cgroup"), None)
-              entry = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
-                            if line.startswith("0::")), None)
-              if mount is None or entry is None or not Path(entry).is_relative_to(mount[3]):
-                  record("cgroup_delegation", status="UNAVAILABLE", mount=mount, membership=entry)
-                  return True
-              relative = Path(entry).relative_to(mount[3])
-              root = Path(mount[4]).resolve()
-              parent = (root / relative).resolve()
-              if parent == root or root not in parent.parents:
-                  record("cgroup_delegation", status="UNAVAILABLE", reason="no own non-root subtree",
-                         mount_root=mount[3], mount_options=mount[5], membership=entry)
-                  return True
-              procs = parent / "cgroup.procs"
-              directory_access = os.access(parent, os.W_OK | os.X_OK, effective_ids=True)
-              procs_write = os.access(procs, os.W_OK, effective_ids=True)
-              owner = parent.stat()
-              record("cgroup_delegation", status="ELIGIBLE" if directory_access and procs_write else "UNAVAILABLE",
-                     euid=os.geteuid(), membership=entry, mount_root=mount[3], mount_options=mount[5],
-                     dir_uid=owner.st_uid, dir_gid=owner.st_gid, dir_mode=oct(stat.S_IMODE(owner.st_mode)),
-                     directory_write_execute=directory_access, common_ancestor_procs_write=procs_write)
-              if not (directory_access and procs_write):
-                  return True
-              try:
-                  leaf = Path(tempfile.mkdtemp(prefix="m17-5-proof-", dir=parent))
-              except OSError as error:
-                  record("cgroup_child_create", status="UNAVAILABLE", errno=error.errno)
-                  return True
-              try:
-                  allowed = os.access(leaf / "cgroup.procs", os.W_OK, effective_ids=True)
-                  record("cgroup_child_access", procs_write=allowed)
-                  if not allowed:
-                      record("cgroup_child_access", status="UNAVAILABLE")
-                      return True
-                  membership_check = subprocess.run(
-                      ["python3", "-c", "import os,sys; from pathlib import Path;"
-                       "p=Path(sys.argv[1]); p.write_text(str(os.getpid()));"
-                       "assert str(os.getpid()) in p.read_text().splitlines()", str(leaf / "cgroup.procs")],
-                      capture_output=True, timeout=5)
-                  record("delegated_child_migration_control", exit=membership_check.returncode,
-                         stderr=membership_check.stderr.decode(errors="replace"))
-                  if membership_check.returncode:
-                      record("cgroup_migration", status="UNAVAILABLE", reason="kernel rejected control migration")
-                      return True
-                  return observe("delegated_short_frame", ["probe", "--cgroup", str(leaf), *limits],
-                                 frame, (0, frame, b""))
-              finally:
-                  leaf.rmdir()
-
-          if not binary.is_file():
-              record("cli", status="NOT_RUN", reason="test build did not provide worker binary")
-              raise SystemExit(1)
-          delegation = delegated_probe()
-          probe = observe("startup", ["--probe"], b"", (0, b"READY\n", b""))
-          short = observe("short_frame", ["probe", *limits], frame, (0, frame, b""))
-          capped = observe("frame_cap", ["probe", "--frame-bytes", "4"], frame, (65, b"", b"POISON\n"))
-          raise SystemExit(0 if probe and short and capped and delegation else 1)
+          witness("delayed_short_frame_completes", 5000, (0, frame, b""))
+          witness("wall_timeout_returns_poison_and_reaps", 250, (65, b"", b"POISON\n"))
           PY
-      - name: Upload targeted cargo receipt
+          } 2>&1 | tee "$RUNNER_TEMP/m17-native/wall-receipt.log"
+      - name: Upload paired wall witness
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m17-5-native-x64-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/m17-native/native-runner.log
-            ${{ runner.temp }}/m17-native/targeted-receipt.log
-            ${{ runner.temp }}/m17-native/cli-cgroup.log
+          name: m17-5-wall-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m17-native/
           if-no-files-found: error
           retention-days: 7
