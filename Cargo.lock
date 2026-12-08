@@ -1520,6 +1520,9 @@ dependencies = [
 [[package]]
 name = "humaux-worker"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "hybrid-array"
