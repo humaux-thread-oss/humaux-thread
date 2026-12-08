@@ -3346,10 +3346,6 @@ impl McpApplication for GatewayMcpApplication {
                 self.memory_grep(context, &operation, &raw_arguments, &value)
                     .await
             }
-            "continuity.get" => {
-                self.continuity_get(context, &operation, &raw_arguments, &value)
-                    .await
-            }
             "continuity.publish" => {
                 self.continuity_publish(context, &operation, &raw_arguments, &value)
                     .await
