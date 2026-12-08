@@ -817,7 +817,7 @@ fn headless_visibility_hash_successor_and_acl_are_closed() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
+fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced_version_and_memory() {
     let Some(dsn) = required_dsn() else { return };
     let f = Fixture::new(dsn);
     let project = f.project("mutation-guards");
@@ -1025,6 +1025,210 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         .unwrap()
         .get(0);
     assert_eq!(trigger_count, 5);
+}
+
+fn evidence_links(client: &mut Client, schema: &str, version: Uuid) -> Vec<(Uuid, Uuid, Vec<u8>)> {
+    client
+        .query(
+            &format!(
+                "SELECT facet_version_id,evidence_id,evidence_sha256 FROM {schema}.continuity_facet_evidence_links \
+                 WHERE facet_version_id=$1 ORDER BY evidence_id"
+            ),
+            &[&version],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.get(0), link.get(1), link.get(2)))
+        .collect()
+}
+
+fn evidence_link_mutation_probes(
+    client: &mut Client,
+    schema: &str,
+    version: Uuid,
+    fixture: &Fixture,
+) -> [String; 2] {
+    let relation = format!("{schema}.continuity_facet_evidence_links");
+    let params: [&(dyn ToSql + Sync); 3] = [&version, &fixture.evidence, &fixture.tenant_evidence];
+    [
+        (
+            "UPDATE",
+            format!("UPDATE {relation} SET evidence_id=$3 WHERE facet_version_id=$1 AND evidence_id=$2"),
+            &params[..],
+        ),
+        (
+            "DELETE",
+            format!("DELETE FROM {relation} WHERE facet_version_id=$1 AND evidence_id=$2"),
+            &params[..2],
+        ),
+    ]
+    .map(|(operation, sql, params)| {
+        client.batch_execute("SAVEPOINT evidence_link_probe").unwrap();
+        let outcome = match client.execute(&sql, params) {
+            Err(error) => {
+                let db = error.as_db_error().expect("Evidence link database rejection");
+                let code = state(&error).unwrap();
+                println!(
+                    "W3_IMMUTABLE_EVIDENCE operation={operation} relation={relation} outcome=rejected sqlstate={code} message={:?}",
+                    db.message()
+                );
+                code.to_owned()
+            }
+            Ok(affected) => {
+                assert_eq!(affected, 1, "the intended synthetic Evidence association changed");
+                let rows = evidence_links(client, schema, version);
+                if operation == "UPDATE" {
+                    assert_eq!(
+                        rows,
+                        [(version, fixture.tenant_evidence, fixture.evidence_hash.clone())]
+                    );
+                    println!(
+                        "W3_IMMUTABLE_EVIDENCE operation={operation} relation={relation} outcome=accepted affected={affected} version={version} evidence={} link_rows=1 phase=before_rollback",
+                        fixture.tenant_evidence,
+                    );
+                } else {
+                    assert!(rows.is_empty());
+                    println!(
+                        "W3_IMMUTABLE_EVIDENCE operation={operation} relation={relation} outcome=accepted affected={affected} version={version} link_rows=0 phase=before_rollback"
+                    );
+                }
+                "accepted".into()
+            }
+        };
+        client
+            .batch_execute("ROLLBACK TO SAVEPOINT evidence_link_probe; RELEASE SAVEPOINT evidence_link_probe")
+            .unwrap();
+        outcome
+    })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
+    let Some(dsn) = required_dsn() else { return };
+    let f = Fixture::new(dsn);
+    let project = f.project("immutable-evidence-links");
+    let mut gateway = f.gateway("continuity_evidence_guard_seed");
+    let mut admin = f.admin();
+    let initial = publish(
+        &mut gateway,
+        f.tenant,
+        f.workspace,
+        project,
+        f.principal,
+        None,
+        "GOAL",
+        0,
+        &json!({"guard":"original Evidence"}),
+        &[],
+        &[],
+        &[f.evidence],
+        std::slice::from_ref(&f.evidence_hash),
+    )
+    .expect("authorized Evidence publication");
+    let version: Uuid = initial.get("facet_version_id");
+    assert_eq!(initial.get::<_, i64>("facet_version"), 1);
+    let original = [(version, f.evidence, f.evidence_hash.clone())];
+    assert_eq!(evidence_links(&mut admin, "private", version), original);
+    // dep: PostgreSQL(role_migration_owner) — the original role for protected DML probes
+    admin
+        .batch_execute("BEGIN; SET LOCAL ROLE role_migration_owner")
+        .unwrap();
+    let product = evidence_link_mutation_probes(&mut admin, "private", version, &f);
+    admin.batch_execute("COMMIT").unwrap();
+    assert_eq!(evidence_links(&mut admin, "private", version), original);
+    println!(
+        "W3_IMMUTABLE_EVIDENCE product_owner_commit original_version={version} original_evidence={} link_rows=1 digest_unchanged=true",
+        f.evidence
+    );
+
+    let successor_body = json!({"guard":"ordinary Evidence append"});
+    let successor = publish(
+        &mut gateway,
+        f.tenant,
+        f.workspace,
+        project,
+        f.principal,
+        None,
+        "GOAL",
+        1,
+        &successor_body,
+        &[],
+        &[],
+        &[f.tenant_evidence],
+        std::slice::from_ref(&f.evidence_hash),
+    )
+    .expect("ordinary successor Evidence publication");
+    let successor_id: Uuid = successor.get("facet_version_id");
+    assert_ne!(successor_id, version);
+    assert_eq!(successor.get::<_, i64>("facet_version"), 2);
+    assert_eq!(successor.get::<_, i64>("slot_version"), 2);
+    let pointer = admin
+        .query_one(
+            "SELECT s.current_version_id,s.slot_version,v.body FROM private.continuity_facet_slots s \
+             JOIN private.continuity_facet_versions v ON v.facet_version_id=s.current_version_id \
+             WHERE s.project_id=$1 AND s.facet_kind='GOAL'",
+            &[&project],
+        )
+        .unwrap();
+    assert_eq!(pointer.get::<_, Uuid>(0), successor_id);
+    assert_eq!(pointer.get::<_, i64>(1), 2);
+    assert_eq!(pointer.get::<_, Value>(2), successor_body);
+    assert_eq!(
+        evidence_links(&mut admin, "private", successor_id),
+        [(successor_id, f.tenant_evidence, f.evidence_hash.clone())]
+    );
+    assert_eq!(evidence_links(&mut admin, "private", version), original);
+    println!(
+        "W3_IMMUTABLE_EVIDENCE ordinary_append version={successor_id} evidence={} slot_version=2 link_rows=1 committed=true original_binding_unchanged=true",
+        f.tenant_evidence
+    );
+
+    admin
+        .batch_execute(
+            "BEGIN; \
+             CREATE TEMP TABLE continuity_facet_evidence_links \
+               (LIKE private.continuity_facet_evidence_links INCLUDING ALL) ON COMMIT DROP; \
+             CREATE TRIGGER evidence_link_update_guard BEFORE UPDATE ON pg_temp.continuity_facet_evidence_links \
+               FOR EACH ROW EXECUTE FUNCTION private.continuity_append_only_guard(); \
+             CREATE TRIGGER evidence_link_delete_guard BEFORE DELETE ON pg_temp.continuity_facet_evidence_links \
+               FOR EACH ROW EXECUTE FUNCTION private.continuity_append_only_guard()",
+        )
+        .unwrap();
+    assert_eq!(
+        admin
+            .execute(
+                "INSERT INTO pg_temp.continuity_facet_evidence_links \
+             SELECT * FROM private.continuity_facet_evidence_links WHERE facet_version_id=$1",
+                &[&version],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(evidence_links(&mut admin, "pg_temp", version), original);
+    let temporary = evidence_link_mutation_probes(&mut admin, "pg_temp", version, &f);
+    assert_eq!(evidence_links(&mut admin, "pg_temp", version), original);
+    admin.batch_execute("ROLLBACK").unwrap();
+    let removed: bool = admin
+        .query_one(
+            "SELECT to_regclass('pg_temp.continuity_facet_evidence_links') IS NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(removed);
+    assert_eq!(evidence_links(&mut admin, "private", version), original);
+    println!(
+        "W3_IMMUTABLE_EVIDENCE temporary_removed={removed} savepoint_binding_restored=true product_binding_unchanged=true"
+    );
+    for (schema, results) in [("private", product), ("pg_temp", temporary)] {
+        for (operation, actual) in ["UPDATE", "DELETE"].into_iter().zip(results) {
+            assert_eq!(actual, "23514", "immutable Evidence {operation} ({schema})");
+            println!(
+                "W3_IMMUTABLE_EVIDENCE rejection_assertion operation={operation} schema={schema} PASS"
+            );
+        }
+    }
 }
 
 #[test]
