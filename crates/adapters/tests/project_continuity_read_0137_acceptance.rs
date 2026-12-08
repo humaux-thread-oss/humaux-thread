@@ -974,7 +974,13 @@ fn memory_eligibility_visibility_grounding_and_lifecycle_matrix() {
         if current {
             assert_goal(&value, "CURRENT", None);
         } else {
-            assert_goal(&value, "STALE", Some("SOURCE_REVALIDATION_FAILED"));
+            let diagnostic = match case {
+                MemoryCase::UserHidden | MemoryCase::WorkspaceHidden => {
+                    "VISIBILITY_REVALIDATION_FAILED"
+                }
+                _ => "SOURCE_REVALIDATION_FAILED",
+            };
+            assert_goal(&value, "STALE", Some(diagnostic));
         }
     }
 }

@@ -12190,8 +12190,8 @@ const M08_VISIBILITY_READABLE_SITES: [(&str, usize, &str); 5] = [
     ),
     (
         "crates/adapters/src/continuity_read.rs",
-        2,
-        "`validate_evidence`: re-judges the Evidence rows behind a continuity fact, next to its hash, SECRET_MATERIAL and lifecycle checks",
+        3,
+        "`validate_evidence` checks direct Evidence visibility; `validate_memories` diagnoses rejected exact Memory links in the same snapshot after the shared final gate (§25.3.1)",
     ),
 ];
 
