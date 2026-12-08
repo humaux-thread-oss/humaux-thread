@@ -19,7 +19,7 @@ use std::{
     io::Write,
     path::Path,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use continuity_0137_fixture::{
@@ -27,7 +27,7 @@ use continuity_0137_fixture::{
     required_dsn, set_context,
 };
 use humaux_domain::error::ErrorCode;
-use postgres::{Client, Error, NoTls, types::ToSql};
+use postgres::{Client, Error, IsolationLevel, NoTls, Transaction, types::ToSql};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -1279,6 +1279,130 @@ fn two_connection_rr_revoke_and_tombstone_are_coherent() {
     assert_goal(&old, "CURRENT", None);
     let next = evidence.read().expect("new RR sees tombstone");
     assert_goal(&next, "STALE", Some("SOURCE_REVALIDATION_FAILED"));
+}
+
+fn isolation_probe_unix_us() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros()
+}
+
+fn observe_goal_version(
+    tx: &mut Transaction<'_>,
+    fixture: &Fixture,
+    phase: &str,
+) -> (i64, Uuid, String) {
+    let row = tx
+        .query_one(
+            "SELECT slot_version,current_version_id,storage_snapshot_token,pg_backend_pid(), \
+                    current_user::text,current_setting('transaction_isolation'), \
+                    current_setting('transaction_read_only') \
+             FROM private.read_continuity_project_storage_v1($1,$2,$3,$4,$5,$6) \
+             WHERE facet_kind='GOAL'",
+            &[
+                &fixture.tenant,
+                &fixture.project,
+                &None::<Uuid>,
+                &fixture.principal,
+                &Some(fixture.user),
+                &vec![fixture.workspace],
+            ],
+        )
+        .unwrap();
+    let version: i64 = row.get(0);
+    let version_id: Uuid = row.get(1);
+    let snapshot: String = row.get(2);
+    let pid: i32 = row.get(3);
+    let role: String = row.get(4);
+    let isolation: String = row.get(5);
+    let read_only: String = row.get(6);
+    let observed_us = isolation_probe_unix_us();
+    println!(
+        "Q03_RR phase={phase} pid={pid} role={role} isolation={isolation:?} read_only={read_only} version={version} version_id={version_id} snapshot={snapshot} observed_us={observed_us}"
+    );
+    assert_eq!(role, "role_gateway");
+    assert_eq!(read_only, "on");
+    (version, version_id, snapshot)
+}
+
+#[test]
+fn two_connection_isolation_preserves_continuity_slot_snapshot() {
+    preflight_test("two_connection_isolation_preserves_continuity_slot_snapshot");
+    let Some(dsn) = required_dsn() else { return };
+    assert_eq!(
+        std::env::var("HUMAUX_TEST_DISPOSABLE_CLUSTER").as_deref(),
+        Ok("1"),
+        "version control needs a disposable CI fixture"
+    );
+    let fixture = Fixture::new(
+        dsn,
+        "two_connection_isolation_preserves_continuity_slot_snapshot",
+    );
+    let mut reader = fixture.gateway("continuity_rr_control_reader");
+    let mut writer = fixture.gateway("continuity_rr_control_writer");
+    let reader_pid: i32 = reader
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let writer_pid: i32 = writer
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    assert_ne!(reader_pid, writer_pid);
+    let isolation = IsolationLevel::RepeatableRead;
+    let mut tx = reader
+        .build_transaction()
+        .isolation_level(isolation)
+        .read_only(true)
+        .start()
+        .unwrap();
+    set_context(
+        &mut tx,
+        fixture.tenant,
+        Uuid::nil(),
+        fixture.principal,
+        Some(fixture.user),
+    );
+    let before = observe_goal_version(&mut tx, &fixture, "first");
+
+    let write_start_us = isolation_probe_unix_us();
+    let published = fixture.publish_memory_successor_on(&mut writer);
+    let commit_ack_us = isolation_probe_unix_us();
+    println!(
+        "Q03_RR phase=writer_committed pid={writer_pid} version_id={published} write_start_us={write_start_us} commit_ack_us={commit_ack_us}"
+    );
+    let after = observe_goal_version(&mut tx, &fixture, "same_tx");
+    tx.commit().unwrap();
+
+    let mut fresh = reader
+        .build_transaction()
+        .isolation_level(isolation)
+        .read_only(true)
+        .start()
+        .unwrap();
+    set_context(
+        &mut fresh,
+        fixture.tenant,
+        Uuid::nil(),
+        fixture.principal,
+        Some(fixture.user),
+    );
+    let next = observe_goal_version(&mut fresh, &fixture, "new_tx");
+    fresh.commit().unwrap();
+    assert_eq!((before.0, before.1), (1, fixture.goal_v1));
+    assert_ne!(published, before.1);
+    assert_eq!((next.0, next.1), (2, published));
+    assert_eq!(
+        after.0, before.0,
+        "version must stay fixed within the same read transaction"
+    );
+    assert_eq!(
+        (after.1, after.2),
+        (before.1, before.2),
+        "version identity and PostgreSQL snapshot must stay fixed"
+    );
+    println!("Q03_RR first_consistency_assertion=PASS same_version_and_snapshot=true");
 }
 
 #[test]

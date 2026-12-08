@@ -1015,6 +1015,11 @@ impl Fixture {
     }
 
     pub fn publish_memory_successor(&self) -> Uuid {
+        let mut gateway = self.gateway("continuity_acceptance_memory_successor");
+        self.publish_memory_successor_on(&mut gateway)
+    }
+
+    pub fn publish_memory_successor_on(&self, gateway: &mut Client) -> Uuid {
         let mut admin = self.admin();
         let memory_hash: Vec<u8> = admin
             .query_one(
@@ -1024,10 +1029,9 @@ impl Fixture {
             )
             .unwrap()
             .get(0);
-        let mut gateway = self.gateway("continuity_acceptance_memory_successor");
         gateway.batch_execute("BEGIN").unwrap();
         set_context(
-            &mut gateway,
+            gateway,
             self.tenant,
             self.workspace,
             self.principal,
