@@ -287,6 +287,12 @@ async fn call_publish_function(
     inherit_sources: bool,
 ) -> Result<ContinuityPublishResult, ErrorCode> {
     let user = authorization.user_id().map(|id| id.0);
+    if matches!(body["goal"].as_str(), Some("primary" | "peer")) {
+        eprintln!(
+            "Q03_PUBLISH_CAS bind project={} writer={user:?} body={} expected={expected_slot_version}",
+            command.project_id.0, body["goal"]
+        );
+    }
     let memory_ids: Vec<Uuid> = command
         .memories
         .iter()

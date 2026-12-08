@@ -16458,8 +16458,13 @@ struct GatewayProcess {
 
 impl GatewayProcess {
     fn start(config: &GatewayProcessConfig) -> Result<Self, String> {
+        Self::start_with_stderr(config, Stdio::null())
+    }
+
+    fn start_with_stderr(config: &GatewayProcessConfig, stderr: Stdio) -> Result<Self, String> {
         let child = config
             .command()
+            .stderr(stderr)
             .spawn()
             .map_err(|_| "spawn gateway binary".to_owned())?;
         let mut process = Self {
@@ -17591,7 +17596,7 @@ fn wiring_continuity_service_egress() {
     });
 }
 
-fn assert_wiring_continuity_state(handle: &mut Handle, expected: i64) {
+fn read_wiring_continuity_state(handle: &mut Handle) -> (i64, i64, i64) {
     let row = handle
         .admin
         .query_one(
@@ -17602,11 +17607,15 @@ fn assert_wiring_continuity_state(handle: &mut Handle, expected: i64) {
             &[&handle.tenant_id],
         )
         .unwrap();
-    let state = (
+    (
         row.get::<_, i64>(0),
         row.get::<_, i64>(1),
         row.get::<_, i64>(2),
-    );
+    )
+}
+
+fn assert_wiring_continuity_state(handle: &mut Handle, expected: i64) {
+    let state = read_wiring_continuity_state(handle);
     println!("continuity SQL expected={expected} slot_versions_links={state:?}");
     assert_eq!(
         state,
@@ -17619,6 +17628,7 @@ fn concurrent_wiring_continuity(
     handle: &Handle,
     server: &GatewayProcess,
     credential: &SyntheticServiceCredential,
+    peer_credential: &SyntheticServiceCredential,
     arguments: Value,
 ) -> ((u16, Value), (u16, Value)) {
     let project: Uuid = serde_json::from_value(arguments["project_id"].clone()).unwrap();
@@ -17640,7 +17650,7 @@ fn concurrent_wiring_continuity(
         let lock = &mut transaction;
         tokio::join!(
             wiring_continuity_call(server, credential, arguments, 11),
-            wiring_continuity_call(server, credential, peer, 12),
+            wiring_continuity_call(server, peer_credential, peer, 12),
             async move {
                 tokio::task::spawn_blocking(move || {
                     let deadline = Instant::now() + Duration::from_secs(2);
@@ -17676,6 +17686,7 @@ fn wiring_continuity_production_read_publish_and_cas() {
             run_db_fixture::<Fixture, _>("wiring_continuity_foreign_tenant", |mut b| {
                 let both = SyntheticCredentialScopes::RememberWriteAndContextRead;
                 let a_write = wiring_remember_credential(&mut a, both);
+                let peer_write = wiring_note_peer_credential(&mut a);
                 let a_read =
                     wiring_remember_credential(&mut a, SyntheticCredentialScopes::ContextRead);
                 let b_write = wiring_remember_credential(&mut b, both);
@@ -17683,10 +17694,10 @@ fn wiring_continuity_production_read_publish_and_cas() {
                 b.seed_current_entitlement_and_window(10);
                 let args = wiring_continuity_project(&mut a);
                 let foreign = wiring_continuity_project(&mut b);
-                let server = GatewayProcess::start(&GatewayProcessConfig::for_fixture(
-                    &a,
-                    unused_loopback_address(),
-                ))
+                let server = GatewayProcess::start_with_stderr(
+                    &GatewayProcessConfig::for_fixture(&a, unused_loopback_address()),
+                    Stdio::inherit(),
+                )
                 .unwrap();
                 let rt = a.rt.handle().clone();
                 let call = |who, arguments, id| {
@@ -17736,7 +17747,14 @@ fn wiring_continuity_production_read_publish_and_cas() {
 
                 let mut race = args.clone();
                 race["body"] = json!({"goal":"primary"});
-                let (first, second) = concurrent_wiring_continuity(&a, &server, &a_write, race);
+                let (first, second) =
+                    concurrent_wiring_continuity(&a, &server, &a_write, &peer_write, race);
+                let final_get = call(&a_write, wiring_continuity_get(&args), 13);
+                let state = read_wiring_continuity_state(&mut a);
+                println!(
+                    "Q03_PUBLISH_CAS stored slot={} versions={} memory_links={}",
+                    state.0, state.1, state.2
+                );
                 let conflict_code = |response: &(u16, Value)| {
                     response.1["result"]["structuredContent"]["code"] == "CONFLICT"
                 };
@@ -17752,11 +17770,7 @@ fn wiring_continuity_production_read_publish_and_cas() {
                     loser.1["result"]["structuredContent"]["current_slot_version"],
                     3
                 );
-                assert_wiring_continuity_get(
-                    &call(&a_write, wiring_continuity_get(&args), 13),
-                    winner,
-                    &body,
-                );
+                assert_wiring_continuity_get(&final_get, winner, &body);
                 assert_wiring_continuity_state(&mut a, 3);
                 assert_wiring_continuity_state(&mut b, 1);
             });
