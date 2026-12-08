@@ -832,7 +832,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
             let force_native_panic = exact_fault_mode(FORCE_NATIVE_PANIC);
             let force_cleanup_failure = exact_fault_mode(FORCE_NATIVE_CLEANUP_FAILURE);
             let forwarded = fixture_forwarded(handle.tenant_id);
-            let project = Uuid::now_v7();
+            let project = Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00b1);
             let archived = Uuid::now_v7();
             let unauthorized = Uuid::now_v7();
             let wrong_tenant_project = Uuid::now_v7();
@@ -867,6 +867,24 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     "native",
                 );
                 owned.track_project(project);
+                let row = handle
+                    .admin
+                    .query_one(
+                        "SELECT project.workspace_id, \
+                           EXISTS(SELECT 1 FROM control.workspaces WHERE workspace_id=$1) \
+                         FROM private.continuity_projects project \
+                         WHERE project.project_id=$1 AND project.tenant_id=$2",
+                        &[&project, &handle.tenant_id],
+                    )
+                    .unwrap();
+                let registered_workspace: Uuid = row.get(0);
+                let project_is_workspace: bool = row.get(1);
+                assert_eq!(registered_workspace, handle.workspace_id);
+                assert_ne!(project, registered_workspace);
+                assert!(!project_is_workspace);
+                eprintln!(
+                    "Q03_PROJECT_WORKSPACE fixture project={project} registered_workspace={registered_workspace} project_is_workspace={project_is_workspace}"
+                );
                 let goal = publish_goal(
                     &mut gateway,
                     &mut handle,
@@ -987,7 +1005,16 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         let current_goal = json!({
                             "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"CURRENT", "current":goal
                         });
+                        eprintln!(
+                            "Q03_PROJECT_WORKSPACE wire project={project} client_workspace=omitted http={:?} id={} is_error={} code={} goal_status={}",
+                            success.status,
+                            success.json["id"],
+                            success.json["result"]["isError"],
+                            success.json["result"]["structuredContent"]["code"],
+                            success.json["result"]["structuredContent"]["facets"][0]["status"]
+                        );
                         assert_continuity_result(&success, project, current_goal.clone());
+                        eprintln!("Q03_PROJECT_WORKSPACE original_success_assertion=PASS");
 
                         // Gate witness: this delay must cross Hyper's cached Date second.
                         tokio::time::sleep(Duration::from_millis(1_100)).await;

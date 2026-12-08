@@ -206,11 +206,20 @@ async fn read_raw_slots(
 ) -> Result<Vec<RawSlot>, ErrorCode> {
     let mut workspaces = authorization.allowed_workspaces();
     workspaces.sort_unstable();
+    let record_fixture = project_id.0 == Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00b1)
+        && requested_workspace.is_none();
+    let workspace_filter = requested_workspace.map(|value| value.0);
+    if record_fixture {
+        eprintln!(
+            "Q03_PROJECT_WORKSPACE bind project={} request_workspace={requested_workspace:?} workspace_filter={workspace_filter:?}",
+            project_id.0
+        );
+    }
     let rows =
         sqlx::query("SELECT * FROM private.read_continuity_project_storage_v1($1,$2,$3,$4,$5,$6)")
             .bind(authorization.tenant_id().0)
             .bind(project_id.0)
-            .bind(requested_workspace.map(|value| value.0))
+            .bind(workspace_filter)
             .bind(authorization.principal_id())
             .bind(authorization.user_id().map(|value| value.0))
             .bind(workspaces)
@@ -222,6 +231,13 @@ async fn read_raw_slots(
                     _ => ErrorCode::DependencyUnavailable,
                 },
             )?;
+    if record_fixture {
+        eprintln!(
+            "Q03_PROJECT_WORKSPACE registry project={} rows={}",
+            project_id.0,
+            rows.len()
+        );
+    }
     rows.iter().map(RawSlot::decode).collect()
 }
 
