@@ -729,13 +729,19 @@ async fn assert_no_limit(address: SocketAddr, bearer: &str, forwarded: Ipv6Addr,
     );
 }
 
-fn revoke_fixture_source(owner: &mut Client, tenant: Uuid, memory: Uuid) {
+fn set_fixture_source(
+    owner: &mut Client,
+    tenant: Uuid,
+    memory: Uuid,
+    workspace: Uuid,
+    status: &str,
+) {
     assert_eq!(
         owner
             .execute(
-                "UPDATE private.memory_records SET status='revoked' \
+                "UPDATE private.memory_records SET visibility_workspace_id=$3, status=$4 \
              WHERE tenant_id=$1 AND memory_id=$2 AND status='active'",
-                &[&tenant, &memory],
+                &[&tenant, &memory, &workspace, &status],
             )
             .unwrap(),
         1
@@ -748,6 +754,7 @@ async fn assert_stale_source(
     forwarded: Ipv6Addr,
     project: Uuid,
     workspace: Uuid,
+    diagnostic: &str,
 ) {
     let stale = request(
         address,
@@ -761,7 +768,7 @@ async fn assert_stale_source(
         project,
         json!({
             "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
-            "diagnostic_code":"SOURCE_REVALIDATION_FAILED"
+            "diagnostic_code":diagnostic
         }),
     );
 }
@@ -881,10 +888,15 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                 let mut owner = handle.owner_client().expect("separate fixture writer");
                 let (tenant, workspace, memory) =
                     (handle.tenant_id, handle.workspace_id, source.memory_id);
-                let (revoke, after_read) = tokio::sync::oneshot::channel::<()>();
+                let (change_source, mut changes) =
+                    tokio::sync::mpsc::channel::<(Uuid, &str, tokio::sync::oneshot::Sender<()>)>(1);
                 let writer = runtime_handle.spawn_blocking(move || {
-                    if after_read.blocking_recv().is_ok() {
-                        revoke_fixture_source(&mut owner, tenant, memory);
+                    while let Some((source_workspace, status, committed)) = changes.blocking_recv()
+                    {
+                        set_fixture_source(&mut owner, tenant, memory, source_workspace, status);
+                        if committed.send(()).is_err() {
+                            break;
+                        }
                     }
                 });
                 runtime_handle.block_on(async move {
@@ -919,9 +931,10 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             forwarded,
                         )
                         .await;
-                        assert_continuity_result(&success, project, json!({
+                        let current_goal = json!({
                             "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"CURRENT", "current":goal
-                        }));
+                        });
+                        assert_continuity_result(&success, project, current_goal.clone());
 
                         // Gate witness: this delay must cross Hyper's cached Date second.
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -961,9 +974,26 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             assert_equivalent(&pair[0].0, &pair[1].0, pair_index);
                         }
                         assert_no_limit(address, &credential_bearer, forwarded, project).await;
-                        revoke.send(()).expect("fixture writer is waiting for the first read");
-                        writer.await.expect("source revocation committed");
-                        assert_stale_source(address, &credential_bearer, forwarded, project, workspace).await;
+                        for (source_workspace, status, diagnostic) in [
+                            (other_workspace, "active", Some("VISIBILITY_REVALIDATION_FAILED")),
+                            (workspace, "active", None),
+                            (workspace, "revoked", Some("SOURCE_REVALIDATION_FAILED")),
+                        ] {
+                            let (committed, after_commit) = tokio::sync::oneshot::channel();
+                            change_source.send((source_workspace, status, committed)).await.unwrap();
+                            after_commit.await.expect("source change committed");
+                            if let Some(diagnostic) = diagnostic {
+                                assert_stale_source(address, &credential_bearer, forwarded, project, workspace, diagnostic).await;
+                            } else {
+                                let restored = request(address, &credential_bearer,
+                                    json!({"action":"get","project_id":project,"workspace_id":workspace}),
+                                    forwarded,
+                                ).await;
+                                assert_continuity_result(&restored, project, current_goal.clone());
+                            }
+                        }
+                        drop(change_source);
+                        writer.await.expect("fixture writer finished");
                     });
                     let request_result = requests.await;
                     let stop_result = stop_server(server).await;
@@ -1001,11 +1031,11 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     .unwrap();
                 assert_eq!(
                     receipt,
-                    (2, 2, 0),
-                    "two metered reads and zero model ledger rows"
+                    (4, 4, 0),
+                    "four metered reads and zero model ledger rows"
                 );
                 eprintln!(
-                    "G25-2 native get: 17 facets; 7 equivalent NOT_FOUND; limit rejected; GOAL current -> stale; snapshot/handoff identity; model ledger=0"
+                    "G25-2 native get: 17 facets; 7 equivalent NOT_FOUND; limit rejected; GOAL current -> visibility stale -> current -> source stale; snapshot/handoff identity; model ledger=0"
                 );
             }));
             let mut cleanup_result = owned.finish(&mut handle.admin);
