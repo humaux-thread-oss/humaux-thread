@@ -350,20 +350,20 @@ async fn validate_evidence(
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    if rows.len() != expected.len() {
-        return Ok(SourceValidation::SourceFailed);
-    }
-    for (row, (expected_id, expected_hash)) in rows.iter().zip(expected) {
+    for row in &rows {
         let id: Uuid = row
             .try_get("evidence_id")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
+        let Ok(index) = expected.binary_search_by_key(&id, |source| source.0) else {
+            return Ok(SourceValidation::SourceFailed);
+        };
         let hash: Option<Vec<u8>> = row
             .try_get("payload_sha256")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
         let data_class: Option<String> = row
             .try_get("data_class")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
-        if id != *expected_id || digest(hash)? != *expected_hash {
+        if digest(hash)? != expected[index].1 {
             return Ok(SourceValidation::SourceFailed);
         }
         if data_class.as_deref() == Some("SECRET_MATERIAL")
@@ -371,6 +371,11 @@ async fn validate_evidence(
         {
             return Ok(SourceValidation::VisibilityFailed);
         }
+    }
+    // close_slot checks exact, unique links. The 0136 same-tenant foreign key proves each
+    // linked source exists, so only caller RLS can omit it from the row query above.
+    if rows.len() < expected.len() {
+        return Ok(SourceValidation::VisibilityFailed);
     }
     let lifecycle = sqlx::query(
         r#"SELECT expected.id,count(stream.commit_seq) AS association_count,
