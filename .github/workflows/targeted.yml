@@ -75,26 +75,30 @@ jobs:
 
           def witness(case, timeout_ms, expected):
               prefix = evidence / f"{case}.strace"
+              worker_err = evidence / f"{case}.worker-stderr"
               command = [
                   "strace", "-ff", "-ttt", "-T", "-o", str(prefix),
                   "-e", "trace=execve,landlock_create_ruleset,wait4,waitid,kill,pidfd_send_signal",
                   "-e", "inject=landlock_create_ruleset:delay_enter=900ms:when=1",
-                  str(binary), "parse-sandbox", "probe", "--wall-ms", str(timeout_ms),
+                  "/bin/sh", "-c", 'err=$1; shift; exec "$@" 2>"$err"', "wall-witness",
+                  str(worker_err), str(binary), "parse-sandbox", "probe", "--wall-ms", str(timeout_ms),
               ]
               start = time.monotonic()
               output = subprocess.run(command, input=frame, capture_output=True, timeout=12)
               elapsed_ms = (time.monotonic() - start) * 1000
+              stderr = worker_err.read_bytes()
               print(json.dumps({"case": case, "elapsed_ms": round(elapsed_ms, 1),
                                 "delay_ms": 900, "wall_ms": timeout_ms,
                                 "frame_hex": frame.hex(), "exit": output.returncode,
                                 "stdout_hex": output.stdout.hex(),
-                                "stderr": output.stderr.decode(errors="replace")}, sort_keys=True))
+                                "stderr": stderr.decode(errors="replace"),
+                                "tracer_diagnostics": output.stderr.decode(errors="replace")}, sort_keys=True))
               traces = {int(p.suffix[1:]): p.read_text() for p in evidence.glob(f"{prefix.name}.*")}
               child = [(pid, trace) for pid, trace in traces.items()
                        if any("execve(" in line and '"--child"' in line for line in trace.splitlines())]
               parent = [(pid, trace) for pid, trace in traces.items()
                         if any("execve(" in line and '"--wall-ms"' in line for line in trace.splitlines())]
-              assert (output.returncode, output.stdout, output.stderr) == expected
+              assert (output.returncode, output.stdout, stderr) == expected
               assert len(child) == len(parent) == 1, (len(child), len(parent))
               child_pid, child_trace = child[0]
               parent_pid, parent_trace = parent[0]
