@@ -69,7 +69,7 @@ jobs:
     name: targeted cargo test
     # rerank_parity=true or prom_rules=true with no cargo selector is that dispatch: skip this job rather than fail its
     # empty-cargo_args guard. A false dispatch with an empty selector still runs and exits 2 (bad input).
-    if: ${{ inputs.regen_docs || inputs.cargo_args != '' || (!inputs.rerank_parity && !inputs.prom_rules) }}
+    if: ${{ inputs.regen_docs || inputs.cargo_args != '' || (!inputs.rerank_parity && !inputs.prom_rules && !inputs.q03_three_build) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     services:
