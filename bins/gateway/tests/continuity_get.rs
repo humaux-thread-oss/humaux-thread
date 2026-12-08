@@ -708,12 +708,14 @@ fn assert_not_found(response: &HttpResponse) {
 }
 
 fn assert_continuity_result(response: &HttpResponse, project: Uuid, goal: Value) {
-    let value = &response.json["result"]["structuredContent"];
     assert_ne!(response.json["result"]["isError"], true, "{response:?}");
+    check_continuity_output(&response.json["result"]["structuredContent"], project, goal).unwrap();
+}
+
+fn check_continuity_output(value: &Value, project: Uuid, goal: Value) -> Result<(), ErrorCode> {
     CanonicalCatalog::load()
         .unwrap()
-        .validate_output(ToolName::Continuity, value)
-        .unwrap();
+        .validate_output(ToolName::Continuity, value)?;
     assert_eq!(value["project_id"], project.to_string());
     let current = if goal["status"] == "CURRENT" { 3 } else { 2 };
     assert_eq!(value["facets"][0], goal);
@@ -761,6 +763,7 @@ fn assert_continuity_result(response: &HttpResponse, project: Uuid, goal: Value)
         assert!(value["handoff"].get(field).is_some());
         assert_eq!(value["handoff"][field], value["snapshot"][field], "{field}");
     }
+    Ok(())
 }
 
 async fn assert_no_limit(address: SocketAddr, bearer: &str, forwarded: Ipv6Addr, project: Uuid) {
@@ -811,14 +814,43 @@ async fn assert_stale_source(
         forwarded,
     )
     .await;
-    assert_continuity_result(
-        &stale,
-        project,
+    let goal = json!({
+        "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
+        "diagnostic_code":diagnostic
+    });
+    assert_continuity_result(&stale, project, goal.clone());
+    if diagnostic != "SOURCE_REVALIDATION_FAILED" {
+        return;
+    }
+
+    let output = &stale.json["result"]["structuredContent"];
+    let keys: Vec<_> = output["facets"][0].as_object().unwrap().keys().collect();
+    eprintln!(
+        "Q03_NONCURRENT_OUTPUT original http={:?} status=STALE diagnostic={diagnostic} keys={keys:?} schema=PASS exact_facet=PASS",
+        stale.status
+    );
+    let mut copy = output.clone();
+    let body = json!("Q03 test-only placeholder");
+    let body_sha256 = digest(&body.to_string());
+    let old = copy["facets"][0].as_object_mut().unwrap().insert(
+        "current".into(),
         json!({
-            "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
-            "diagnostic_code":diagnostic
+            "facet_version_id": "00000000-0000-7000-8000-000000000001",
+            "facet_version": 1,
+            "body": body,
+            "body_sha256": body_sha256,
+            "memory_source_ids": [],
+            "evidence_source_ids": []
         }),
     );
+    assert!(old.is_none(), "wire STALE facet already had a payload");
+    let outcome = check_continuity_output(&copy, project, goal.clone());
+    assert_eq!(outcome, Err(ErrorCode::Internal));
+    eprintln!(
+        "Q03_NONCURRENT_OUTPUT memory_copy status=STALE added=current schema=REJECTED code=Internal exact_facet=NOT_RUN"
+    );
+    assert_continuity_result(&stale, project, goal);
+    eprintln!("Q03_NONCURRENT_OUTPUT same_original schema=PASS exact_facet=PASS");
 }
 
 #[test]
