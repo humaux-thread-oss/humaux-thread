@@ -114,6 +114,11 @@ use crate::{
     },
 };
 
+/// One-shot fixture switch on the isolated server-output control branch.
+#[doc(hidden)]
+pub static Q03_NONCURRENT_SERVER_CONTROL: std::sync::Mutex<Option<&'static str>> =
+    std::sync::Mutex::new(None);
+
 /// The only real MCP business routes currently available from Gateway. Confirm-gated
 /// destructive keys come from the closed `DestructiveOp` table (§78.2, ADR-0018), never a
 /// second literal.
@@ -1819,9 +1824,39 @@ impl GatewayMcpApplication {
                         request.workspace_id(),
                         budget,
                         |result| {
-                            let value =
+                            let mut value =
                                 serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
-                            catalog.validate_output(ToolName::Continuity, &value)?;
+                            let requested = Q03_NONCURRENT_SERVER_CONTROL.lock().unwrap().take();
+                            if let Some(status) = requested {
+                                let facet = value["facets"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .iter_mut()
+                                    .find(|facet| facet["mode"] == "SOURCE_BACKED" && facet["status"] == status)
+                                    .expect("requested non-CURRENT fixture facet");
+                                let kind = facet["kind"].as_str().unwrap();
+                                eprintln!("Q03_SERVER_NONCURRENT pre_schema status={status} kind={kind} added=current");
+                                use sha2::{Digest, Sha256};
+                                let body = json!("Q03_SERVER_NONCURRENT_PLACEHOLDER");
+                                let body_sha256 = hex::encode(Sha256::digest(body.to_string()));
+                                let old = facet.as_object_mut().unwrap().insert(
+                                    "current".into(),
+                                    json!({
+                                        "facet_version_id": "00000000-0000-7000-8000-000000000002",
+                                        "facet_version": 1,
+                                        "body": body,
+                                        "body_sha256": body_sha256,
+                                        "memory_source_ids": [],
+                                        "evidence_source_ids": []
+                                    }),
+                                );
+                                assert!(old.is_none(), "fixture already carried current");
+                            }
+                            let validation = catalog.validate_output(ToolName::Continuity, &value);
+                            if let Some(status) = requested {
+                                eprintln!("Q03_SERVER_NONCURRENT first_gate=catalog.validate_output status={status} result={validation:?}");
+                            }
+                            validation?;
                             output(value)
                         },
                     )

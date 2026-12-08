@@ -52,7 +52,7 @@ use humaux_gateway::{
     bootstrap::build_gateway_guard,
     context::ContextBootstrap,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings},
-    mcp_application::GatewayMcpApplication,
+    mcp_application::{GatewayMcpApplication, Q03_NONCURRENT_SERVER_CONTROL},
     recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
 };
@@ -233,6 +233,7 @@ fn publish_goal(
     handle: &mut Handle,
     project: Uuid,
     source: GoalSource,
+    published_state: &str,
 ) -> Value {
     let (id, select_hash) = match source {
         GoalSource::Memory(id) => (
@@ -266,13 +267,14 @@ fn publish_goal(
         .query_one(
             "SELECT facet_version_id, facet_version, encode(body_sha256,'hex') AS body_hash \
              FROM private.publish_continuity_facet(\
-               $1,$2,$3,$4,$5,'GOAL',0,'CURRENT',$6,$7,$8,$9,$10)",
+               $1,$2,$3,$4,$5,'GOAL',0,$6,$7,$8,$9,$10,$11)",
             &[
                 &handle.tenant_id,
                 &handle.workspace_id,
                 &project,
                 &handle.principal_id,
                 &Some(handle.user_id),
+                &published_state,
                 &body,
                 &memories,
                 &memory_hashes,
@@ -753,8 +755,11 @@ fn assert_continuity_result(response: &HttpResponse, project: Uuid, goal: Value)
     assert_eq!(coverage["current"], current);
     assert_eq!(coverage["missing"], 8);
     assert_eq!(coverage["unavailable"], 6);
-    assert_eq!(coverage["stale"], 3 - current);
-    assert_eq!(coverage["conflicted"], 0);
+    assert_eq!(coverage["stale"], u64::from(goal["status"] == "STALE"));
+    assert_eq!(
+        coverage["conflicted"],
+        u64::from(goal["status"] == "CONFLICTED")
+    );
     assert!((coverage["ratio"].as_f64().unwrap() - f64::from(current) / 17.0).abs() < f64::EPSILON);
     assert_eq!(coverage["completeness_class"], "CANNOT_ESTABLISH");
     for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
@@ -774,6 +779,74 @@ async fn assert_no_limit(address: SocketAddr, bearer: &str, forwarded: Ipv6Addr,
     assert_eq!(
         refused.json["error"]["data"]["code"], "INVALID_INPUT",
         "{refused:?}"
+    );
+}
+
+async fn assert_noncurrent_server_control(
+    address: SocketAddr,
+    bearer: &str,
+    forwarded: Ipv6Addr,
+    scope: (Uuid, Uuid),
+    goal: &Value,
+    target: &'static str,
+) {
+    let (project, workspace) = scope;
+    let arguments = json!({"action":"get","project_id":project,"workspace_id":workspace});
+    let baseline = request(address, bearer, arguments.clone(), forwarded).await;
+    assert_continuity_result(&baseline, project, goal.clone());
+    let facet = baseline.json["result"]["structuredContent"]["facets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|facet| facet["mode"] == "SOURCE_BACKED" && facet["status"] == target)
+        .expect("unmodified fixture has the target state");
+    assert!(facet.get("current").is_none());
+    let kind = facet["kind"].as_str().unwrap();
+    assert_eq!(baseline.json["id"], 1);
+    eprintln!(
+        "Q03_SERVER_NONCURRENT baseline status={target} kind={kind} http={:?} id=1 normal_assertion=PASS current=false",
+        baseline.status
+    );
+
+    assert!(
+        Q03_NONCURRENT_SERVER_CONTROL
+            .lock()
+            .unwrap()
+            .replace(target)
+            .is_none()
+    );
+    let rejected = request(address, bearer, arguments.clone(), forwarded).await;
+    assert_eq!(rejected.json["id"], 1);
+    assert_eq!(rejected.json["result"]["isError"], true);
+    assert_eq!(
+        rejected.json["result"]["structuredContent"],
+        json!({"code": ErrorCode::Internal.as_str()})
+    );
+    assert!(!rejected.body.contains("Q03_SERVER_NONCURRENT_PLACEHOLDER"));
+    let normal = panic::catch_unwind(|| assert_continuity_result(&rejected, project, goal.clone()));
+    assert!(
+        normal.is_err(),
+        "invalid server output must fail the ordinary success assertion"
+    );
+    eprintln!(
+        "Q03_SERVER_NONCURRENT variant status={target} kind={kind} http={:?} id=1 mcp_is_error=true mcp_code={} normal_assertion=REJECTED_IS_ERROR facets=false placeholder=false",
+        rejected.status,
+        ErrorCode::Internal.as_str()
+    );
+
+    assert!(Q03_NONCURRENT_SERVER_CONTROL.lock().unwrap().is_none());
+    let restored = request(address, bearer, arguments, forwarded).await;
+    assert_continuity_result(&restored, project, goal.clone());
+    assert_eq!(restored.json["id"], 1);
+    assert!(
+        restored.json["result"]["structuredContent"]["facets"]
+            .as_array()
+            .unwrap()
+            .contains(facet)
+    );
+    eprintln!(
+        "Q03_SERVER_NONCURRENT restored status={target} kind={kind} http={:?} id=1 normal_assertion=PASS same_facet=true",
+        restored.status
     );
 }
 
@@ -833,6 +906,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
             let force_cleanup_failure = exact_fault_mode(FORCE_NATIVE_CLEANUP_FAILURE);
             let forwarded = fixture_forwarded(handle.tenant_id);
             let project = Uuid::now_v7();
+            let conflicted = Uuid::now_v7();
             let archived = Uuid::now_v7();
             let unauthorized = Uuid::now_v7();
             let wrong_tenant_project = Uuid::now_v7();
@@ -872,6 +946,22 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     &mut handle,
                     project,
                     GoalSource::Memory(source.memory_id),
+                    "CURRENT",
+                );
+                register(
+                    &mut gateway,
+                    &handle,
+                    handle.workspace_id,
+                    conflicted,
+                    "noncurrent server conflict fixture",
+                );
+                owned.track_project(conflicted);
+                publish_goal(
+                    &mut gateway,
+                    &mut handle,
+                    conflicted,
+                    GoalSource::Memory(source.memory_id),
+                    "CONFLICTED",
                 );
                 register(
                     &mut gateway,
@@ -1027,6 +1117,14 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             assert_equivalent(&pair[0].0, &pair[1].0, pair_index);
                         }
                         assert_no_limit(address, &credential_bearer, forwarded, project).await;
+                        let conflicted_goal = json!({
+                            "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"CONFLICTED",
+                            "diagnostic_code":"UNRESOLVED_SEMANTIC_CONFLICT"
+                        });
+                        assert_noncurrent_server_control(
+                            address, &credential_bearer, forwarded, (conflicted, workspace),
+                            &conflicted_goal, "CONFLICTED",
+                        ).await;
                         for (source_workspace, status, diagnostic) in [
                             (other_workspace, "active", Some("VISIBILITY_REVALIDATION_FAILED")),
                             (workspace, "active", None),
@@ -1044,6 +1142,16 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                                 ).await;
                                 assert_continuity_result(&restored, project, current_goal.clone());
                             }
+                        }
+                        let stale_goal = json!({
+                            "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
+                            "diagnostic_code":"SOURCE_REVALIDATION_FAILED"
+                        });
+                        for target in ["STALE", "MISSING", "UNAVAILABLE"] {
+                            assert_noncurrent_server_control(
+                                address, &credential_bearer, forwarded, (project, workspace),
+                                &stale_goal, target,
+                            ).await;
                         }
                         drop(change_source);
                         writer.await.expect("fixture writer finished");
@@ -1084,8 +1192,8 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     .unwrap();
                 assert_eq!(
                     receipt,
-                    (4, 4, 0),
-                    "four metered reads and zero model ledger rows"
+                    (12, 12, 0),
+                    "four original and eight control reads metered, with zero model ledger rows"
                 );
                 eprintln!(
                     "G25-2 native get: 17 facets; 7 equivalent NOT_FOUND; limit rejected; GOAL current -> visibility stale -> current -> source stale; snapshot/handoff identity; model ledger=0"
@@ -1283,6 +1391,7 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                 &mut handle,
                 project,
                 GoalSource::Evidence(evidence),
+                "CURRENT",
             );
             let prefix = format!("ce{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "f".repeat(32));
