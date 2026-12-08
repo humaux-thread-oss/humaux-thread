@@ -1,3 +1,10 @@
+//! `worker::sandbox` — Per-request exec, framed exchange and startup availability for parse-sandbox.
+//! Depends-on: crates=[libc]; services=[subprocess(current_exe)]; env=[];
+//!   modules=[worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe]
+//! Called-by: [worker::main]
+//! Invariants: [no processing before sandbox installation; failed setup is WAITING]
+//! Spec: Baseline §4.3; ADR-0119
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -157,6 +164,7 @@ mod linux {
 
     fn run(processor: &OsStr, input: &[u8], settings: &Settings) -> Result<Vec<u8>, u8> {
         let limits = &settings.limits;
+        // dep: subprocess(current_exe) — exec a fresh process before handling a document.
         let mut command = Command::new(env::current_exe().map_err(|_| WAITING)?);
         command
             .arg("parse-sandbox")

@@ -1,3 +1,9 @@
+//! `worker::sandbox::frame` — Bounded transport for one length-prefixed CBOR body per process.
+//! Depends-on: crates=[]; services=[]; env=[]; modules=[]
+//! Called-by: [worker::sandbox, worker::sandbox::limits]
+//! Invariants: [64 MiB ceiling; exactly one frame]
+//! Spec: Baseline §4.3
+
 use std::io::{self, Read, Write};
 
 pub(super) const MAX_FRAME: u32 = 64 * 1024 * 1024;

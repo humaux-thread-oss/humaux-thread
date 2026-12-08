@@ -1,3 +1,9 @@
+//! `worker::sandbox::probe` — Installs and exercises the Linux isolation primitives.
+//! Depends-on: crates=[libc]; services=[]; env=[]; modules=[worker::sandbox::limits]
+//! Called-by: [worker::sandbox, worker::sandbox::limits]
+//! Invariants: [Landlock ABI >= 4; seccomp allowlist; only frame descriptors survive setup]
+//! Spec: Baseline §4.3; ADR-0119
+
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -15,6 +21,7 @@ pub(super) fn isolate(scratch: bool, limits: [u64; 4]) -> io::Result<()> {
     // ADR-0119: drop ambient descriptors before Landlock, which cannot revoke an open file.
     checked(unsafe { libc::syscall(libc::SYS_close_range, 2_u32, u32::MAX, 0_u32) })?;
     checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } as _)?;
+    checked(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } as _)?;
     landlock(scratch)?;
     super::limits::install(limits)?;
     seccomp()

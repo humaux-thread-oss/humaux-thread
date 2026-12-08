@@ -1,7 +1,14 @@
+//! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
+//! Depends-on: crates=[libc]; services=[subprocess(humaux-worker)]; env=[CARGO_BIN_EXE_humaux-worker, SANDBOX_SYNTHETIC]; modules=[]
+//! Called-by: [cargo-test]
+//! Invariants: [all frames and environment values are synthetic]
+//! Spec: Baseline §4.3; ADR-0119 A-7/A-8
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn worker(mode: &str) -> Command {
+    // dep: subprocess(humaux-worker) — run the exact test binary entry point.
     let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-worker"));
     command.args(["parse-sandbox", mode]);
     command
@@ -54,7 +61,7 @@ mod linux {
         assert_eq!(ready.stdout, b"READY\n");
 
         let mut command = worker("probe");
-        command.env("HUMAUX_SANDBOX_SYNTHETIC", "test-only");
+        command.env("SANDBOX_SYNTHETIC", "test-only");
         command.arg("--session-dir").arg(std::env::temp_dir());
         let output = parse(command, FRAME);
         assert!(output.status.success(), "{output:?}");
