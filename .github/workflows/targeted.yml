@@ -379,6 +379,8 @@ jobs:
                   require(start < window["response_end_us"] <= end, "invalid request window")
                   require(start * 1000 > posts[0]["received_unix_ns"], "calibration overlapped request")
                   service_trace = traces(tmp / "service")
+                  receipt["injected_missing_gateway_trace_pid"] = window["gateway_pid"]
+                  del service_trace[window["gateway_pid"]]
                   require(window["gateway_pid"] in descendants(service_trace, window["test_pid"]),
                           "Gateway PID is outside the traced test tree")
                   pids = descendants(service_trace, window["gateway_pid"])
