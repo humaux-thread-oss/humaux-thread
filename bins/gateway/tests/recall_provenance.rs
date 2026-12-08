@@ -298,6 +298,62 @@ fn provision_artifact(
 }
 
 #[test]
+fn m17_upload_create_keeps_bytes_in_quarantine() {
+    run_db_fixture::<Fixture, _>(
+        "m17_upload_create_keeps_bytes_in_quarantine",
+        |mut owner| {
+            owner.seed_current_entitlement_and_window(100);
+            let bearer = provision_artifact(&mut owner).bearer;
+            let app = gateway(&owner);
+            let response = owner.rt.block_on(async {
+                let (address, server) = start(app).await;
+                let response = tool_call(
+                    address,
+                    "artifact",
+                    &bearer,
+                    json!({
+                        "action": "create_upload", "filename": "fixture.txt",
+                        "content_type": "text/plain", "size_bytes": 15,
+                    }),
+                )
+                .await;
+                server.abort();
+                response
+            });
+            let value = ok_content(&response, ToolName::Artifact);
+            let session = value["session_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("upload session missing: {response}"));
+            let session = Uuid::parse_str(session).expect("server upload session id");
+            assert_eq!(value["state"], "PENDING");
+            assert!(value["deadline_at"].is_string(), "{value}");
+            // dep: PostgreSQL(owner) — read back quarantine before any chunk arrives.
+            let row = owner.admin.query_one(
+            "SELECT state = 'PENDING' AND media_kind IS NULL AND content_sha256 IS NULL
+                 AND visibility_class = 'USER_PRIVATE'
+                 AND deadline_at = received_at + interval '24 hours',
+                 NOT EXISTS (SELECT 1 FROM ops.jobs WHERE tenant_id=$1),
+                 NOT EXISTS (SELECT 1 FROM private.evidence_objects WHERE tenant_id=$1),
+                 NOT EXISTS (SELECT 1 FROM private.document_nodes WHERE tenant_id=$1)
+             FROM private.upload_sessions WHERE tenant_id=$1 AND owner_user_id=$2 AND session_id=$3",
+            &[&owner.tenant_id, &owner.user_id, &session],
+        ).expect("persisted upload belongs to the credential owner");
+            assert!(row.get::<_, bool>(0));
+            assert!(row.get::<_, bool>(1));
+            assert!(row.get::<_, bool>(2));
+            assert!(row.get::<_, bool>(3));
+            owner
+                .admin
+                .execute(
+                    "DELETE FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+                    &[&owner.tenant_id, &session],
+                )
+                .expect("remove disposable upload row before fixture membership cleanup");
+        },
+    );
+}
+
+#[test]
 fn m17_artifact_get_missing_receipt_is_not_found() {
     run_db_fixture::<Fixture, _>(
         "m17_artifact_get_missing_receipt_is_not_found",
