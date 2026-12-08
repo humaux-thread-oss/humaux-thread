@@ -1168,6 +1168,12 @@ fn owner_mutation_append_only_deferred_source_and_runtime_acl_are_enforced() {
         immutable_fixture_state(&mut admin, "pg_temp", goal_version),
         original
     );
+    admin
+        .batch_execute("DROP TRIGGER continuity_facet_versions_append_only ON pg_temp.continuity_facet_versions")
+        .unwrap();
+    println!(
+        "W3_IMMUTABLE temporary_control relation=pg_temp.continuity_facet_versions probe=UPDATE trigger_removed=true"
+    );
     let temporary = immutable_mutation_probes(&mut admin, "pg_temp", goal_version);
     assert_eq!(
         immutable_fixture_state(&mut admin, "pg_temp", goal_version),
