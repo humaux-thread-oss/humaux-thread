@@ -17568,26 +17568,33 @@ fn wiring_continuity_product_transaction_preserves_snapshot() {
             let mut observer = handle
                 .owner_client()
                 .expect("observe the bounded lock wait only");
+            let waiter = handle.rt.spawn_blocking(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    if let Some(row) = observer
+                        .query_opt(
+                            "SELECT pid FROM pg_stat_activity WHERE datname=current_database() \
+                             AND usename='role_gateway' AND wait_event='advisory' \
+                             AND $1=ANY(pg_blocking_pids(pid)) \
+                             AND query LIKE '%/* W3_CONTINUITY_RR */%'",
+                            &[&locker_pid],
+                        )
+                        .unwrap()
+                    {
+                        return row.get::<_, i32>(0);
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the production read did not reach the advisory barrier"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+            });
             let (in_flight, published) = handle.rt.block_on(async {
             tokio::join!(
                 wiring_continuity_call(&gateway, &read, wiring_continuity_get(&args), 2),
                 async {
-                    let reader = tokio::task::block_in_place(|| {
-                        let deadline = Instant::now() + Duration::from_secs(2);
-                        loop {
-                            if let Some(row) = observer.query_opt(
-                                "SELECT pid FROM pg_stat_activity WHERE datname=current_database() \
-                                 AND usename='role_gateway' AND wait_event='advisory' \
-                                 AND $1=ANY(pg_blocking_pids(pid)) \
-                                 AND query LIKE '%/* W3_CONTINUITY_RR */%'",
-                                &[&locker_pid],
-                            ).unwrap() {
-                                break row.get::<_, i32>(0);
-                            }
-                            assert!(Instant::now() < deadline, "the production read did not reach the advisory barrier");
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                    });
+                    let reader = waiter.await.expect("observe the production transaction");
                     println!("W3_CONTINUITY_RR wait request_id=2 project={project} gateway_pid={gateway_pid} reader_pid={reader} locker_pid={locker_pid}");
                     let published = wiring_continuity_call(&gateway, &write, successor.clone(), 3).await;
                     tokio::task::block_in_place(|| {
