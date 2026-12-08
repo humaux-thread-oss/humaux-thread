@@ -121,6 +121,12 @@ jobs:
       HUMAUX_TEST_DISPOSABLE_CLUSTER: "1"
 
     steps:
+      - name: Reject mixed service-egress modes
+        if: ${{ inputs.q03_service_egress && (inputs.as_root || inputs.regen_docs || inputs.cargo_args != '') }}
+        run: |
+          echo "q03_service_egress requires unprivileged execution and its own fixed test selector"
+          exit 2
+
       - name: name the postgres service like the dev container
         run: docker rename "${{ job.services.postgres.id }}" humaux-thread-pg
 
@@ -230,14 +236,9 @@ jobs:
       - name: Observe Gateway continuity.get and the synthetic model endpoint
         if: ${{ inputs.q03_service_egress }}
         timeout-minutes: 20
-        env:
-          AS_ROOT: ${{ inputs.as_root }}
-          REGEN_DOCS: ${{ inputs.regen_docs }}
-          CARGO_ARGS: ${{ inputs.cargo_args }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$AS_ROOT" = false && test "$REGEN_DOCS" = false && test -z "$CARGO_ARGS"
           python3 -B - <<'PY'
           import ipaddress
           import json
