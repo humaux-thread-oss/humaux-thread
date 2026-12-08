@@ -255,6 +255,7 @@ async fn validate_memories(
     tx: &mut Txn<'_>,
     authorization: &impl ContinuityReadAuthorization,
     expected: &[(Uuid, [u8; 32])],
+    observed_project: Option<Uuid>,
 ) -> Result<SourceValidation, ErrorCode> {
     if expected.is_empty() {
         return Ok(SourceValidation::Valid);
@@ -266,6 +267,13 @@ async fn validate_memories(
             ErrorCode::Internal => ErrorCode::DependencyUnavailable,
             other => other,
         })?;
+    if let Some(project) = observed_project {
+        eprintln!(
+            "Q03_SOURCE memory_eligibility project={project} linked={} eligible={}",
+            ids.len(),
+            final_ids.len()
+        );
+    }
     if final_ids != ids {
         let rejected: Vec<_> = ids
             .iter()
@@ -334,6 +342,7 @@ async fn validate_evidence(
     tx: &mut Txn<'_>,
     authorization: &impl ContinuityReadAuthorization,
     expected: &[(Uuid, [u8; 32])],
+    observed_project: Option<Uuid>,
 ) -> Result<SourceValidation, ErrorCode> {
     if expected.is_empty() {
         return Ok(SourceValidation::Valid);
@@ -350,6 +359,13 @@ async fn validate_evidence(
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    if let Some(project) = observed_project {
+        eprintln!(
+            "Q03_SOURCE evidence_visibility project={project} linked={} caller_rows={}",
+            ids.len(),
+            rows.len()
+        );
+    }
     for row in &rows {
         let id: Uuid = row
             .try_get("evidence_id")
@@ -405,6 +421,11 @@ async fn validate_evidence(
         let tombstoned: bool = row
             .try_get("has_tombstone")
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
+        if let Some(project) = observed_project {
+            eprintln!(
+                "Q03_SOURCE evidence_lifecycle project={project} associations={count} tombstoned={tombstoned}"
+            );
+        }
         if id != *expected_id || count <= 0 || tombstoned {
             return Ok(SourceValidation::SourceFailed);
         }
@@ -472,12 +493,34 @@ async fn close_slot(
             if W2_FORCED_UNAVAILABLE.contains(&kind) {
                 SourceFacetState::Stale(DiagnosticCode::AuthoritativeSourceUnavailable)
             } else {
-                let validation = match validate_memories(tx, authorization, &memories).await? {
+                let observed_project = raw.project_id.filter(|project| {
+                    kind == ContinuityFacetKind::Goal
+                        && matches!(
+                            project.as_u128(),
+                            0x019c_0000_0000_7000_8000_0000_0000_00d1
+                                | 0x019c_0000_0000_7000_8000_0000_0000_00d2
+                        )
+                });
+                let validation = match validate_memories(
+                    tx,
+                    authorization,
+                    &memories,
+                    observed_project,
+                )
+                .await?
+                {
                     SourceValidation::Valid => {
-                        validate_evidence(tx, authorization, &evidence).await?
+                        validate_evidence(tx, authorization, &evidence, observed_project).await?
                     }
                     failure => failure,
                 };
+                if let Some(project) = observed_project {
+                    eprintln!(
+                        "Q03_SOURCE validated project={project} memory_links={} evidence_links={} result={validation:?}",
+                        memories.len(),
+                        evidence.len()
+                    );
+                }
                 match validation {
                     SourceValidation::VisibilityFailed => {
                         SourceFacetState::Stale(DiagnosticCode::VisibilityRevalidationFailed)

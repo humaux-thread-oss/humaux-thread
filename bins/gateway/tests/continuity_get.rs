@@ -637,6 +637,18 @@ async fn request(
     arguments: Value,
     forwarded: Ipv6Addr,
 ) -> HttpResponse {
+    let observed_project = arguments["project_id"].as_str().filter(|id| {
+        matches!(
+            *id,
+            "019c0000-0000-7000-8000-0000000000d1" | "019c0000-0000-7000-8000-0000000000d2"
+        )
+    });
+    if let Some(project) = observed_project {
+        eprintln!(
+            "Q03_SOURCE request project={project} rpc_id=1 workspace={} limit={}",
+            arguments["workspace_id"], arguments["limit"]
+        );
+    }
     let body = json!({
         "jsonrpc":"2.0",
         "id":1,
@@ -690,12 +702,26 @@ async fn request(
     } else {
         body
     };
-    HttpResponse {
+    let response = HttpResponse {
         status,
         headers,
         body: body.to_owned(),
         json: serde_json::from_str(body).unwrap(),
+    };
+    if let Some(project) = observed_project {
+        let result = &response.json["result"];
+        let facet = &result["structuredContent"]["facets"][0];
+        eprintln!(
+            "Q03_SOURCE response project={project} http={:?} rpc_id={} is_error={} status={} diagnostic={} current_present={}",
+            response.status,
+            response.json["id"],
+            result["isError"],
+            facet["status"],
+            facet["diagnostic_code"],
+            facet.get("current").is_some()
+        );
     }
+    response
 }
 
 fn assert_not_found(response: &HttpResponse) {
@@ -832,7 +858,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
             let force_native_panic = exact_fault_mode(FORCE_NATIVE_PANIC);
             let force_cleanup_failure = exact_fault_mode(FORCE_NATIVE_CLEANUP_FAILURE);
             let forwarded = fixture_forwarded(handle.tenant_id);
-            let project = Uuid::now_v7();
+            let project = Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00d1);
             let archived = Uuid::now_v7();
             let unauthorized = Uuid::now_v7();
             let wrong_tenant_project = Uuid::now_v7();
@@ -1035,6 +1061,8 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             let (committed, after_commit) = tokio::sync::oneshot::channel();
                             change_source.send((source_workspace, status, committed)).await.unwrap();
                             after_commit.await.expect("source change committed");
+                            let visible = source_workspace == workspace;
+                            eprintln!("Q03_SOURCE commit project={project} source=memory lifecycle={status} original_workspace={visible}");
                             if let Some(diagnostic) = diagnostic {
                                 assert_stale_source(address, &credential_bearer, forwarded, project, workspace, diagnostic).await;
                             } else {
@@ -1272,7 +1300,7 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
         "native_gateway_revalidates_direct_evidence_without_transport_calls",
         |mut handle| {
             let (tenant, workspace) = (handle.tenant_id, handle.workspace_id);
-            let project = Uuid::now_v7();
+            let project = Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00d2);
             let other_workspace = handle.seed_workspace();
             let evidence = handle.seed_workspace_visible_context_record().evidence_id;
             associate_fixture_evidence(&mut handle.admin, tenant, evidence, "DONE");
@@ -1307,6 +1335,10 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                          WHERE tenant_id=$1 AND evidence_id=$2 AND visibility_class='WORKSPACE_SHARED'",
                         &[&tenant, &evidence, &visible_workspace],
                     ).unwrap(), 1);
+                    let visible = visible_workspace == workspace;
+                    eprintln!(
+                        "Q03_SOURCE commit project={project} source=evidence change=visibility original_workspace={visible}"
+                    );
                     let response = handle.rt.block_on(request(
                         address,
                         &credential.bearer,
@@ -1322,6 +1354,7 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                     assert_continuity_result(&response, project, expected);
                 }
                 associate_fixture_evidence(&mut handle.admin, tenant, evidence, "TOMBSTONED");
+                eprintln!("Q03_SOURCE commit project={project} source=evidence change=tombstone");
                 handle.rt.block_on(assert_stale_source(
                     address,
                     &credential.bearer,
