@@ -1,6 +1,6 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
-//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, sha2, tokio, uuid];
+//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, postgres, serde_json, sha2, tokio, uuid];
 //!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, ops.jobs, private.document_nodes, private.upload_sessions, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
 //!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
@@ -662,7 +662,13 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
                     ),
                     ("size.png", "image/png", oversize.as_slice(), false, true),
                     ("sharing.png", "image/png", tiny_png.as_slice(), true, true),
-                    ("private.png", "image/png", tiny_png.as_slice(), false, true),
+                    (
+                        "private-image.png",
+                        "image/png",
+                        tiny_png.as_slice(),
+                        false,
+                        true,
+                    ),
                 ] {
                     let session =
                         create_upload(address, bearer, name, mime, binary.len(), shared, false)
@@ -678,7 +684,7 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
                         [0; 32]
                     };
                     let response = commit_upload(address, bearer, &session, &digest).await;
-                    if name == "private.png" {
+                    if name == "private-image.png" {
                         assert_eq!(response.0, 200, "{name}: {response:?}");
                     } else {
                         assert_eq!(response, (400, json!({"code": "INVALID_INPUT"})), "{name}");
@@ -690,7 +696,7 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
             });
             for (name, session) in sessions {
                 let row = upload_row(&mut owner, &session);
-                if name == "private.png" {
+                if name == "private-image.png" {
                     assert_eq!(row.get::<_, String>(0), "ACCEPTED");
                     assert_eq!(row.get::<_, String>(2), "IMAGE");
                     assert_eq!(row.get::<_, String>(3), "USER_PRIVATE");
@@ -703,6 +709,68 @@ fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
                     assert!(row.get::<_, bool>(column), "{name} column {column}");
                 }
             }
+            remove_upload_fixtures(&mut owner);
+        },
+    );
+}
+
+#[test]
+fn m17_upload_refuses_cross_tenant_revoked_and_expired_transfers() {
+    run_db_fixture::<Fixture, _>(
+        "m17_upload_refuses_cross_tenant_revoked_and_expired_transfers",
+        |mut owner| {
+            let mut foreign = Fixture::isolate().expect("independent isolated tenant");
+            owner.seed_current_entitlement_and_window(100);
+            foreign.seed_current_entitlement_and_window(100);
+            let credential = provision_artifact(&mut owner);
+            let foreign_credential = provision_artifact(&mut foreign);
+            let expired_session: Uuid = owner
+                .admin
+                .query_one(
+                    "INSERT INTO private.upload_sessions
+                (tenant_id, owner_user_id, received_at, deadline_at, nonce, visibility_class)
+             VALUES ($1,$2,statement_timestamp()-interval '25 hours',
+                 statement_timestamp()-interval '1 hour',gen_random_uuid(),'USER_PRIVATE')
+             RETURNING session_id",
+                    &[&owner.tenant_id, &owner.user_id],
+                )
+                .unwrap()
+                .get(0);
+            let volume = UploadVolume::new();
+            let app = volume.gateway(&owner);
+            let runtime = owner.rt.handle().clone();
+            let session = runtime.block_on(async {
+            let (address, server) = start(app).await;
+            let bearer = &credential.bearer;
+            let bytes = b"synthetic expiry and tenant fixture";
+            let digest = Sha256::digest(bytes);
+            let session = create_upload(address, bearer, "fixture.txt", "text/plain", bytes.len(), false, false).await;
+            let mut expired = session.clone();
+            expired["upload_path"] = json!(format!("/artifacts/uploads/{}/{expired_session}/", owner.workspace_id));
+            assert_eq!(put_upload(address, bearer, &expired, 0, bytes).await, 404);
+            assert_eq!(commit_upload(address, bearer, &expired, &digest).await.0, 404);
+            let mut cross_tenant = session.clone();
+            cross_tenant["upload_path"] = json!(format!(
+                "/artifacts/uploads/{}/{}/", foreign.workspace_id, session["session_id"].as_str().unwrap()
+            ));
+            assert_eq!(put_upload(address, &foreign_credential.bearer, &cross_tenant, 0, bytes).await, 404);
+            assert_eq!(commit_upload(address, &foreign_credential.bearer, &cross_tenant, &digest).await.0, 404);
+            assert_eq!(put_upload(address, bearer, &session, 0, bytes).await, 204);
+            tokio::task::block_in_place(|| {
+                owner.admin.execute(
+                    "UPDATE control.api_keys SET status='REVOKED',revoked_at=clock_timestamp() WHERE api_key_id=$1",
+                    &[&credential.api_key_id],
+                ).unwrap();
+            });
+            let rejected = commit_upload(address, bearer, &session, &digest).await;
+            assert!(matches!(rejected.0, 401 | 403), "{rejected:?}");
+            server.abort();
+            session
+        });
+            let row = upload_row(&mut owner, &session);
+            assert_eq!(row.get::<_, String>(0), "PENDING");
+            assert_eq!(row.get::<_, Option<Vec<u8>>>(1), None);
+            assert_eq!(row.get::<_, i32>(4), 86400);
             remove_upload_fixtures(&mut owner);
         },
     );

@@ -1,6 +1,6 @@
 //! `adapters::object_store::fs` — C-M17-2 / ADR-0115 D12: the filesystem `ObjectStore` behind the single-node temp store.
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[adapters::object_store]
-//! Called-by: [tests]
+//! Called-by: [tests, gateway::artifact]
 //! Invariants: [every path is the root joined with validated key segments, so no key can name `.staging` or leave the
 //!   root; list_prefix and delete_prefix refuse a symlink or special file at any step of the prefix path or below, and
 //!   get, head and delete as the final component, with an InvalidData error naming it, and never traverse it;

@@ -1,5 +1,5 @@
 //! `gateway::artifact` — Authenticated document intake over temporary, numbered objects.
-//! Depends-on: crates=[axum, hex, humaux-adapters, humaux-domain, humaux-protocol, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::document_repo, adapters::object_store, adapters::object_store::fs, adapters::postgres, domain::error, domain::identity, domain::ids, domain::source, gateway::guard, protocol::error_map, protocol::mcp]
+//! Depends-on: crates=[axum, hex, humaux-adapters, humaux-domain, humaux-protocol, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::object_store, adapters::object_store::fs, adapters::postgres, domain::error, domain::identity, domain::ids, domain::source, gateway::guard, protocol::error_map, protocol::mcp]
 //! Called-by: [gateway::bootstrap, gateway::mcp_application, tests]
 //! Invariants: [chunks and declarations use the server-owned temp prefix; only matching complete bytes leave quarantine]
 //! Spec: ADR-0115 D-A/D-D/D-E/D-F; Baseline §28; §29
@@ -15,7 +15,6 @@ use axum::{
     routing::{post, put},
 };
 use humaux_adapters::{
-    document_repo::DocumentUploadChange,
     object_store::{ObjectKey, ObjectPrefix, ObjectStore, fs::FsObjectStore, temp_prefix},
     postgres::RuntimeDbPool,
 };
@@ -37,7 +36,6 @@ use crate::guard::GatewayGuard;
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-const PNG_END: &[u8] = b"\0\0\0\0IEND\xaeB\x60\x82";
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -147,10 +145,7 @@ impl DocumentUpload {
     ) -> Result<(), ErrorCode> {
         let prefix = temp_prefix(scope.tenant_id().0, session_id);
         self.pool
-            .amend_document_upload(scope, session_id, |session| {
-                if session.accepted {
-                    return Err(ErrorCode::Conflict);
-                }
+            .write_document_upload_chunk(scope, session_id, || {
                 tokio::task::block_in_place(|| {
                     let length = self.declaration(&prefix)?.chunk_len(index)?;
                     if bytes.len() != length {
@@ -161,10 +156,10 @@ impl DocumentUpload {
                         Some(existing) if existing.as_slice() != bytes.as_ref() => {
                             Err(ErrorCode::Conflict)
                         }
-                        Some(_) => Ok(DocumentUploadChange::Keep(())),
+                        Some(_) => Ok(()),
                         None => {
                             self.store.put(&key, &bytes).map_err(storage_error)?;
-                            Ok(DocumentUploadChange::Keep(()))
+                            Ok(())
                         }
                     }
                 })
@@ -179,25 +174,21 @@ impl DocumentUpload {
         expected: [u8; 32],
     ) -> Result<Value, ErrorCode> {
         let prefix = temp_prefix(scope.tenant_id().0, session_id);
-        self.pool.amend_document_upload(scope, session_id, |session| {
-            let reply = json!({
-                "session_id": session.id,
-                "state": "ACCEPTED",
-                "deadline_at": session.deadline_at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)?,
-            });
-            if session.accepted {
-                return Ok(DocumentUploadChange::Keep(reply));
-            }
-            let (kind, actual) = match tokio::task::block_in_place(|| self.inspect(&prefix)) {
-                Ok(value) => value,
-                Err(ErrorCode::InvalidInput) => return Ok(DocumentUploadChange::Reject(ErrorCode::InvalidInput)),
-                Err(error) => return Err(error),
-            };
-            if actual != expected || kind.check_visibility(session.visibility).is_err() {
-                return Ok(DocumentUploadChange::Reject(ErrorCode::InvalidInput));
-            }
-            Ok(DocumentUploadChange::Accept(reply, kind, actual))
-        }).await
+        let session = self
+            .pool
+            .complete_document_upload(scope, session_id, || {
+                let (kind, actual) = tokio::task::block_in_place(|| self.inspect(&prefix))?;
+                if actual != expected {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                Ok((kind, actual))
+            })
+            .await?;
+        Ok(json!({
+            "session_id": session.id,
+            "state": "ACCEPTED",
+            "deadline_at": session.deadline_at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)?,
+        }))
     }
 
     fn inspect(&self, prefix: &ObjectPrefix) -> Result<(UploadMediaKind, [u8; 32]), ErrorCode> {
@@ -206,6 +197,7 @@ impl DocumentUpload {
         let chunk_count = declaration.size_bytes.div_ceil(CHUNK_BYTES);
         let mut hash = Sha256::new();
         let mut tail = Vec::new();
+        let mut png = PngChunks::default();
         let mut invalid_media = false;
         for index in 0..chunk_count {
             let key = object(prefix, &format!("chunks/{index}"))?;
@@ -227,15 +219,9 @@ impl DocumentUpload {
             }
             match declaration.media {
                 Media::Png => {
-                    tail.extend_from_slice(&bytes);
-                    invalid_media |= tail
-                        .windows(4)
-                        .any(|tag| matches!(tag, b"acTL" | b"fcTL" | b"fdAT"));
-                    if index + 1 == chunk_count {
-                        invalid_media |= !tail.ends_with(PNG_END);
-                    }
-                    if tail.len() > PNG_END.len() {
-                        tail.drain(..tail.len() - PNG_END.len());
+                    if !invalid_media {
+                        let start = if index == 0 { 33 } else { 0 };
+                        invalid_media = !png.observe(&bytes[start..]);
                     }
                 }
                 Media::Text | Media::Markdown => {
@@ -256,7 +242,7 @@ impl DocumentUpload {
                 }
             }
         }
-        if invalid_media {
+        if invalid_media || matches!(declaration.media, Media::Png) && !png.finished() {
             return Err(ErrorCode::InvalidInput);
         }
         let kind = match declaration.media {
@@ -265,6 +251,58 @@ impl DocumentUpload {
             Media::Png => UploadMediaKind::Image,
         };
         Ok((kind, hash.finalize().into()))
+    }
+}
+
+#[derive(Default)]
+struct PngChunks {
+    header: [u8; 8],
+    header_len: usize,
+    remaining: usize,
+    image_data_seen: bool,
+    end_seen: bool,
+}
+
+impl PngChunks {
+    fn observe(&mut self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            if self.remaining != 0 {
+                let consumed = bytes.len().min(self.remaining);
+                self.remaining -= consumed;
+                bytes = &bytes[consumed..];
+                continue;
+            }
+            if self.end_seen {
+                return false;
+            }
+            let consumed = bytes.len().min(self.header.len() - self.header_len);
+            self.header[self.header_len..self.header_len + consumed]
+                .copy_from_slice(&bytes[..consumed]);
+            self.header_len += consumed;
+            bytes = &bytes[consumed..];
+            if self.header_len < self.header.len() {
+                continue;
+            }
+            let [a, b, c, d, e, f, g, h] = self.header;
+            let length = u32::from_be_bytes([a, b, c, d]) as usize;
+            if length > MAX_UPLOAD_BYTES {
+                return false;
+            }
+            match &[e, f, g, h] {
+                b"IHDR" | b"acTL" | b"fcTL" | b"fdAT" => return false,
+                b"IDAT" => self.image_data_seen |= length != 0,
+                b"IEND" if length == 0 && self.image_data_seen => self.end_seen = true,
+                b"IEND" => return false,
+                _ => (),
+            }
+            self.remaining = length + 4; // The PNG frame includes CRC bytes.
+            self.header_len = 0;
+        }
+        true
+    }
+
+    fn finished(&self) -> bool {
+        self.end_seen && self.remaining == 0
     }
 }
 

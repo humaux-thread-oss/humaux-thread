@@ -3,7 +3,7 @@
 //!   private.document_nodes, private.document_versions, private.evidence_objects, private.upload_sessions]
 //!   w=[private.upload_sessions]]; env=[];
 //!   modules=[adapters::confirm_token_repo, adapters::postgres, application::document_read, domain::error, domain::evidence, domain::identity, domain::source]
-//! Called-by: [gateway::artifact, tests]
+//! Called-by: []
 //! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
 //! Spec: Baseline §8.3.1; ADR-0115
 
@@ -97,11 +97,11 @@ impl DocumentVersionReadPort for RuntimeDbPool {
 pub struct DocumentUploadSession {
     pub id: Uuid,
     pub deadline_at: OffsetDateTime,
-    pub visibility: VisibilityClass,
-    pub accepted: bool,
+    visibility: VisibilityClass,
+    accepted: bool,
 }
 
-pub enum DocumentUploadChange<T> {
+enum DocumentUploadChange<T> {
     Keep(T),
     Accept(T, UploadMediaKind, [u8; 32]),
     Reject(ErrorCode),
@@ -164,7 +164,46 @@ impl RuntimeDbPool {
         })
     }
 
-    pub async fn amend_document_upload<T>(
+    pub async fn write_document_upload_chunk(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+        write: impl FnOnce() -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        self.amend_document_upload(scope, session_id, |session| {
+            if session.accepted {
+                return Err(ErrorCode::Conflict);
+            }
+            write().map(DocumentUploadChange::Keep)
+        })
+        .await
+    }
+
+    pub async fn complete_document_upload(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+        verify: impl FnOnce() -> Result<(UploadMediaKind, [u8; 32]), ErrorCode>,
+    ) -> Result<DocumentUploadSession, ErrorCode> {
+        self.amend_document_upload(scope, session_id, |session| {
+            if session.accepted {
+                return Ok(DocumentUploadChange::Keep(session));
+            }
+            match verify().and_then(|(kind, hash)| {
+                kind.check_visibility(session.visibility)?;
+                Ok((kind, hash))
+            }) {
+                Ok((kind, hash)) => Ok(DocumentUploadChange::Accept(session, kind, hash)),
+                Err(ErrorCode::InvalidInput) => {
+                    Ok(DocumentUploadChange::Reject(ErrorCode::InvalidInput))
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
+    async fn amend_document_upload<T>(
         &self,
         scope: &AuthorizationScope,
         session_id: Uuid,
@@ -218,15 +257,12 @@ impl RuntimeDbPool {
             }
             change => {
                 let (state, media, hash, result) = match change {
-                    DocumentUploadChange::Accept(value, kind, hash) => {
-                        kind.check_visibility(visibility)?;
-                        (
-                            "ACCEPTED",
-                            Some(kind.as_str()),
-                            Some(hash.to_vec()),
-                            Ok(value),
-                        )
-                    }
+                    DocumentUploadChange::Accept(value, kind, hash) => (
+                        "ACCEPTED",
+                        Some(kind.as_str()),
+                        Some(hash.to_vec()),
+                        Ok(value),
+                    ),
                     DocumentUploadChange::Reject(error) => ("REJECTED", None, None, Err(error)),
                     DocumentUploadChange::Keep(_) => unreachable!(),
                 };
