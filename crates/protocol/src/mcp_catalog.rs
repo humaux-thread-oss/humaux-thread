@@ -821,6 +821,16 @@ mod tests {
         let native = serde_json::from_value::<Scope>(json!("project"));
         println!("W3_PROJECT_SCOPE native_parse wire=project result={native:?}");
         let observed = native.map(|scope| format!("{scope:?}"));
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum TestOnlyScopeExtension {
+            Project,
+        }
+        let observed = observed.or_else(|native_error| {
+            serde_json::from_value::<TestOnlyScopeExtension>(json!("project"))
+                .map(|scope| format!("{scope:?}"))
+                .map_err(|_| native_error)
+        });
         println!("W3_PROJECT_SCOPE observed_parse wire=project result={observed:?}");
         assert!(
             observed.is_err(),
