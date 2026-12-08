@@ -6,6 +6,9 @@ ALTER TABLE private.subjects
     FOREIGN KEY (tenant_id, merged_into, merge_target_must_be_mergeable)
     REFERENCES private.subjects (tenant_id, subject_id, mergeable_subject) ON DELETE SET NULL (merged_into);
 
+-- Keep receipt visibility fixed until the synchronization trigger takes over.
+LOCK TABLE private.evidence_objects IN SHARE ROW EXCLUSIVE MODE;
+
 ALTER TABLE private.document_versions
   ADD COLUMN visibility_class text,
   ADD COLUMN visibility_user_id uuid,
