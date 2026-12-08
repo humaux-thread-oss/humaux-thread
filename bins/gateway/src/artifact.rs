@@ -241,7 +241,7 @@ impl DocumentUpload {
                 }
             }
         }
-        if invalid_media || matches!(declaration.media, Media::Png) && !png.finished() {
+        if !matches!(declaration.media, Media::Png) && invalid_media {
             return Err(ErrorCode::InvalidInput);
         }
         let kind = match declaration.media {
