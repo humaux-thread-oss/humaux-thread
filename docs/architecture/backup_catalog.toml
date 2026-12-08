@@ -893,7 +893,7 @@ reason = "operational log, job, outbox, receipt or health state (D1 other ops.*)
 class = "EXCLUDED"
 owner = "M17"
 basis = "M17:211; D1 principle"
-reason = "binary-object pointer and parse manifest; the bytes are not exported (D1 images/binaries)"
+reason = "Legacy parts retained in place by 0349 for erasure compatibility; document content is exported from document_nodes."
 
 ["private.artifact_poison"]
 class = "EXCLUDED"

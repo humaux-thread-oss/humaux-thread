@@ -6,6 +6,7 @@ DECLARE
   start_at timestamptz := statement_timestamp() - interval '1 hour';
   hours integer;
   constraint_hit text;
+  expired_at timestamptz := statement_timestamp() - interval '25 hours';
 BEGIN
   PERFORM set_config('TimeZone', 'America/New_York', true);
   INSERT INTO control.tenants (tenant_id, name) VALUES (tenant, 'session deadline fixture');
@@ -49,5 +50,18 @@ BEGIN
       IF constraint_hit <> 'upload_session_deadline' THEN RAISE; END IF;
     END;
   END LOOP;
+
+  INSERT INTO private.upload_sessions
+    (tenant_id, owner_user_id, received_at, deadline_at, nonce, visibility_class)
+  VALUES (tenant, owner_id, expired_at, expired_at + interval '24 hours', uuidv7(), 'USER_PRIVATE')
+  RETURNING session_id INTO session;
+  BEGIN
+    UPDATE private.upload_sessions SET state = 'ACCEPTED', media_kind = 'TEXT' WHERE session_id = session;
+    RAISE EXCEPTION 'expired quarantine advanced to ACCEPTED';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS constraint_hit = CONSTRAINT_NAME;
+    IF constraint_hit <> 'upload_session_live_deadline' THEN RAISE; END IF;
+  END;
+  UPDATE private.upload_sessions SET state = 'EXPIRED', nonce = NULL WHERE session_id = session;
 END
 $$;

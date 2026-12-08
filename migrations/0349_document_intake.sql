@@ -126,6 +126,9 @@ CREATE POLICY artifact_poison_session ON private.artifact_poison TO role_private
                   AND session.nonce IS NOT NULL AND session.deadline_at > statement_timestamp())
   );
 
+CREATE POLICY artifact_poison_no_update ON private.artifact_poison AS RESTRICTIVE
+  FOR UPDATE TO role_private_worker USING (false);
+
 ALTER TABLE control.user_reasoning_profiles
   DROP CONSTRAINT user_reasoning_profiles_capabilities_known,
   ADD CONSTRAINT user_reasoning_profiles_capabilities_known CHECK (
@@ -134,6 +137,27 @@ ALTER TABLE control.user_reasoning_profiles
                               'REASONING_SPLIT', 'JSON_OBJECT', 'AUDIO_IN', 'PDF_IN']::text[]
   ),
   ADD CONSTRAINT user_reasoning_profiles_tenant_profile_key UNIQUE (tenant_id, profile_id);
+
+-- 0048 stores a version but has no guard against editing the binding in place.
+CREATE FUNCTION control.guard_document_probe_profile_version() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF NEW.profile_version < OLD.profile_version
+     OR (NEW.profile_version = OLD.profile_version
+         AND (NEW.user_id, NEW.provider_id, NEW.model_id, NEW.credential_ref,
+              NEW.processing_region, NEW.custom_endpoint_policy, NEW.capabilities)
+             IS DISTINCT FROM
+             (OLD.user_id, OLD.provider_id, OLD.model_id, OLD.credential_ref,
+              OLD.processing_region, OLD.custom_endpoint_policy, OLD.capabilities)) THEN
+    RAISE EXCEPTION 'profile binding changes require a newer probe version'
+      USING ERRCODE = '23514', CONSTRAINT = 'document_probe_profile_version';
+  END IF;
+  RETURN NEW;
+END
+$$;
+ALTER FUNCTION control.guard_document_probe_profile_version() OWNER TO role_migration_owner;
+CREATE TRIGGER document_probe_profile_version BEFORE UPDATE ON control.user_reasoning_profiles
+FOR EACH ROW EXECUTE FUNCTION control.guard_document_probe_profile_version();
 
 CREATE TABLE control.reasoning_capability_probes (
   tenant_id uuid NOT NULL,
