@@ -202,7 +202,9 @@ mod linux {
                     probe::checked(
                         unsafe { libc::fstatfs(procs.as_raw_fd(), stat.as_mut_ptr()) } as _,
                     )?;
-                    if unsafe { stat.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
+                    if unsafe { stat.assume_init() }.f_type as u32
+                        != libc::CGROUP2_SUPER_MAGIC as u32
+                    {
                         return Err(io::ErrorKind::InvalidInput.into());
                     }
                     write!(procs, "{}", child.id())
