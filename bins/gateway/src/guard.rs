@@ -958,18 +958,19 @@ impl GatewayGuard {
             // admission. The contract's `meter_kind` is the charge: a task op may be zeroControl
             // (heartbeat, §33), every other write is ordinary1.
             let key = operation.operation_key();
-            let admissible = if CONTINUITY_PUBLISH_KEYS.contains(&key) {
-                operation.meter_kind() == MeterKind::Ordinary
-            } else if COORDINATE_TASK_KEYS.contains(&key) {
-                matches!(
-                    operation.meter_kind(),
-                    MeterKind::Ordinary | MeterKind::Zero
-                )
-            } else {
-                (SubjectWriteOp::parse_operation_key(key).is_some()
-                    || AffectWriteOp::parse_operation_key(key).is_some())
-                    && operation.meter_kind() == MeterKind::Ordinary
-            };
+            let admissible =
+                if CONTINUITY_PUBLISH_KEYS.contains(&key) || key == "artifact.create_upload" {
+                    operation.meter_kind() == MeterKind::Ordinary
+                } else if COORDINATE_TASK_KEYS.contains(&key) {
+                    matches!(
+                        operation.meter_kind(),
+                        MeterKind::Ordinary | MeterKind::Zero
+                    )
+                } else {
+                    (SubjectWriteOp::parse_operation_key(key).is_some()
+                        || AffectWriteOp::parse_operation_key(key).is_some())
+                        && operation.meter_kind() == MeterKind::Ordinary
+                };
             if !admissible {
                 return self
                     .denied(
@@ -985,6 +986,45 @@ impl GatewayGuard {
         }
         .await;
         self.record_request(operation, &result);
+        result
+    }
+
+    pub(crate) async fn run_artifact_transfer<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        workspace: WorkspaceId,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizationScope) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let network = self.network(context);
+        let credential = self.authenticate(context, &network).await?;
+        let scope =
+            Self::authorize_bearer(&credential, "artifact:manage", Some(workspace), context)?;
+        let operation = "artifact.create_upload";
+        let result = async {
+            if !self.network_allowed(&network, Some(&scope)) {
+                return Err(ErrorCode::Forbidden);
+            }
+            self.postauth_rate(context, &scope, operation)?;
+            let facts = self.ports.quota.policy_facts(&scope).await?;
+            read_quota::quota_policy(&facts, "mcp.billable_operations.per_period")?;
+            tokio::time::timeout(self.settings.handler_timeout, handler(scope.clone()))
+                .await
+                .unwrap_or(Err(ErrorCode::DependencyUnavailable))
+        }
+        .await;
+        self.audit(
+            context,
+            &network,
+            Some(&scope),
+            McpAuditAction::McpRequestFinished,
+            operation,
+            result.as_ref().err().copied(),
+        )
+        .await?;
         result
     }
 

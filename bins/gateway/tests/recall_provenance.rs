@@ -1,13 +1,13 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, sha2, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
+//!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, ops.jobs, private.document_nodes, private.upload_sessions, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
 //!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
-//!   private.memory_evidence, private.memory_records, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
+//!   private.memory_evidence, private.memory_records, private.observations, private.processing_runs, private.subjects, private.upload_sessions, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
-//!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
+//!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::bootstrap, gateway::context,
 //!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, humaux-testkit,
 //!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
 //!   protocol::mcp_catalog]
@@ -181,12 +181,27 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
         .expect("catalog")
         .trusted_catalog()
         .expect("trusted catalog");
-    let adapter = McpAdapter::new(
-        Arc::new(application),
-        catalog,
-        McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
-            .expect("explicit listener configuration"),
-    );
+    let max_body = 128 * 1024;
+    let mut config = McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], max_body)
+        .expect("explicit listener configuration");
+    let upload = application.artifact_upload_router();
+    if let Some(router) = upload.clone() {
+        config = config.with_artifact_upload(router, 64 * 1024);
+    }
+    let adapter = McpAdapter::new(Arc::new(application), catalog, config);
+    let mut router = adapter.router();
+    if upload.is_some() {
+        use humaux_gateway::admission::{Admission, AdmissionSettings, wrap};
+        let admission = Admission::new(AdmissionSettings {
+            concurrency: 4,
+            queue_depth: 4,
+            max_wait: Duration::from_secs(1),
+            per_key_limit: 2,
+            body_read_timeout: Duration::from_secs(2),
+            max_request_body_bytes: max_body,
+        });
+        router = wrap(router, axum::Router::new(), Arc::new(admission));
+    }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
@@ -194,9 +209,7 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            adapter
-                .router()
-                .into_make_service_with_connect_info::<SocketAddr>(),
+            router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
         .expect("serve loopback MCP");
@@ -297,6 +310,172 @@ fn provision_artifact(
     credential
 }
 
+struct UploadVolume(std::path::PathBuf);
+
+impl UploadVolume {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("humaux-upload-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path).expect("empty disposable upload volume");
+        Self(path)
+    }
+
+    fn gateway(&self, owner: &Handle) -> GatewayMcpApplication {
+        let pool = owner
+            .rt
+            .block_on(owner.fresh_runtime())
+            .expect("gateway database role");
+        gateway(owner)
+            .with_artifact_upload(Arc::new(pool), self.0.clone())
+            .expect("wire the isolated filesystem store")
+    }
+}
+
+impl Drop for UploadVolume {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn create_upload(
+    address: SocketAddr,
+    bearer: &str,
+    filename: &str,
+    content_type: &str,
+    size: usize,
+    shared: bool,
+    review: bool,
+) -> Value {
+    let response = tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({
+            "action": "create_upload", "filename": filename, "content_type": content_type,
+            "size_bytes": size, "review_window": review,
+            "visibility_class": if shared { "WORKSPACE_SHARED" } else { "USER_PRIVATE" },
+        }),
+    )
+    .await;
+    let value = ok_content(&response, ToolName::Artifact);
+    assert_eq!(value["state"], "PENDING", "{response}");
+    value
+}
+
+async fn upload_request(
+    address: SocketAddr,
+    bearer: &str,
+    method: &str,
+    path: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> (u16, Vec<u8>) {
+    // dep: HTTP(gateway) — binary requests use the same bound loopback adapter as MCP.
+    let mut stream = TcpStream::connect(address)
+        .await
+        .expect("connect upload gateway");
+    let header = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\n\
+         Authorization: {bearer}\r\nContent-Type: {mime}\r\nConnection: close\r\n\
+         Transfer-Encoding: chunked\r\n\r\n"
+    );
+    stream.write_all(header.as_bytes()).await.unwrap();
+    for frame in bytes.chunks(8192) {
+        stream
+            .write_all(format!("{:x}\r\n", frame.len()).as_bytes())
+            .await
+            .unwrap();
+        stream.write_all(frame).await.unwrap();
+        stream.write_all(b"\r\n").await.unwrap();
+    }
+    stream.write_all(b"0\r\n\r\n").await.unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.unwrap();
+    let delimiter = reply
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("HTTP response");
+    let head = std::str::from_utf8(&reply[..delimiter]).expect("HTTP headers");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .expect("HTTP status")
+        .parse()
+        .unwrap();
+    (status, reply[delimiter + 4..].to_vec())
+}
+
+async fn put_upload(
+    address: SocketAddr,
+    bearer: &str,
+    session: &Value,
+    index: usize,
+    chunk: &[u8],
+) -> u16 {
+    let path = format!("{}chunks/{index}", session["upload_path"].as_str().unwrap());
+    upload_request(
+        address,
+        bearer,
+        "PUT",
+        &path,
+        "application/octet-stream",
+        chunk,
+    )
+    .await
+    .0
+}
+
+async fn commit_upload(
+    address: SocketAddr,
+    bearer: &str,
+    session: &Value,
+    digest: &[u8],
+) -> (u16, Value) {
+    let path = format!("{}commit", session["upload_path"].as_str().unwrap());
+    let value = json!({"sha256": hex::encode(digest)}).to_string();
+    let (status, bytes) = upload_request(
+        address,
+        bearer,
+        "POST",
+        &path,
+        "application/json",
+        value.as_bytes(),
+    )
+    .await;
+    (
+        status,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|error| panic!("{status}: {error}: {bytes:?}")),
+    )
+}
+
+fn upload_row(owner: &mut Handle, session: &Value) -> postgres::Row {
+    let id = Uuid::parse_str(session["session_id"].as_str().unwrap()).unwrap();
+    // dep: PostgreSQL(owner) — read authoritative state and absence of downstream writes.
+    owner
+        .admin
+        .query_one(
+            "SELECT state, content_sha256, media_kind, visibility_class,
+             extract(epoch FROM deadline_at - received_at)::int,
+             NOT EXISTS (SELECT 1 FROM ops.jobs WHERE tenant_id=$1),
+             NOT EXISTS (SELECT 1 FROM private.evidence_objects WHERE tenant_id=$1),
+             NOT EXISTS (SELECT 1 FROM private.document_nodes WHERE tenant_id=$1)
+         FROM private.upload_sessions WHERE tenant_id=$1 AND owner_user_id=$2 AND session_id=$3",
+            &[&owner.tenant_id, &owner.user_id, &id],
+        )
+        .expect("persisted owner upload row")
+}
+
+fn remove_upload_fixtures(owner: &mut Handle) {
+    // dep: PostgreSQL(owner) — disposable rows must precede the fixture's membership teardown.
+    owner
+        .admin
+        .execute(
+            "DELETE FROM private.upload_sessions WHERE tenant_id=$1",
+            &[&owner.tenant_id],
+        )
+        .expect("remove isolated upload fixtures");
+}
+
 #[test]
 fn m17_upload_create_keeps_bytes_in_quarantine() {
     run_db_fixture::<Fixture, _>(
@@ -304,7 +483,8 @@ fn m17_upload_create_keeps_bytes_in_quarantine() {
         |mut owner| {
             owner.seed_current_entitlement_and_window(100);
             let bearer = provision_artifact(&mut owner).bearer;
-            let app = gateway(&owner);
+            let volume = UploadVolume::new();
+            let app = volume.gateway(&owner);
             let response = owner.rt.block_on(async {
                 let (address, server) = start(app).await;
                 let response = tool_call(
@@ -349,6 +529,181 @@ fn m17_upload_create_keeps_bytes_in_quarantine() {
                     &[&owner.tenant_id, &session],
                 )
                 .expect("remove disposable upload row before fixture membership cleanup");
+        },
+    );
+}
+
+#[test]
+fn m17_upload_resumes_chunks_and_commits_server_digest() {
+    run_db_fixture::<Fixture, _>(
+        "m17_upload_resumes_chunks_and_commits_server_digest",
+        |mut owner| {
+            owner.seed_current_entitlement_and_window(100);
+            let credential = provision_artifact(&mut owner);
+            let volume = UploadVolume::new();
+            let app = volume.gateway(&owner);
+            let mut original = vec![b'a'; 65535];
+            original.extend_from_slice("📎\n".as_bytes());
+            let expected = Sha256::digest(&original).to_vec();
+            let runtime = owner.rt.handle().clone();
+            let session = runtime.block_on(async {
+                let (address, server) = start(app).await;
+                let bearer = &credential.bearer;
+                let session = create_upload(
+                    address,
+                    bearer,
+                    "fixture.txt",
+                    "text/plain",
+                    original.len(),
+                    false,
+                    true,
+                )
+                .await;
+                let cut = session["chunk_size_bytes"].as_u64().unwrap() as usize;
+                assert_eq!(cut, 65536);
+                assert_eq!(
+                    put_upload(address, bearer, &session, 1, &original[cut..]).await,
+                    204
+                );
+                assert_eq!(
+                    commit_upload(address, bearer, &session, &expected).await.0,
+                    409
+                );
+                assert_eq!(
+                    put_upload(address, bearer, &session, 1, &original[cut..]).await,
+                    204
+                );
+                assert_eq!(put_upload(address, bearer, &session, 1, b"nope").await, 409);
+                assert_eq!(put_upload(address, bearer, &session, 2, b"x").await, 400);
+                assert_eq!(
+                    put_upload(address, bearer, &session, 0, &vec![b'x'; cut + 1]).await,
+                    413
+                );
+                assert_eq!(
+                    put_upload(address, bearer, &session, 0, &original[..cut]).await,
+                    204
+                );
+                let (status, accepted) = commit_upload(address, bearer, &session, &expected).await;
+                assert_eq!(status, 200, "{accepted}");
+                assert_eq!(accepted["state"], "ACCEPTED");
+                assert_eq!(accepted["deadline_at"], session["deadline_at"]);
+                assert!(accepted.get("sha256").is_none(), "{accepted}");
+                assert_eq!(
+                    commit_upload(address, bearer, &session, &expected).await,
+                    (200, accepted)
+                );
+                assert_eq!(
+                    put_upload(address, bearer, &session, 0, &original[..cut]).await,
+                    409
+                );
+                let reply = get_artifact(
+                    address,
+                    bearer,
+                    Uuid::parse_str(session["session_id"].as_str().unwrap()).unwrap(),
+                )
+                .await;
+                assert_refusal(&reply, &["NOT_FOUND"]);
+                server.abort();
+                session
+            });
+            let row = upload_row(&mut owner, &session);
+            assert_eq!(row.get::<_, String>(0), "ACCEPTED");
+            assert_eq!(row.get::<_, Vec<u8>>(1), expected);
+            assert_eq!(row.get::<_, String>(2), "TEXT");
+            assert_eq!(row.get::<_, i32>(4), 72 * 60 * 60);
+            let root = volume
+                .0
+                .join("tmp")
+                .join(owner.tenant_id.to_string())
+                .join(session["session_id"].as_str().unwrap())
+                .join("chunks");
+            let uploaded = [
+                std::fs::read(root.join("0")).unwrap(),
+                std::fs::read(root.join("1")).unwrap(),
+            ]
+            .concat();
+            assert_eq!(uploaded, original);
+            remove_upload_fixtures(&mut owner);
+        },
+    );
+}
+
+#[test]
+fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
+    run_db_fixture::<Fixture, _>(
+        "m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing",
+        |mut owner| {
+            owner.seed_current_entitlement_and_window(100);
+            let credential = provision_artifact(&mut owner);
+            let volume = UploadVolume::new();
+            let app = volume.gateway(&owner);
+            let tiny_png = hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
+            let mut oversize = tiny_png.clone();
+            oversize[16..20].copy_from_slice(&50_000_u32.to_be_bytes());
+            oversize[20..24].copy_from_slice(&50_000_u32.to_be_bytes());
+            let sessions = owner.rt.block_on(async {
+                let (address, server) = start(app).await;
+                let bearer = &credential.bearer;
+                let mut sessions = Vec::new();
+                for (name, mime, binary, shared, good_hash) in [
+                    (
+                        "hash.txt",
+                        "text/plain",
+                        b"plain fixture".as_slice(),
+                        false,
+                        false,
+                    ),
+                    (
+                        "spoof.png",
+                        "image/png",
+                        b"%PDF-1.7\nsynthetic type mismatch",
+                        false,
+                        true,
+                    ),
+                    ("size.png", "image/png", oversize.as_slice(), false, true),
+                    ("sharing.png", "image/png", tiny_png.as_slice(), true, true),
+                    ("private.png", "image/png", tiny_png.as_slice(), false, true),
+                ] {
+                    let session =
+                        create_upload(address, bearer, name, mime, binary.len(), shared, false)
+                            .await;
+                    assert_eq!(
+                        put_upload(address, bearer, &session, 0, binary).await,
+                        204,
+                        "{name}"
+                    );
+                    let digest = if good_hash {
+                        Sha256::digest(binary).into()
+                    } else {
+                        [0; 32]
+                    };
+                    let response = commit_upload(address, bearer, &session, &digest).await;
+                    if name == "private.png" {
+                        assert_eq!(response.0, 200, "{name}: {response:?}");
+                    } else {
+                        assert_eq!(response, (400, json!({"code": "INVALID_INPUT"})), "{name}");
+                    }
+                    sessions.push((name, session));
+                }
+                server.abort();
+                sessions
+            });
+            for (name, session) in sessions {
+                let row = upload_row(&mut owner, &session);
+                if name == "private.png" {
+                    assert_eq!(row.get::<_, String>(0), "ACCEPTED");
+                    assert_eq!(row.get::<_, String>(2), "IMAGE");
+                    assert_eq!(row.get::<_, String>(3), "USER_PRIVATE");
+                } else {
+                    assert_eq!(row.get::<_, String>(0), "REJECTED", "{name}");
+                    assert_eq!(row.get::<_, Option<Vec<u8>>>(1), None, "{name}");
+                }
+                assert_eq!(row.get::<_, i32>(4), 24 * 60 * 60, "{name}");
+                for column in 5..=7 {
+                    assert!(row.get::<_, bool>(column), "{name} column {column}");
+                }
+            }
+            remove_upload_fixtures(&mut owner);
         },
     );
 }
