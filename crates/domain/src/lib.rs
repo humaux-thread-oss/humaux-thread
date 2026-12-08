@@ -63,6 +63,7 @@ pub mod continuity;
 pub mod continuity_types;
 pub mod coordination;
 pub mod dataclass;
+pub mod document;
 pub mod egress;
 pub mod error;
 pub mod evidence;

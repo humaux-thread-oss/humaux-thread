@@ -900,6 +900,21 @@ class = "KNOWLEDGE"
 owner = "M17"
 basis = "§8.3.1; ADR-0115 D-B"
 
+["private.document_adoptions"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0079 D-D"
+
+["private.document_state"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0079 D-D"
+
+["private.memory_source_spans"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0079 D-E"
+
 ["private.document_nodes"]
 class = "KNOWLEDGE"
 owner = "M17"
