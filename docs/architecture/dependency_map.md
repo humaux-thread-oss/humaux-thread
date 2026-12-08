@@ -10676,6 +10676,7 @@ read by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -13343,6 +13344,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -15987,6 +15989,7 @@ executed by:
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::exit_codes`
 - `gateway::tests::billing_webhook`
+- `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`

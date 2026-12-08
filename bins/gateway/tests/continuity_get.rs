@@ -6,7 +6,8 @@
 //!   control.memberships, control.tenants, control.workspaces, private.continuity_facet_evidence_links,
 //!   private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions,
 //!   private.continuity_projects] x=[private.publish_continuity_facet, private.register_continuity_project],
-//!   HTTP(gateway)]; env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
+//!   PostgreSQL(owner) r=[ops.model_call_ledger] w=[private.memory_records], HTTP(gateway)];
+//!   env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
 //!   HUMAUX_CONTINUITY_W2_FORCE_NATIVE_PANIC]; modules=[adapters::postgres, gateway::limiter,
 //!   adapters::tests::support::operation_receipt_fixture, contracts::retrieval_config, domain::context,
 //!   domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application,
@@ -195,7 +196,7 @@ fn register_for(
     client.batch_execute("COMMIT").unwrap();
 }
 
-fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory: Uuid) {
+fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory: Uuid) -> Value {
     let memory_hash: Vec<u8> = handle
         .admin
         .query_one(
@@ -213,9 +214,11 @@ fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory:
         handle.principal_id,
         Some(handle.user_id),
     );
-    client
+    let body = json!({"goal":"native continuity"});
+    let row = client
         .query_one(
-            "SELECT facet_version_id FROM private.publish_continuity_facet(\
+            "SELECT facet_version_id, facet_version, encode(body_sha256,'hex') AS body_hash \
+             FROM private.publish_continuity_facet(\
                $1,$2,$3,$4,$5,'GOAL',0,'CURRENT',$6,$7,$8,$9,$10)",
             &[
                 &handle.tenant_id,
@@ -223,7 +226,7 @@ fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory:
                 &project,
                 &handle.principal_id,
                 &Some(handle.user_id),
-                &json!({"goal":"native continuity"}),
+                &body,
                 &vec![memory],
                 &vec![memory_hash],
                 &Vec::<Uuid>::new(),
@@ -232,6 +235,14 @@ fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory:
         )
         .unwrap();
     client.batch_execute("COMMIT").unwrap();
+    json!({
+        "facet_version_id": row.get::<_, Uuid>("facet_version_id"),
+        "facet_version": row.get::<_, i64>("facet_version"),
+        "body": body,
+        "body_sha256": row.get::<_, String>("body_hash"),
+        "memory_source_ids": [memory],
+        "evidence_source_ids": []
+    })
 }
 
 async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -649,6 +660,120 @@ fn assert_not_found(response: &HttpResponse) {
     );
 }
 
+fn assert_continuity_result(response: &HttpResponse, project: Uuid, goal: Value) {
+    let value = &response.json["result"]["structuredContent"];
+    assert_ne!(response.json["result"]["isError"], true, "{response:?}");
+    CanonicalCatalog::load()
+        .unwrap()
+        .validate_output(ToolName::Continuity, value)
+        .unwrap();
+    assert_eq!(value["project_id"], project.to_string());
+    let current = if goal["status"] == "CURRENT" { 3 } else { 2 };
+    assert_eq!(value["facets"][0], goal);
+    let statuses: Vec<&str> = value["facets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|facet| facet["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "MISSING",
+            "MISSING",
+            "MISSING",
+            "MISSING",
+            "MISSING",
+            "MISSING",
+            "UNAVAILABLE",
+            "UNAVAILABLE",
+            "UNAVAILABLE",
+            "UNAVAILABLE",
+            "UNAVAILABLE",
+            "UNAVAILABLE",
+            "CURRENT",
+            "MISSING",
+            "MISSING",
+            "CURRENT",
+        ],
+        "§25.3.1 ordered census after GOAL"
+    );
+    assert_eq!(value["facets"][13]["payload_ref"], "#/handoff");
+    assert_eq!(value["facets"][16]["payload_ref"], "#/coverage");
+    let coverage = &value["coverage"];
+    assert_eq!(coverage["required"], 17);
+    assert_eq!(coverage["current"], current);
+    assert_eq!(coverage["missing"], 8);
+    assert_eq!(coverage["unavailable"], 6);
+    assert_eq!(coverage["stale"], 3 - current);
+    assert_eq!(coverage["conflicted"], 0);
+    assert!((coverage["ratio"].as_f64().unwrap() - f64::from(current) / 17.0).abs() < f64::EPSILON);
+    assert_eq!(coverage["completeness_class"], "CANNOT_ESTABLISH");
+    for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
+        assert!(value["handoff"].get(field).is_some());
+        assert_eq!(value["handoff"][field], value["snapshot"][field], "{field}");
+    }
+}
+
+async fn assert_no_limit(address: SocketAddr, bearer: &str, forwarded: Ipv6Addr, project: Uuid) {
+    let refused = request(
+        address,
+        bearer,
+        json!({"action":"get","project_id":project,"limit":1}),
+        forwarded,
+    )
+    .await;
+    assert_eq!(
+        refused.json["error"]["data"]["code"], "INVALID_INPUT",
+        "{refused:?}"
+    );
+}
+
+fn set_fixture_source(
+    owner: &mut Client,
+    tenant: Uuid,
+    memory: Uuid,
+    workspace: Uuid,
+    status: &str,
+) {
+    assert_eq!(
+        owner
+            .execute(
+                "UPDATE private.memory_records SET visibility_workspace_id=$3, status=$4 \
+             WHERE tenant_id=$1 AND memory_id=$2 AND status='active'",
+                &[&tenant, &memory, &workspace, &status],
+            )
+            .unwrap(),
+        1
+    );
+}
+
+async fn assert_stale_source(
+    address: SocketAddr,
+    bearer: &str,
+    forwarded: Ipv6Addr,
+    project: Uuid,
+    workspace: Uuid,
+    diagnostic: &str,
+) {
+    let stale = request(
+        address,
+        bearer,
+        json!({"action":"get","project_id":project,"workspace_id":workspace}),
+        forwarded,
+    )
+    .await;
+    assert_continuity_result(
+        &stale,
+        project,
+        json!({
+            "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
+            "diagnostic_code":diagnostic
+        }),
+    );
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 // ponytail: nesting past clippy.toml's 5 (§78.4 / G-M01-8, measured 39973585345); M01-6 refactors nothing
@@ -695,7 +820,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     "native",
                 );
                 owned.track_project(project);
-                publish_goal(&mut gateway, &mut handle, project, source.memory_id);
+                let goal = publish_goal(&mut gateway, &mut handle, project, source.memory_id);
                 register(
                     &mut gateway,
                     &handle,
@@ -761,6 +886,20 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                 let app = application(&handle, runtime);
                 let credential_bearer = credential.bearer.clone();
                 let unbound_bearer = unbound.bearer.clone();
+                let mut owner = handle.owner_client().expect("separate fixture writer");
+                let (tenant, workspace, memory) =
+                    (handle.tenant_id, handle.workspace_id, source.memory_id);
+                let (change_source, mut changes) =
+                    tokio::sync::mpsc::channel::<(Uuid, &str, tokio::sync::oneshot::Sender<()>)>(1);
+                let writer = runtime_handle.spawn_blocking(move || {
+                    while let Some((source_workspace, status, committed)) = changes.blocking_recv()
+                    {
+                        set_fixture_source(&mut owner, tenant, memory, source_workspace, status);
+                        if committed.send(()).is_err() {
+                            break;
+                        }
+                    }
+                });
                 runtime_handle.block_on(async move {
                     let (address, server) = start(app).await;
                     let requests = tokio::spawn(async move {
@@ -773,10 +912,6 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         // workspaces its user is a member of — here the fixture's own workspace,
                         // which holds `project`. (Baseline §73.5.1 corrected in the same change;
                         // a machine key with no bound workspace still has an empty set.)
-                        // (That an unbound PAT now DOES read its member workspaces is asserted by
-                        // card 13's own native_mcp_workspace_membership_scope; adding a second
-                        // successful read here would change this test's single-success receipt
-                        // assertion below, so this test stays focused on non-disclosure.)
                         // Non-disclosure is unchanged where it matters: an unbound PAT must
                         // still not learn anything about a workspace it holds no membership in.
                         // `unauthorized` lives in `other_workspace`, which was seeded WITHOUT a
@@ -797,16 +932,10 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             forwarded,
                         )
                         .await;
-                        let value = &success.json["result"]["structuredContent"];
-                        assert_ne!(success.json["result"]["isError"], true, "{:?}", success);
-                        CanonicalCatalog::load()
-                            .unwrap()
-                            .validate_output(ToolName::Continuity, value)
-                            .unwrap();
-                        assert_eq!(value["facets"].as_array().unwrap().len(), 17);
-                        assert_eq!(value["facets"][0]["status"], "CURRENT");
-                        assert_eq!(value["facets"][13]["kind"], "HANDOFF");
-                        assert_eq!(value["facets"][16]["kind"], "COVERAGE");
+                        let current_goal = json!({
+                            "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"CURRENT", "current":goal
+                        });
+                        assert_continuity_result(&success, project, current_goal.clone());
 
                         // Gate witness: this delay must cross Hyper's cached Date second.
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -845,6 +974,27 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         for (pair_index, pair) in comparable.windows(2).enumerate() {
                             assert_equivalent(&pair[0].0, &pair[1].0, pair_index);
                         }
+                        assert_no_limit(address, &credential_bearer, forwarded, project).await;
+                        for (source_workspace, status, diagnostic) in [
+                            (other_workspace, "active", Some("VISIBILITY_REVALIDATION_FAILED")),
+                            (workspace, "active", None),
+                            (workspace, "revoked", Some("SOURCE_REVALIDATION_FAILED")),
+                        ] {
+                            let (committed, after_commit) = tokio::sync::oneshot::channel();
+                            change_source.send((source_workspace, status, committed)).await.unwrap();
+                            after_commit.await.expect("source change committed");
+                            if let Some(diagnostic) = diagnostic {
+                                assert_stale_source(address, &credential_bearer, forwarded, project, workspace, diagnostic).await;
+                            } else {
+                                let restored = request(address, &credential_bearer,
+                                    json!({"action":"get","project_id":project,"workspace_id":workspace}),
+                                    forwarded,
+                                ).await;
+                                assert_continuity_result(&restored, project, current_goal.clone());
+                            }
+                        }
+                        drop(change_source);
+                        writer.await.expect("fixture writer finished");
                     });
                     let request_result = requests.await;
                     let stop_result = stop_server(server).await;
@@ -866,7 +1016,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         }
                     }
                 });
-                let receipt: (i64, i64) = handle
+                let receipt: (i64, i64, i64) = handle
                     .admin
                     .query_one(
                         "SELECT \
@@ -874,12 +1024,20 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             WHERE tenant_id=$1 AND operation='continuity.get' AND status='CONSUMED'), \
                            (SELECT count(*) FROM control.audit_events \
                             WHERE tenant_id=$1 AND resource_id='continuity.get' \
-                              AND action='MCP_REQUEST_FINISHED' AND result='OK')",
+                              AND action='MCP_REQUEST_FINISHED' AND result='OK'), \
+                           (SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id=$1)",
                         &[&handle.tenant_id],
                     )
-                    .map(|row| (row.get(0), row.get(1)))
+                    .map(|row| (row.get(0), row.get(1), row.get(2)))
                     .unwrap();
-                assert_eq!(receipt, (1, 1), "successful continuity receipt must close");
+                assert_eq!(
+                    receipt,
+                    (4, 4, 0),
+                    "four metered reads and zero model ledger rows"
+                );
+                eprintln!(
+                    "G25-2 native get: 17 facets; 7 equivalent NOT_FOUND; limit rejected; GOAL current -> visibility stale -> current -> source stale; snapshot/handoff identity; model ledger=0"
+                );
             }));
             let mut cleanup_result = owned.finish(&mut handle.admin);
             if force_cleanup_failure && cleanup_result.is_ok() {
