@@ -729,13 +729,13 @@ async fn assert_no_limit(address: SocketAddr, bearer: &str, forwarded: Ipv6Addr,
     );
 }
 
-fn revoke_fixture_source(owner: &mut Client, tenant: Uuid, memory: Uuid) {
+fn hide_fixture_source(owner: &mut Client, tenant: Uuid, memory: Uuid, other_workspace: Uuid) {
     assert_eq!(
         owner
             .execute(
-                "UPDATE private.memory_records SET status='revoked' \
+                "UPDATE private.memory_records SET visibility_workspace_id=$3 \
              WHERE tenant_id=$1 AND memory_id=$2 AND status='active'",
-                &[&tenant, &memory],
+                &[&tenant, &memory, &other_workspace],
             )
             .unwrap(),
         1
@@ -761,7 +761,7 @@ async fn assert_stale_source(
         project,
         json!({
             "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"STALE",
-            "diagnostic_code":"SOURCE_REVALIDATION_FAILED"
+            "diagnostic_code":"VISIBILITY_REVALIDATION_FAILED"
         }),
     );
 }
@@ -884,7 +884,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                 let (revoke, after_read) = tokio::sync::oneshot::channel::<()>();
                 let writer = runtime_handle.spawn_blocking(move || {
                     if after_read.blocking_recv().is_ok() {
-                        revoke_fixture_source(&mut owner, tenant, memory);
+                        hide_fixture_source(&mut owner, tenant, memory, other_workspace);
                     }
                 });
                 runtime_handle.block_on(async move {
@@ -962,7 +962,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         }
                         assert_no_limit(address, &credential_bearer, forwarded, project).await;
                         revoke.send(()).expect("fixture writer is waiting for the first read");
-                        writer.await.expect("source revocation committed");
+                        writer.await.expect("fixture source visibility changed");
                         assert_stale_source(address, &credential_bearer, forwarded, project, workspace).await;
                     });
                     let request_result = requests.await;
