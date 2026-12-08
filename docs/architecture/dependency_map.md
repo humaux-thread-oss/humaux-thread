@@ -10096,6 +10096,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
@@ -10845,6 +10846,7 @@ written by:
 - (no process): `admin::tests::probes`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
@@ -12268,6 +12270,7 @@ read by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
@@ -12428,6 +12431,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14817,6 +14821,7 @@ written by:
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
@@ -20356,6 +20361,7 @@ modules naming it:
 - `gateway::status`
 - `gateway::tests::auth_pages`
 - `gateway::tests::console_csrf`
+- `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -20493,6 +20499,7 @@ modules naming it:
 - `gateway::memory`
 - `gateway::recall`
 - `gateway::rerank_client`
+- `gateway::tests::continuity_get`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::semantic_recall_startup`
@@ -20518,6 +20525,7 @@ modules naming it:
 - `gateway::rerank_client`
 - `gateway::retrieval_embedding_client`
 - `gateway::status`
+- `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -20558,6 +20566,7 @@ modules naming it:
 - `gateway::rerank_client`
 - `gateway::retrieval_embedding_client`
 - `gateway::status`
+- `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
