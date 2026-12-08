@@ -383,6 +383,9 @@ jobs:
           grep -Fq 'G23_5_THREE_ARM_OK' "$RUNNER_TEMP/q03-three-arm-green.log"
           IFS=: read -r arm_a arm_b arm_c <<<"$HUMAUX_Q03_ARM_BINARIES"
           scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 "$arm_a" "$arm_b" "$arm_c"
+          scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-self-test \
+            2>&1 | tee "$RUNNER_TEMP/q03-shell-self-test.log"
+          grep -Fq 'Q03_SELF_TEST_OK' "$RUNNER_TEMP/q03-shell-self-test.log"
 
       - name: G23-5 duplicate gateway arm (negative, same envelope witness)
         shell: bash
@@ -397,6 +400,10 @@ jobs:
           grep -Fq 'test result: ok. 1 passed' "$RUNNER_TEMP/q03-three-arm-negative.log"
           grep -Fq 'G23_5_DUPLICATE_ARM_RED_OK' "$RUNNER_TEMP/q03-three-arm-negative.log"
           grep -Fq 'G23-5 red: provenance.binary_build not pairwise distinct' "$RUNNER_TEMP/q03-three-arm-negative.log"
+          arm_a="${HUMAUX_Q03_ARM_BINARIES%%:*}"
+          scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5-negative "$arm_a" \
+            2>&1 | tee -a "$RUNNER_TEMP/q03-three-arm-negative.log"
+          grep -Fq 'Q03_G23_5_NEGATIVE_OK' "$RUNNER_TEMP/q03-three-arm-negative.log"
 
       - uses: actions/upload-artifact@v4
         if: always()
