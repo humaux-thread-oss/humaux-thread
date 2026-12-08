@@ -707,6 +707,19 @@ fn assert_not_found(response: &HttpResponse) {
     );
 }
 
+fn record_registry_response(case: &str, project: Uuid, response: &HttpResponse) {
+    let result = &response.json["result"];
+    let output = &result["structuredContent"];
+    eprintln!(
+        "Q03_REGISTRY response case={case} project={project} http={:?} rpc_id={} is_error={} code={} facets={}",
+        response.status,
+        response.json["id"],
+        result["isError"],
+        output["code"],
+        output["facets"].as_array().map_or(0, Vec::len)
+    );
+}
+
 fn assert_continuity_result(response: &HttpResponse, project: Uuid, goal: Value) {
     let value = &response.json["result"]["structuredContent"];
     assert_ne!(response.json["result"]["isError"], true, "{response:?}");
@@ -832,9 +845,9 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
             let force_native_panic = exact_fault_mode(FORCE_NATIVE_PANIC);
             let force_cleanup_failure = exact_fault_mode(FORCE_NATIVE_CLEANUP_FAILURE);
             let forwarded = fixture_forwarded(handle.tenant_id);
-            let project = Uuid::now_v7();
+            let project = Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00c1);
             let archived = Uuid::now_v7();
-            let unauthorized = Uuid::now_v7();
+            let unauthorized = Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00c2);
             let wrong_tenant_project = Uuid::now_v7();
             let absent = Uuid::now_v7();
             let wrong_tenant = Uuid::now_v7();
@@ -889,6 +902,26 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     "unauthorized",
                 );
                 owned.track_project(unauthorized);
+                for (fixture_project, expected_workspace) in [
+                    (project, handle.workspace_id),
+                    (unauthorized, other_workspace),
+                ] {
+                    let row = handle
+                        .admin
+                        .query_one(
+                            "SELECT workspace_id, lifecycle_state='ACTIVE' \
+                             FROM private.continuity_projects WHERE project_id=$1 AND tenant_id=$2",
+                            &[&fixture_project, &handle.tenant_id],
+                        )
+                        .unwrap();
+                    let registered_workspace: Uuid = row.get(0);
+                    let active: bool = row.get(1);
+                    assert_eq!(registered_workspace, expected_workspace);
+                    assert!(active);
+                    eprintln!(
+                        "Q03_REGISTRY fixture project={fixture_project} workspace={registered_workspace} active={active}"
+                    );
+                }
                 register_for(
                     &mut gateway,
                     wrong_tenant,
@@ -977,6 +1010,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                         )
                         .await;
                         assert_not_found(&unbound_failure);
+                        eprintln!("Q03_REGISTRY request case=bound-allow project={project} rpc_id=1 workspace_omitted=true");
                         let success = request(
                             address,
                             &credential_bearer,
@@ -984,10 +1018,12 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             forwarded,
                         )
                         .await;
+                        record_registry_response("bound-allow", project, &success);
                         let current_goal = json!({
                             "kind":"GOAL", "mode":"SOURCE_BACKED", "status":"CURRENT", "current":goal
                         });
                         assert_continuity_result(&success, project, current_goal.clone());
+                        eprintln!("Q03_REGISTRY assertion case=bound-allow name=assert_continuity_result result=PASS");
 
                         // Gate witness: this delay must cross Hyper's cached Date second.
                         tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -1000,9 +1036,19 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                             json!({"action":"get","project_id":project,"workspace_id":other_workspace}),
                             json!({"action":"get","project_id":project,"workspace_id":NIL}),
                         ] {
+                            let observe_denial = arguments["project_id"] == json!(unauthorized);
+                            if observe_denial {
+                                eprintln!("Q03_REGISTRY request case=bound-deny project={unauthorized} rpc_id=1 workspace_omitted=true");
+                            }
                             let failure =
                                 request(address, &credential_bearer, arguments, forwarded).await;
+                            if observe_denial {
+                                record_registry_response("bound-deny", unauthorized, &failure);
+                            }
                             assert_not_found(&failure);
+                            if observe_denial {
+                                eprintln!("Q03_REGISTRY assertion case=bound-deny name=assert_not_found result=PASS");
+                            }
                             failures.push(failure);
                         }
                         failures.push(unbound_failure);
