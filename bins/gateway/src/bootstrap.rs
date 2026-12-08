@@ -663,23 +663,9 @@ impl GatewayBootstrap {
         provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
             .await
             .map_err(BootstrapError::static_oauth_client)?;
-        if let Some(root) = self.artifact_upload_root {
-            application = application
-                .with_artifact_upload(Arc::clone(&pool), root)
-                .map_err(|_| {
-                    BootstrapError::new(
-                        ARTIFACT_UPLOAD_ROOT_KEY,
-                        "must be an existing temporary directory",
-                    )
-                })?;
-        }
+        let application = configure_artifact_upload(application, self.artifact_upload_root)?;
         let application = Arc::new(application);
-        let mut http = self
-            .http
-            .with_host_startup(application.host_startup_handler());
-        if let Some(router) = application.artifact_upload_router() {
-            http = http.with_artifact_upload(router, crate::artifact::CHUNK_BYTES);
-        }
+        let http = gateway_http(self.http, &application);
         Ok(GatewayRuntime {
             session_lock,
             session_lock_check: self.session_lock_check,
@@ -719,21 +705,6 @@ impl GatewayBootstrap {
         let handler_timeout = guard.handler_timeout;
         let pool_settings = parse_pool(&effective, guard.rates.lock_timeout, handler_timeout)?;
         let admission = parse_admission(&effective, handler_timeout)?;
-        let artifact_upload_root = present(&effective, ARTIFACT_UPLOAD_ROOT_KEY)?;
-        let artifact_upload_root = if artifact_upload_root.is_empty() {
-            None
-        } else {
-            let root = std::path::PathBuf::from(artifact_upload_root);
-            if !root.is_absolute()
-                || admission.max_request_body_bytes < crate::artifact::CHUNK_BYTES
-            {
-                return Err(BootstrapError::new(
-                    ARTIFACT_UPLOAD_ROOT_KEY,
-                    "requires an absolute temporary directory and a body limit of at least 65536 bytes",
-                ));
-            }
-            Some(root)
-        };
         let confirm_token_ttl = seconds(
             required(&effective, "HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS")?,
             "HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS",
@@ -783,7 +754,7 @@ impl GatewayBootstrap {
         Ok(Self {
             bind_addr: parse_bind_addr(required(&effective, "HUMAUX_GATEWAY_BIND_ADDR")?)?,
             http,
-            artifact_upload_root,
+            artifact_upload_root: parse_artifact_upload_root(&effective, &admission)?,
             pg_dsn: required(&effective, "HUMAUX_GATEWAY_PG_DSN")?.to_owned(),
             deployment: required(&effective, DEPLOYMENT_KEY)?.to_owned(),
             session_lock_check: seconds(
@@ -821,6 +792,47 @@ impl GatewayBootstrap {
             enumeration_manifest_cap,
             effective_config: effective_config_rows(&registry, &raw, &effective),
         })
+    }
+}
+
+fn parse_artifact_upload_root(
+    effective: &BTreeMap<String, String>,
+    admission: &AdmissionSettings,
+) -> Result<Option<std::path::PathBuf>, BootstrapError> {
+    let configured = present(effective, ARTIFACT_UPLOAD_ROOT_KEY)?;
+    if configured.is_empty() {
+        return Ok(None);
+    }
+    let root = std::path::PathBuf::from(configured);
+    if !root.is_absolute() || admission.max_request_body_bytes < crate::artifact::CHUNK_BYTES {
+        return Err(BootstrapError::new(
+            ARTIFACT_UPLOAD_ROOT_KEY,
+            "requires an absolute temporary directory and a body limit of at least 65536 bytes",
+        ));
+    }
+    Ok(Some(root))
+}
+
+fn configure_artifact_upload(
+    application: GatewayMcpApplication,
+    root: Option<std::path::PathBuf>,
+) -> Result<GatewayMcpApplication, BootstrapError> {
+    match root {
+        None => Ok(application),
+        Some(root) => application.with_artifact_upload(root).map_err(|_| {
+            BootstrapError::new(
+                ARTIFACT_UPLOAD_ROOT_KEY,
+                "must be an existing temporary directory",
+            )
+        }),
+    }
+}
+
+fn gateway_http(http: McpHttpConfig, application: &Arc<GatewayMcpApplication>) -> McpHttpConfig {
+    let http = http.with_host_startup(application.host_startup_handler());
+    match application.artifact_upload_router() {
+        None => http,
+        Some(router) => http.with_artifact_upload(router, crate::artifact::CHUNK_BYTES),
     }
 }
 
@@ -2657,6 +2669,7 @@ pub(crate) struct McpWiring {
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
+    pub(crate) artifact_pool: Arc<RuntimeDbPool>,
 }
 
 impl McpWiring {
@@ -2666,6 +2679,7 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
+            artifact_pool: Arc::clone(&runtime_pool),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }

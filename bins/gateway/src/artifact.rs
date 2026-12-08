@@ -209,6 +209,7 @@ impl DocumentUpload {
                 return Err(ErrorCode::CannotEstablishCompleteness);
             }
             hash.update(&bytes);
+            let png_start = if index == 0 { 33 } else { 0 };
             if index == 0 {
                 invalid_media = embedded_pdf(&bytes)
                     || match declaration.media {
@@ -219,8 +220,7 @@ impl DocumentUpload {
             match declaration.media {
                 Media::Png => {
                     if !invalid_media {
-                        let start = if index == 0 { 33 } else { 0 };
-                        invalid_media = !png.observe(&bytes[start..]);
+                        invalid_media = !png.observe(&bytes[png_start..]);
                     }
                 }
                 Media::Text | Media::Markdown => {

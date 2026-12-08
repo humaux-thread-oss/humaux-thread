@@ -194,6 +194,7 @@ pub struct GatewayMcpApplication {
     /// through `reject_unsupported`.
     enumeration: Option<(Duration, usize)>,
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
+    artifact_pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
     artifact_upload: Option<Arc<crate::artifact::DocumentUpload>>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
@@ -474,6 +475,7 @@ impl GatewayMcpApplication {
             confirmation_notes,
             context_recall_reads,
             continuity,
+            artifact_pool,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -494,18 +496,18 @@ impl GatewayMcpApplication {
             mood_half_life: None,
             enumeration: None,
             task_coordination: None,
+            artifact_pool,
             artifact_upload: None,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
     }
 
-    pub fn with_artifact_upload(
-        mut self,
-        pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
-        root: std::path::PathBuf,
-    ) -> std::io::Result<Self> {
-        self.artifact_upload = Some(Arc::new(crate::artifact::DocumentUpload::new(pool, root)?));
+    pub fn with_artifact_upload(mut self, root: std::path::PathBuf) -> std::io::Result<Self> {
+        self.artifact_upload = Some(Arc::new(crate::artifact::DocumentUpload::new(
+            Arc::clone(&self.artifact_pool),
+            root,
+        )?));
         Ok(self)
     }
 

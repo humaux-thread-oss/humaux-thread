@@ -320,12 +320,8 @@ impl UploadVolume {
     }
 
     fn gateway(&self, owner: &Handle) -> GatewayMcpApplication {
-        let pool = owner
-            .rt
-            .block_on(owner.fresh_runtime())
-            .expect("gateway database role");
         gateway(owner)
-            .with_artifact_upload(Arc::new(pool), self.0.clone())
+            .with_artifact_upload(self.0.clone())
             .expect("wire the isolated filesystem store")
     }
 }
@@ -618,26 +614,36 @@ fn m17_upload_resumes_chunks_and_commits_server_digest() {
                 server.abort();
                 session
             });
-            let row = upload_row(&mut owner, &session);
-            assert_eq!(row.get::<_, String>(0), "ACCEPTED");
-            assert_eq!(row.get::<_, Vec<u8>>(1), expected);
-            assert_eq!(row.get::<_, String>(2), "TEXT");
-            assert_eq!(row.get::<_, i32>(4), 72 * 60 * 60);
-            let root = volume
-                .0
-                .join("tmp")
-                .join(owner.tenant_id.to_string())
-                .join(session["session_id"].as_str().unwrap())
-                .join("chunks");
-            let uploaded = [
-                std::fs::read(root.join("0")).unwrap(),
-                std::fs::read(root.join("1")).unwrap(),
-            ]
-            .concat();
-            assert_eq!(uploaded, original);
+            assert_uploaded_text(&mut owner, &volume, &session, &original, &expected);
             remove_upload_fixtures(&mut owner);
         },
     );
+}
+
+fn assert_uploaded_text(
+    owner: &mut Handle,
+    volume: &UploadVolume,
+    session: &Value,
+    original: &[u8],
+    expected: &[u8],
+) {
+    let row = upload_row(owner, session);
+    assert_eq!(row.get::<_, String>(0), "ACCEPTED");
+    assert_eq!(row.get::<_, Vec<u8>>(1), expected);
+    assert_eq!(row.get::<_, String>(2), "TEXT");
+    assert_eq!(row.get::<_, i32>(4), 72 * 60 * 60);
+    let root = volume
+        .0
+        .join("tmp")
+        .join(owner.tenant_id.to_string())
+        .join(session["session_id"].as_str().unwrap())
+        .join("chunks");
+    let uploaded = [
+        std::fs::read(root.join("0")).unwrap(),
+        std::fs::read(root.join("1")).unwrap(),
+    ]
+    .concat();
+    assert_eq!(uploaded, original);
 }
 
 #[test]
