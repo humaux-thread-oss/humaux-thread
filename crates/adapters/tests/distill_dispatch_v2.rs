@@ -2,7 +2,7 @@
 //!   v1 claim's distill refusal and the cutover block (0193), the tenant budget (0196), the fair-share tenant order (0206)
 //!   and the capability CHECKs (0206) against
 //!   the real PostgreSQL, driven through `adapters::jobs` as role_private_worker.
-//! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, sqlx, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[control.processor_models, control.reasoning_profiles,
 //!   control.user_reasoning_profiles, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.distill_calls,
 //!   ops.distill_tenant_scheduler, ops.provider_arbiters] w=[control.memberships, control.private_reasoning_domains,
@@ -12,7 +12,7 @@
 //!   ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.finish_derived_work_v2],
 //!   PostgreSQL(role_private_worker) r=[private.observations] w=[private.observations], PostgreSQL(role_consolidation_worker),
 //!   PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_maintenance) x=[control.set_workspace_membership]];
-//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres,
+//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres, domain::source,
 //!   humaux-testkit, testkit::disposable, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [every scenario ends with I-SLOT (each PROCESSING distill job with a dispatch_state holds exactly one
@@ -2036,7 +2036,7 @@ fn claim_prefers_tenant_holding_fewest_slots() {
 
 /// T23 — §78.2 / ADR-0058 D-M (main-line ruling 2026-10-02 10:35, test 4): the three LIVE
 /// capability CHECKs (0048, 0128 x2, widened by 0195 and 0206) hold exactly
-/// `ReasoningCapability::ALL`. Fault: skip 0206 (run against a database where it is not applied) →
+/// `ReasoningCapability::ALL` plus the M17-4b BYOK input capabilities for user profiles. Fault: skip 0206 (run against a database where it is not applied) →
 /// the CHECKs lack JSON_OBJECT (ADR-0060 research amendment 2).
 #[test]
 fn reasoning_capability_checks_match_the_rust_closed_set() {
@@ -2078,7 +2078,14 @@ fn reasoning_capability_checks_match_the_rust_closed_set() {
                     .step_by(2)
                     .map(str::to_owned)
                     .collect();
-                assert_eq!(db, rust, "{table}.{constraint}: {def}");
+                let mut expected = rust.clone();
+                if table == "control.user_reasoning_profiles" {
+                    expected.extend(
+                        humaux_domain::source::UploadInputCapability::ALL
+                            .map(|c| c.as_str().to_owned()),
+                    );
+                }
+                assert_eq!(db, expected, "{table}.{constraint}: {def}");
             }
         },
     );
