@@ -114,7 +114,8 @@ fn free_address() -> SocketAddr {
         .expect("address")
 }
 
-async fn launch_gateway(
+async fn launch_gateway_binary(
+    binary: &std::path::Path,
     handle: &Handle,
     worker: &Worker,
     bind: SocketAddr,
@@ -164,7 +165,7 @@ async fn launch_gateway(
     }
     // dep: subprocess(humaux-gateway) — zero CLI arguments select the production serve entry.
     let mut gateway = Gateway(
-        Command::new(env!("CARGO_BIN_EXE_humaux-gateway"))
+        Command::new(binary)
             .env_clear()
             .envs(env)
             .stdin(Stdio::null())
@@ -187,6 +188,22 @@ async fn launch_gateway(
     .await
     .expect("gateway listener deadline");
     gateway
+}
+
+async fn launch_gateway(
+    handle: &Handle,
+    worker: &Worker,
+    bind: SocketAddr,
+    fixture: &HybridEnv,
+) -> Gateway {
+    launch_gateway_binary(
+        std::path::Path::new(env!("CARGO_BIN_EXE_humaux-gateway")),
+        handle,
+        worker,
+        bind,
+        fixture,
+    )
+    .await
 }
 
 async fn recall(bind: SocketAddr, bearer: &str, workspace: Uuid, id: u64) -> Value {
@@ -287,6 +304,103 @@ fn d25_semantic_recall_startup() {
         );
         eprintln!(
             "D25 startup receipt: embedding_first={first_calls} embedding_after_repeat={embedding} rerank_calls={rerank} wrong_pin=RERANK_MODEL_MISMATCH"
+        );
+    });
+}
+
+fn gateway_burned_in_binary_build(binary: &std::path::Path) -> String {
+    use std::process::Command;
+    let output = Command::new(binary)
+        .arg("--version")
+        .output()
+        .expect("gateway --version");
+    assert!(
+        output.status.success(),
+        "gateway --version failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("utf8 version line")
+        .trim()
+        .to_owned()
+}
+
+/// G23-5 e2e: three Gateway **build arms** (not worker/reranker components). Each arm starts one
+/// compiled `humaux-gateway` artifact, runs one real `recall.search`, and must return a distinct
+/// `provenance.binary_build` matching that artifact's `--version` line (§23.1③).
+#[test]
+#[ignore = "needs HUMAUX_Q03_ARM_BINARIES=path:path:path (three distinct gateway builds)"]
+fn g23_5_three_gateway_arms_distinct_provenance() {
+    use humaux_retrieval::envelope::binary_builds_pairwise_distinct;
+    use std::path::PathBuf;
+
+    let raw = std::env::var("HUMAUX_Q03_ARM_BINARIES").expect("HUMAUX_Q03_ARM_BINARIES");
+    let arms: Vec<PathBuf> = raw
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(
+        arms.len(),
+        3,
+        "HUMAUX_Q03_ARM_BINARIES must name exactly three gateway executables"
+    );
+    for arm in &arms {
+        assert!(arm.is_file(), "missing gateway arm binary: {}", arm.display());
+        gateway_burned_in_binary_build(arm);
+    }
+
+    run_db_fixture::<Fixture, _>("g23_5_three_gateway_arms_distinct_provenance", |mut handle| {
+        handle.assert_gateway_login();
+        let prefix = format!("q03{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let wire = format!("{prefix}.{}", "e".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            8,
+        );
+        let fixture = HybridEnv::seed(&mut handle, "q03g23");
+        let (product_builds, expected_builds) = handle.rt.block_on(async {
+            let worker = Worker::start().await;
+            let mut product = Vec::new();
+            let mut expected = Vec::new();
+            for (idx, arm) in arms.iter().enumerate() {
+                let bind = free_address();
+                let _gateway =
+                    launch_gateway_binary(arm, &handle, &worker, bind, &fixture).await;
+                let envelope = recall(
+                    bind,
+                    &credential.bearer,
+                    handle.workspace_id,
+                    u64::try_from(idx + 1).expect("rpc id"),
+                )
+                .await;
+                let from_product = envelope["provenance"]["binary_build"]
+                    .as_str()
+                    .expect("provenance.binary_build")
+                    .to_owned();
+                let from_binary = gateway_burned_in_binary_build(arm);
+                assert_eq!(
+                    from_product, from_binary,
+                    "arm {} product/binary_build mismatch",
+                    arm.display()
+                );
+                product.push(from_product);
+                expected.push(from_binary);
+            }
+            (product, expected)
+        });
+        fixture.teardown(&handle);
+        let refs: Vec<&str> = product_builds.iter().map(String::as_str).collect();
+        assert!(
+            binary_builds_pairwise_distinct(&refs),
+            "G23-5 red: provenance.binary_build not pairwise distinct: {product_builds:?}"
+        );
+        eprintln!(
+            "G23_5_THREE_ARM_OK expected={expected_builds:?} product={product_builds:?}"
         );
     });
 }

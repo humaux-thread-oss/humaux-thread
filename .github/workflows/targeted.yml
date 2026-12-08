@@ -40,6 +40,10 @@ on:
         description: run the ADR-0061 D-E promtool rule tests and mutation record from .github/actions/prometheus-rules; cargo_args may then be empty
         type: boolean
         default: false
+      q03_three_build:
+        description: build humaux-gateway at three pinned git refs and run the G23-5 three-arm gateway recall witness (cargo_args must be empty)
+        type: boolean
+        default: false
       as_root:
         description: run under sudo with umask 000 and the loop-mounted scratch (humaux-maintenance's needs)
         type: boolean
@@ -272,3 +276,129 @@ jobs:
           }
 
       - uses: ./.github/actions/prometheus-rules
+
+  # W9 Q03 / §23.4 G23-5: three Gateway build arms (distinct git refs), same synthetic recall fixture,
+  # product provenance.binary_build must be pairwise distinct and match each arm's --version line.
+  q03-three-build-g23-5:
+    name: Q03 three gateway builds (G23-5)
+    if: ${{ inputs.q03_three_build }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: humaux_thread_ci
+          POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.19.0
+        ports:
+          - 6333:6333
+          - 6334:6334
+    env:
+      HUMAUX_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
+      DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
+      HUMAUX_MIGRATOR_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
+      HUMAUX_REQUIRE_DB: "1"
+      HUMAUX_REQUIRE_QDRANT: "1"
+      HUMAUX_REQUIRE_DOCKER: "1"
+      HUMAUX_TEST_QDRANT_PORT: "6333"
+      HUMAUX_TEST_DISPOSABLE_CLUSTER: "1"
+      Q03_ARM_REF_A: e8cfbe005ad4eb8362bdf649496fde5fa56681c3
+      Q03_ARM_REF_B: dd16fdcdb69d28e29f8dbdfe02c69df58f9f0425
+    steps:
+      - name: name the postgres service like the dev container
+        run: docker rename "${{ job.services.postgres.id }}" humaux-thread-pg
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: the ref carries the setup action and Q03 witness
+        shell: bash
+        run: |
+          test -f .github/actions/setup/action.yml || { echo "missing setup action"; exit 2; }
+          test -f bins/gateway/tests/support/semantic_recall_startup.rs || { echo "missing Q03 witness sources"; exit 2; }
+
+      - name: lld for the M24 linker flag (idempotent)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = aarch64 ] && ! command -v ld.lld >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lld
+          fi
+
+      - uses: ./.github/actions/setup
+
+      - name: build three gateway arms at pinned refs
+        id: build_arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          arm_c=$(git rev-parse "${{ inputs.ref }}")
+          out="$RUNNER_TEMP/q03-gateway-arms"
+          mkdir -p "$out"
+          build_one() {
+            ref=$1
+            dest=$2
+            git checkout "$ref"
+            cargo build --locked -p humaux-gateway
+            install -Dm755 target/debug/humaux-gateway "$dest"
+            "$dest" --version | tee -a "$out/versions.tsv"
+            sha256sum "$dest" | tee -a "$out/artifacts.sha256"
+            printf '%s\t%s\n' "$ref" "$dest" >> "$out/refs.tsv"
+          }
+          build_one "$Q03_ARM_REF_A" "$out/arm-a"
+          build_one "$Q03_ARM_REF_B" "$out/arm-b"
+          build_one "$arm_c" "$out/arm-c"
+          git checkout "$head"
+          printf 'HUMAUX_Q03_ARM_BINARIES=%s:%s:%s\n' "$out/arm-a" "$out/arm-b" "$out/arm-c" >> "$GITHUB_ENV"
+          echo "arm_c_ref=$arm_c" >> "$GITHUB_OUTPUT"
+
+      - name: G23-5 three-arm gateway recall (positive)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p humaux-gateway --test semantic_recall_wiring \
+            -- --ignored --exact g23_5_three_gateway_arms_distinct_provenance --nocapture \
+            2>&1 | tee "$RUNNER_TEMP/q03-three-arm-green.log"
+          grep -Fq 'G23_5_THREE_ARM_OK' "$RUNNER_TEMP/q03-three-arm-green.log"
+          scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 \
+            "$(echo "$HUMAUX_Q03_ARM_BINARIES" | cut -d: -f1)" \
+            "$(echo "$HUMAUX_Q03_ARM_BINARIES" | cut -d: -f2)" \
+            "$(echo "$HUMAUX_Q03_ARM_BINARIES" | cut -d: -f3)"
+
+      - name: G23-5 duplicate gateway arm (negative, then restore)
+        shell: bash
+        run: |
+          set -euo pipefail
+          arm_a=$(echo "$HUMAUX_Q03_ARM_BINARIES" | cut -d: -f1)
+          if scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 "$arm_a" "$arm_a" "$arm_a" 2>/dev/null; then
+            echo 'duplicate arm triplet must not verify'
+            exit 1
+          fi
+          scripts/continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5-negative "$arm_a" \
+            2>&1 | tee "$RUNNER_TEMP/q03-three-arm-negative.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: q03-three-build-g23-5-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/q03-gateway-arms
+            ${{ runner.temp }}/q03-three-arm-green.log
+            ${{ runner.temp }}/q03-three-arm-negative.log
+          if-no-files-found: ignore
+          retention-days: 14

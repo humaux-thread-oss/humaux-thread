@@ -201,7 +201,7 @@ on_signal() {
 }
 
 self_test() {
-    self_tmp=$(mktemp -d /Volumes/data/.humaux-w2-gateway-self-test.XXXXXX)
+    self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/humaux-w2-gateway-self-test.XXXXXX")
     trap 'rm -rf "$self_tmp"' EXIT
     cat >"$self_tmp/pass.log" <<EOF
 running 1 test
@@ -380,11 +380,19 @@ q03_g23_5_verify() {
 
 q03_g23_5_negative() {
     [ "$#" -eq 1 ] || { echo 'q03-g23-5-negative requires one executable binary' >&2; return 64; }
+    [ -x "$1" ] || { echo 'q03-g23-5-negative requires an executable binary path' >&2; return 64; }
     if q03_g23_5_verify "$1" "$1" "$1" 2>/dev/null; then
         echo 'G23-5 negative failed: duplicate binary was accepted' >&2
         return 1
     fi
-    return 0
+    err=$(q03_g23_5_verify "$1" "$1" "$1" 2>&1 >/dev/null || true)
+    case "$err" in
+        *'artifact sha256 not pairwise distinct'*|*'git_sha not pairwise distinct'*) return 0 ;;
+        *)
+            echo "G23-5 negative: expected duplicate-build rejection, got: $err" >&2
+            return 1
+            ;;
+    esac
 }
 
 q03_write_mock_arm() {
@@ -407,7 +415,7 @@ EOF
 }
 
 q03_self_test() {
-    self_tmp=$(mktemp -d /Volumes/data/.humaux-q03-self-test.XXXXXX)
+    self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/humaux-q03-self-test.XXXXXX")
     trap 'rm -rf "$self_tmp"' EXIT
     pairwise_distinct a b c || exit 1
     ! pairwise_distinct a b a
@@ -417,6 +425,7 @@ q03_self_test() {
     q03_binary_git_sha "$self_tmp/arm-a" | grep -qx aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     q03_g23_5_verify "$self_tmp/arm-a" "$self_tmp/arm-b" "$self_tmp/arm-c" >/dev/null
     q03_g23_5_negative "$self_tmp/arm-a" >/dev/null
+    ! q03_g23_5_negative "$self_tmp/missing" 2>/dev/null
     rm -rf "$self_tmp"
     trap - EXIT
     echo 'Q03_SELF_TEST_OK'
@@ -439,6 +448,10 @@ q03_prereq_check() {
     }
     [ "$q04_sha" = 07befc2da580925fa8537900ae74aa249869ee97f9736474bc3262c4b66342ea ] || {
         echo "Q04.tar sha256 mismatch: $q04_sha" >&2
+        return 1
+    }
+    [ "$q05_sha" = 3cad75bc3e29659383165e3ad3985bcefb630f48f4165561d4a5ec55b062e1a6 ] || {
+        echo "Q05.tar sha256 mismatch: $q05_sha" >&2
         return 1
     }
     printf 'q03_prereq_ok\nQ01\t%s\nQ04\t%s\nQ05\t%s\n' "$q01_sha" "$q04_sha" "$q05_sha"
