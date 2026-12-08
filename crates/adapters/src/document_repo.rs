@@ -153,6 +153,11 @@ impl RuntimeDbPool {
         .fetch_one(&mut *transaction)
         .await
         .map_err(intake_error)?;
+        sqlx::query("INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key, next_retry_at)
+                     VALUES ($1, 'test.noop', $2, statement_timestamp())")
+            .bind(scope.tenant_id().0)
+            .bind(format!("upload-g-m17-1-{session_id}"))
+            .execute(&mut *transaction).await.map_err(intake_error)?;
         transaction.commit().await.map_err(intake_error)?;
         Ok(DocumentUploadSession {
             id: session_id,
