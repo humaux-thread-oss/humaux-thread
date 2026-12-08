@@ -325,33 +325,55 @@ fn gateway_burned_in_binary_build(binary: &std::path::Path) -> String {
         .to_owned()
 }
 
-/// G23-5 e2e: three Gateway **build arms** (not worker/reranker components). Each arm starts one
-/// compiled `humaux-gateway` artifact, runs one real `recall.search`, and must return a distinct
-/// `provenance.binary_build` matching that artifact's `--version` line (§23.1③).
-#[test]
-#[ignore = "needs HUMAUX_Q03_ARM_BINARIES=path:path:path (three distinct gateway builds)"]
-fn g23_5_three_gateway_arms_distinct_provenance() {
-    use humaux_retrieval::envelope::binary_builds_pairwise_distinct;
-    use std::path::PathBuf;
-
-    let raw = std::env::var("HUMAUX_Q03_ARM_BINARIES").expect("HUMAUX_Q03_ARM_BINARIES");
-    let arms: Vec<PathBuf> = raw
+fn q03_three_build_arms_or_skip(test: &str) -> Option<[PathBuf; 3]> {
+    let required = std::env::var("HUMAUX_REQUIRE_Q03_GATEWAY_ARMS").as_deref() == Ok("1");
+    let raw = match std::env::var("HUMAUX_Q03_ARM_BINARIES") {
+        Ok(v) => v,
+        Err(_) => {
+            if required {
+                panic!(
+                    "{test}: HUMAUX_REQUIRE_Q03_GATEWAY_ARMS=1 requires HUMAUX_Q03_ARM_BINARIES"
+                );
+            }
+            eprintln!("SKIP {test}: HUMAUX_REQUIRE_Q03_GATEWAY_ARMS not set (§79.2)");
+            return None;
+        }
+    };
+    let paths: Vec<PathBuf> = raw
         .split(':')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect();
-    assert_eq!(
-        arms.len(),
-        3,
-        "HUMAUX_Q03_ARM_BINARIES must name exactly three gateway executables"
-    );
-    for arm in &arms {
-        assert!(arm.is_file(), "missing gateway arm binary: {}", arm.display());
+    if paths.len() != 3 {
+        let msg = format!(
+            "HUMAUX_Q03_ARM_BINARIES must name exactly three gateway executables (got {})",
+            paths.len()
+        );
+        if required {
+            panic!("{test}: {msg}");
+        }
+        eprintln!("SKIP {test}: {msg}");
+        return None;
+    }
+    for arm in &paths {
+        if !arm.is_file() {
+            let msg = format!("missing gateway arm binary: {}", arm.display());
+            if required {
+                panic!("{test}: {msg}");
+            }
+            eprintln!("SKIP {test}: {msg}");
+            return None;
+        }
         gateway_burned_in_binary_build(arm);
     }
+    Some([paths[0].clone(), paths[1].clone(), paths[2].clone()])
+}
 
-    run_db_fixture::<Fixture, _>("g23_5_three_gateway_arms_distinct_provenance", |mut handle| {
+fn g23_5_witness_three_gateway_build_arms(arms: &[PathBuf; 3]) {
+    use humaux_retrieval::envelope::binary_builds_pairwise_distinct;
+
+    run_db_fixture::<Fixture, _>("g23_5_witness_three_gateway_build_arms", |mut handle| {
         handle.assert_gateway_login();
         let prefix = format!("q03{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
@@ -369,8 +391,7 @@ fn g23_5_three_gateway_arms_distinct_provenance() {
             let mut expected = Vec::new();
             for (idx, arm) in arms.iter().enumerate() {
                 let bind = free_address();
-                let _gateway =
-                    launch_gateway_binary(arm, &handle, &worker, bind, &fixture).await;
+                let _gateway = launch_gateway_binary(arm, &handle, &worker, bind, &fixture).await;
                 let envelope = recall(
                     bind,
                     &credential.bearer,
@@ -384,7 +405,8 @@ fn g23_5_three_gateway_arms_distinct_provenance() {
                     .to_owned();
                 let from_binary = gateway_burned_in_binary_build(arm);
                 assert_eq!(
-                    from_product, from_binary,
+                    from_product,
+                    from_binary,
                     "arm {} product/binary_build mismatch",
                     arm.display()
                 );
@@ -399,8 +421,36 @@ fn g23_5_three_gateway_arms_distinct_provenance() {
             binary_builds_pairwise_distinct(&refs),
             "G23-5 red: provenance.binary_build not pairwise distinct: {product_builds:?}"
         );
-        eprintln!(
-            "G23_5_THREE_ARM_OK expected={expected_builds:?} product={product_builds:?}"
-        );
+        eprintln!("G23_5_THREE_ARM_OK expected={expected_builds:?} product={product_builds:?}");
     });
+}
+
+/// G23-5 e2e: three Gateway **build arms** (distinct compiled `humaux-gateway` artifacts at different
+/// git refs — not three retrieval strategies or gateway/worker/reranker components). Opt-in via
+/// `HUMAUX_REQUIRE_Q03_GATEWAY_ARMS=1` and `HUMAUX_Q03_ARM_BINARIES` (targeted `q03_three_build` job).
+#[test]
+fn g23_5_three_gateway_build_arms_distinct_provenance() {
+    let Some(arms) =
+        q03_three_build_arms_or_skip("g23_5_three_gateway_build_arms_distinct_provenance")
+    else {
+        return;
+    };
+    g23_5_witness_three_gateway_build_arms(&arms);
+}
+
+#[test]
+fn g23_5_duplicate_gateway_arm_binary_build_red() {
+    let Some(arms) = q03_three_build_arms_or_skip("g23_5_duplicate_gateway_arm_binary_build_red")
+    else {
+        return;
+    };
+    let dup = [arms[0].clone(), arms[0].clone(), arms[1].clone()];
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        g23_5_witness_three_gateway_build_arms(&dup);
+    }));
+    assert!(
+        caught.is_err(),
+        "duplicate gateway build arms must hit G23-5 pairwise-distinct red via recall envelope"
+    );
+    eprintln!("G23_5_DUPLICATE_ARM_RED_OK");
 }
