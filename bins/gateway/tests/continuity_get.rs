@@ -1,17 +1,21 @@
 //! `gateway::tests::continuity_get` — Real native MCP -> Gateway -> application -> one PostgreSQL RR continuity.get
 //!   witness.
-//! Depends-on: crates=[axum, humaux-adapters, humaux-contracts, humaux-domain, humaux-protocol,
-//!   humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway)
-//!   r=[control.audit_events, control.usage_reservations, private.memory_records] w=[control.api_keys,
+//! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
+//!   humaux-infra-cell, humaux-protocol, humaux-retrieval, humaux-testkit, postgres, serde_json, sha2, time, tokio,
+//!   uuid]; services=[PostgreSQL(role_gateway)
+//!   r=[control.audit_events, control.usage_reservations, private.evidence_objects, private.memory_records] w=[control.api_keys,
 //!   control.memberships, control.tenants, control.workspaces, private.continuity_facet_evidence_links,
 //!   private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions,
 //!   private.continuity_projects] x=[private.publish_continuity_facet, private.register_continuity_project],
-//!   PostgreSQL(owner) r=[ops.model_call_ledger] w=[private.memory_records], HTTP(gateway)];
+//!   PostgreSQL(owner) r=[ops.commit_seq_seq, ops.model_call_ledger] w=[ops.outbox, private.evidence_objects,
+//!   private.memory_records, projection.stream_log], HTTP(gateway)];
 //!   env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
 //!   HUMAUX_CONTINUITY_W2_FORCE_NATIVE_PANIC]; modules=[adapters::postgres, gateway::limiter,
-//!   adapters::tests::support::operation_receipt_fixture, contracts::retrieval_config, domain::context,
-//!   domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application,
-//!   gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
+//!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
+//!   contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids,
+//!   gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, gateway::remember,
+//!   humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, protocol::edge, protocol::mcp,
+//!   protocol::mcp_catalog, retrieval::rerank]
 //! Called-by: [cargo-test]
 //! Invariants: [each test connects, seeds and tears down its own PostgreSQL fixture; no test shares state across HUMAUX_CONTINUITY_W2_* fault-injection runs]
 //! Spec: Baseline §73.5.1; ADR-0035
@@ -22,24 +26,43 @@ use std::{
     net::{Ipv6Addr, SocketAddr},
     panic::{self, AssertUnwindSafe},
     str::FromStr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use humaux_adapters::postgres::RuntimeDbPool;
-use humaux_domain::{context::ContextBudget, dataclass::DataClass, identity::VisibilityClass};
+use humaux_application::{
+    recall_read::{RerankAnswer, RerankCall, RerankLane, RerankPort},
+    retrieval_embedding_port::{
+        RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
+    },
+};
+use humaux_domain::{
+    context::ContextBudget, dataclass::DataClass, error::ErrorCode, identity::VisibilityClass,
+    ids::WorkspaceId,
+};
 use humaux_gateway::{
     bootstrap::build_gateway_guard,
     context::ContextBootstrap,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings},
     mcp_application::GatewayMcpApplication,
+    recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
+};
+use humaux_infra_cell::{
+    permit::{CallerId, CellAccessPermit, CellId},
+    resource::{IntraCellResource, IntraCellResourceRegistry, ResourceEntry},
+    transport::{IntraCellError, IntraCellHttpTransport, IntraCellRequest, IntraCellResponse},
 };
 use humaux_protocol::{
     edge::{Cidr, TrustedProxyConfig, compute_api_key_hash},
     mcp::{McpAdapter, McpHttpConfig, ToolName},
     mcp_catalog::CanonicalCatalog,
 };
+use humaux_retrieval::rerank::ModelIdentity;
 use humaux_testkit::run_db_fixture;
 use postgres::{Client, GenericClient, Transaction};
 use serde_json::{Value, json};
@@ -196,16 +219,36 @@ fn register_for(
     client.batch_execute("COMMIT").unwrap();
 }
 
-fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory: Uuid) -> Value {
-    let memory_hash: Vec<u8> = handle
+enum GoalSource {
+    Memory(Uuid),
+    Evidence(Uuid),
+}
+
+fn publish_goal(
+    client: &mut Client,
+    handle: &mut Handle,
+    project: Uuid,
+    source: GoalSource,
+) -> Value {
+    let (id, select_hash) = match source {
+        GoalSource::Memory(id) => (
+            id,
+            "SELECT sha256(convert_to(content::text,'UTF8')) FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2",
+        ),
+        GoalSource::Evidence(id) => (
+            id,
+            "SELECT payload_sha256 FROM private.evidence_objects WHERE tenant_id=$1 AND evidence_id=$2",
+        ),
+    };
+    let hash: Vec<u8> = handle
         .admin
-        .query_one(
-            "SELECT sha256(convert_to(content::text,'UTF8'))\
-             FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2",
-            &[&handle.tenant_id, &memory],
-        )
+        .query_one(select_hash, &[&handle.tenant_id, &id])
         .unwrap()
         .get(0);
+    let (memories, memory_hashes, evidence, evidence_hashes) = match source {
+        GoalSource::Memory(_) => (vec![id], vec![hash], vec![], vec![]),
+        GoalSource::Evidence(_) => (vec![], vec![], vec![id], vec![hash]),
+    };
     client.batch_execute("BEGIN").unwrap();
     set_context(
         client,
@@ -227,10 +270,10 @@ fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory:
                 &handle.principal_id,
                 &Some(handle.user_id),
                 &body,
-                &vec![memory],
-                &vec![memory_hash],
-                &Vec::<Uuid>::new(),
-                &Vec::<Vec<u8>>::new(),
+                &memories,
+                &memory_hashes,
+                &evidence,
+                &evidence_hashes,
             ],
         )
         .unwrap();
@@ -240,8 +283,8 @@ fn publish_goal(client: &mut Client, handle: &mut Handle, project: Uuid, memory:
         "facet_version": row.get::<_, i64>("facet_version"),
         "body": body,
         "body_sha256": row.get::<_, String>("body_hash"),
-        "memory_source_ids": [memory],
-        "evidence_source_ids": []
+        "memory_source_ids": memories,
+        "evidence_source_ids": evidence
     })
 }
 
@@ -820,7 +863,12 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     "native",
                 );
                 owned.track_project(project);
-                let goal = publish_goal(&mut gateway, &mut handle, project, source.memory_id);
+                let goal = publish_goal(
+                    &mut gateway,
+                    &mut handle,
+                    project,
+                    GoalSource::Memory(source.memory_id),
+                );
                 register(
                     &mut gateway,
                     &handle,
@@ -1051,6 +1099,216 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     eprintln!("continuity native cleanup secondary failure: {cleanup_error}");
                     panic::resume_unwind(original_panic);
                 }
+            }
+        },
+    );
+}
+
+#[derive(Default)]
+struct CountingContinuityTransport {
+    embed: AtomicUsize,
+    rerank: AtomicUsize,
+    qdrant: AtomicUsize,
+}
+
+impl CountingContinuityTransport {
+    fn counts(&self) -> [usize; 3] {
+        [&self.embed, &self.rerank, &self.qdrant].map(|count| count.load(Ordering::SeqCst))
+    }
+
+    fn runtime(self: &Arc<Self>) -> SemanticRecallRuntime {
+        let cell = CellId(Uuid::now_v7());
+        let caller = CallerId("continuity-fixture".into());
+        let qdrant = ResourceEntry::new(
+            "127.0.0.1",
+            6333,
+            cell,
+            vec!["127.0.0.1/32".parse().unwrap()],
+            BTreeSet::from([caller.clone()]),
+            false,
+        )
+        .unwrap();
+        let registry = IntraCellResourceRegistry::new(
+            BTreeMap::from([(IntraCellResource::QDRANT_REST, qdrant)]),
+            cell,
+            caller,
+        );
+        let model = ModelIdentity::new(
+            "fixture/rerank",
+            "v1",
+            "fixture",
+            &"a".repeat(64),
+            &"b".repeat(64),
+        )
+        .unwrap();
+        SemanticRecallRuntime::new(
+            self.clone(),
+            self.clone(),
+            registry,
+            SemanticRecallVersions {
+                embedding_version: "fixture-v1".into(),
+                dimension: 4,
+            },
+            Duration::from_secs(5),
+            Some(RerankLane::new(self.clone(), model)),
+        )
+        .unwrap()
+    }
+}
+
+#[async_trait::async_trait]
+impl RetrievalEmbeddingPort for CountingContinuityTransport {
+    async fn embed_query(
+        &self,
+        _input: RetrievalEmbeddingInput<'_>,
+    ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
+        self.embed.fetch_add(1, Ordering::SeqCst);
+        Err(ErrorCode::DependencyUnavailable)
+    }
+}
+
+#[async_trait::async_trait]
+impl RerankPort for CountingContinuityTransport {
+    async fn rerank(&self, _call: RerankCall<'_>) -> RerankAnswer {
+        self.rerank.fetch_add(1, Ordering::SeqCst);
+        RerankAnswer::Failed { class: "transport" }
+    }
+}
+
+#[async_trait::async_trait]
+impl IntraCellHttpTransport for CountingContinuityTransport {
+    async fn execute(
+        &self,
+        _permit: &CellAccessPermit,
+        _request: IntraCellRequest,
+    ) -> Result<IntraCellResponse, IntraCellError> {
+        self.qdrant.fetch_add(1, Ordering::SeqCst);
+        Err(IntraCellError::WriteDenied)
+    }
+}
+
+fn associate_fixture_evidence(owner: &mut Client, tenant: Uuid, evidence: Uuid, state: &str) {
+    owner.query_one(
+        "WITH seq AS (SELECT nextval('ops.commit_seq_seq') AS n), \
+         stream AS (INSERT INTO projection.stream_log(tenant_id,scope_kind,scope_id,domain, \
+             projection_kind,projection_version,stream_seq,commit_seq,state,settled_at) \
+             SELECT $1,'tenant',$1,'knowledge','continuity-w3','v1',n,n,$3,now() FROM seq \
+             RETURNING commit_seq) \
+         INSERT INTO ops.outbox(tenant_id,commit_seq,stream_seq,event_type,evidence_id) \
+             SELECT $1,commit_seq,commit_seq,'EVIDENCE_ACCEPTED',$2 FROM stream RETURNING commit_seq",
+        &[&tenant, &evidence, &state],
+    ).unwrap();
+}
+
+#[test]
+fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
+    run_db_fixture::<Fixture, _>(
+        "native_gateway_revalidates_direct_evidence_without_transport_calls",
+        |mut handle| {
+            let (tenant, workspace) = (handle.tenant_id, handle.workspace_id);
+            let project = Uuid::now_v7();
+            let other_workspace = handle.seed_workspace();
+            let evidence = handle.seed_workspace_visible_context_record().evidence_id;
+            associate_fixture_evidence(&mut handle.admin, tenant, evidence, "DONE");
+            let mut gateway = handle.gateway_client().unwrap();
+            register(&mut gateway, &handle, workspace, project, "direct evidence");
+            let goal = publish_goal(
+                &mut gateway,
+                &mut handle,
+                project,
+                GoalSource::Evidence(evidence),
+            );
+            let prefix = format!("ce{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let wire = format!("{prefix}.{}", "f".repeat(32));
+            let credential = handle.seed_synthetic_service_credential_and_window(
+                SyntheticCredentialScopes::ContextRead,
+                &prefix,
+                &wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+                20,
+            );
+            let transport = Arc::new(CountingContinuityTransport::default());
+            let runtime = handle.rt.block_on(handle.fresh_runtime()).unwrap();
+            let gateway = application(&handle, runtime).with_semantic_recall(transport.runtime());
+            let (address, server) = handle.rt.block_on(start(gateway));
+            let forwarded = fixture_forwarded(tenant);
+            let observed = panic::catch_unwind(AssertUnwindSafe(|| {
+                for visible_workspace in [workspace, other_workspace, workspace] {
+                    assert_eq!(handle.admin.execute(
+                        "UPDATE private.evidence_objects SET visibility_workspace_id=$3 \
+                         WHERE tenant_id=$1 AND evidence_id=$2 AND visibility_class='WORKSPACE_SHARED'",
+                        &[&tenant, &evidence, &visible_workspace],
+                    ).unwrap(), 1);
+                    let response = handle.rt.block_on(request(
+                        address,
+                        &credential.bearer,
+                        json!({"action":"get","project_id":project,"workspace_id":workspace}),
+                        forwarded,
+                    ));
+                    let expected = if visible_workspace == workspace {
+                        json!({"kind":"GOAL","mode":"SOURCE_BACKED","status":"CURRENT","current":goal})
+                    } else {
+                        json!({"kind":"GOAL","mode":"SOURCE_BACKED","status":"STALE",
+                            "diagnostic_code":"VISIBILITY_REVALIDATION_FAILED"})
+                    };
+                    assert_continuity_result(&response, project, expected);
+                }
+                associate_fixture_evidence(&mut handle.admin, tenant, evidence, "TOMBSTONED");
+                handle.rt.block_on(assert_stale_source(
+                    address,
+                    &credential.bearer,
+                    forwarded,
+                    project,
+                    workspace,
+                    "SOURCE_REVALIDATION_FAILED",
+                ));
+                assert_eq!(
+                    transport.counts(),
+                    [0, 0, 0],
+                    "embedding, rerank and Qdrant calls"
+                );
+                eprintln!(
+                    "W3_DIRECT_EVIDENCE current -> visibility stale -> same version -> source stale; embedding=0 rerank=0 qdrant=0"
+                );
+                handle.rt.block_on(async {
+                    assert!(
+                        transport
+                            .embed_query(RetrievalEmbeddingInput {
+                                authorization: &handle.auth,
+                                workspace_id: WorkspaceId(workspace),
+                                request_id: Uuid::now_v7(),
+                                logical_call_id: Uuid::now_v7(),
+                                attempt_no: 1,
+                                profile_fingerprint: "fixture",
+                                dimension: 4,
+                                query: "fixture",
+                                deadline_unix_ms: 0,
+                            })
+                            .await
+                            .is_err()
+                    );
+                    assert!(matches!(
+                        transport
+                            .rerank(RerankCall {
+                                call_id: Uuid::now_v7(),
+                                query: "fixture",
+                                documents: &[],
+                                max_len: 1,
+                            })
+                            .await,
+                        RerankAnswer::Failed { class: "transport" }
+                    ));
+                });
+                assert_eq!(
+                    transport.counts(),
+                    [1, 1, 0],
+                    "synthetic transport calibration"
+                );
+                eprintln!("W3_TRANSPORT_CALIBRATION embedding=1 rerank=1");
+            }));
+            handle.rt.block_on(stop_server(server)).unwrap();
+            if let Err(error) = observed {
+                panic::resume_unwind(error);
             }
         },
     );
