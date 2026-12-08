@@ -10,3 +10,48 @@ fixture = "crates/adapters/tests/stream_repo.rs::deployed_state_check_mirrors_pr
 migrations = ["0345_document_version_read.sql"]
 rust = "crates/domain/src/lifecycle_types.rs::SubjectKind::as_str"
 fixture = "crates/adapters/tests/subject_registry_rls.rs::subject_checks_match_domain_enums"
+
+[contract."private.document_receipts/@ingest_channel"]
+migrations = ["0345_document_version_read.sql"]
+rust = "crates/domain/src/document.rs::IngestChannel::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_receipts/@received_payload_kind"]
+migrations = ["0345_document_version_read.sql"]
+rust = "crates/domain/src/document.rs::ReceivedPayloadKind::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_receipts/@coverage"]
+migrations = ["0345_document_version_read.sql"]
+rust = "crates/domain/src/document.rs::Coverage::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_receipts/@attribution_mode"]
+migrations = ["0345_document_version_read.sql"]
+rust = "crates/domain/src/document.rs::AttributionMode::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_nodes/document_nodes_kind_check"]
+migrations = ["0348_document_storage.sql"]
+rust = "crates/domain/src/document.rs::NodeKind::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_nodes/document_nodes_derivation_check"]
+migrations = ["0348_document_storage.sql"]
+rust = "crates/domain/src/document.rs::Derivation::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_state/document_state_scope_kind_check"]
+migrations = ["0348_document_storage.sql"]
+rust = "crates/domain/src/document.rs::ScopeKind::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_state/document_state_authority_state_check"]
+migrations = ["0348_document_storage.sql"]
+rust = "crates/domain/src/document.rs::AuthorityState::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.document_adoptions/document_adoptions_scope_kind_check"]
+migrations = ["0348_document_storage.sql"]
+rust = "crates/domain/src/document.rs::ScopeKind::as_str"
+fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"

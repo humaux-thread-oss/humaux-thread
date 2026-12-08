@@ -1,0 +1,27 @@
+migration_id = "0348_document_storage"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.document_nodes') IS NOT NULL
+   AND to_regclass('private.document_state') IS NULL
+   AND NOT EXISTS (
+      SELECT FROM private.subjects source JOIN private.subjects target
+        ON (target.tenant_id, target.subject_id) = (source.tenant_id, source.merged_into)
+      WHERE target.kind = 'DOCUMENT'
+   )
+"""
+
+postcheck = """
+SELECT count(*) = 3 AND bool_and(relrowsecurity AND relforcerowsecurity
+   AND has_table_privilege('role_gateway', oid, 'SELECT')
+   AND NOT has_table_privilege('role_gateway', oid, 'INSERT, UPDATE, DELETE'))
+   AND to_regclass('private.document_extractions_one_published') IS NOT NULL
+   AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'memory_source_spans_provenance'
+               AND conrelid = 'private.memory_source_spans'::regclass AND condeferred AND convalidated)
+FROM pg_class
+WHERE oid IN ('private.document_state'::regclass, 'private.document_adoptions'::regclass,
+              'private.memory_source_spans'::regclass)
+"""
+
+rollback_or_forward_fix = "Forward-fix after rows exist. Preserve version, extraction, receipt and adoption identities; do not restore the 0345 reader once unpublished extractions exist."
+backup_restore_requirement = "Include document state, adoption audit and memory source spans with their Evidence, Memory, project and version parents. Temporary originals remain excluded."

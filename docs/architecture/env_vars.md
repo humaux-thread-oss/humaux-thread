@@ -6658,6 +6658,7 @@ modules:
 - `adapters::tests::credential_grants`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
+- `adapters::tests::document_storage`
 - `adapters::tests::email_outbox`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::evidence_sources`

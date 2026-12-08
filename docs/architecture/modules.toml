@@ -988,16 +988,20 @@ files = [
   "crates/adapters/src/object_store/mod.rs",
   "crates/adapters/src/s3.rs",
   "crates/application/src/document_read.rs",
+  "crates/domain/src/document.rs",
 ]
 kind = "core"
 legacy_m = ["M17"]
 owned_tables = [
   "private.artifact_parts",
   "private.artifacts",
+  "private.document_adoptions",
   "private.document_extractions",
   "private.document_nodes",
   "private.document_receipts",
+  "private.document_state",
   "private.document_versions",
+  "private.memory_source_spans",
 ]
 may_depend_on = [
   "contract_kernel",
@@ -1005,6 +1009,7 @@ may_depend_on = [
   "identity_access",
   "knowledge_lifecycle",
   "provider_execution",
+  "work_attribution",
 ]
 
 [[module]]
@@ -2676,6 +2681,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 [[shared_file]]
 path = "crates/adapters/tests/stream_repo.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/document_storage.rs"
+contexts = ["document_acquisition", "identity_access", "knowledge_lifecycle", "work_attribution"]
 
 [[shared_file]]
 path = "crates/adapters/tests/subject_registry_rls.rs"

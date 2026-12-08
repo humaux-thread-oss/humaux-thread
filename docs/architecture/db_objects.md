@@ -11214,6 +11214,22 @@ written by:
 
 executed by:
 
+### `private.clear_erased_document_head`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0348_document_storage
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.clear_evidence_erasure_payload`
 - kind: function
 - owner: role_migration_owner
@@ -12357,6 +12373,38 @@ executed by:
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 
+### `private.document_adoptions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0348_document_storage
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, basis_evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, document_id, version_id -> private.document_versions (NOT NULL)
+- fk: tenant_id, scope_project_id -> private.continuity_projects (NULL)
+
+read by:
+- (no process): `adapters::tests::document_storage`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.document_extractions`
 - kind: table
 - owner: role_migration_owner
@@ -12417,6 +12465,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::document_repo`
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::retrieve`
@@ -12452,11 +12501,59 @@ foreign keys (outgoing):
 - fk: tenant_id, evidence_id -> private.document_versions (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_state`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0348_document_storage
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, document_id, document_kind -> private.subjects (NOT NULL)
+- fk: tenant_id, document_id, head_version_id -> private.document_versions (NULL)
+- fk: tenant_id, scope_project_id -> private.continuity_projects (NULL)
+
+read by:
+- (no process): `adapters::tests::document_storage`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `private.document_version_identity`
+- kind: function
+- owner: postgres
+- RLS: —
+- FORCE: —
+- created in: 0348_document_storage
+
+grants (runtime roles):
+
+read by:
+
+written by:
 
 executed by:
 
@@ -14803,6 +14900,37 @@ written by:
 
 executed by:
 
+### `private.memory_source_spans`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0348_document_storage
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: memory_id, evidence_id, evidence_role -> private.memory_evidence (NOT NULL)
+- fk: tenant_id, evidence_id, extraction_id -> private.document_extractions (NOT NULL)
+- fk: tenant_id, memory_id -> private.memory_records (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.memory_subject_mentions`
 - kind: table
 - owner: role_migration_owner
@@ -15740,6 +15868,21 @@ executed by:
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
+### `private.reject_document_history_update`
+- kind: function
+- owner: postgres
+- RLS: —
+- FORCE: —
+- created in: 0348_document_storage
+
+grants (runtime roles):
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.reject_memory_affect_update`
 - kind: function
 - owner: role_migration_owner
@@ -16396,8 +16539,10 @@ grants (runtime roles):
 foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 - fk: tenant_id, merged_into -> private.subjects (NULL)
+- fk: tenant_id, merged_into, merge_target_must_be_mergeable -> private.subjects (NULL)
 
 read by:
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -16440,6 +16585,22 @@ written by:
 - process(humaux-maintenance): `adapters::subject_repo`
 - process(humaux-private-worker): `adapters::subject_repo`
 - process(humaux-retrieval-worker): `adapters::subject_repo`
+
+executed by:
+
+### `private.sync_document_receipt_visibility`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0348_document_storage
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 

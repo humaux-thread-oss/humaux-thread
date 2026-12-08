@@ -42,6 +42,7 @@ impl DocumentVersionReadPort for RuntimeDbPool {
                      ON (evidence.tenant_id, evidence.evidence_id) = (version.tenant_id, version.receipt_evidence_id)
                    JOIN private.document_extractions AS extraction
                      ON (extraction.tenant_id, extraction.receipt_evidence_id) = (version.tenant_id, version.receipt_evidence_id)
+                    AND extraction.published
                    JOIN LATERAL (
                      SELECT sum(octet_length(node.body)) AS bytes
                      FROM private.document_nodes AS node

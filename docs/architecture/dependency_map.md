@@ -944,9 +944,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
+- reads `private.document_adoptions`
 - reads `private.document_extractions`
 - reads `private.document_nodes`
 - reads `private.document_receipts`
+- reads `private.document_state`
 - reads `private.document_versions`
 - reads `private.event_identity`
 - reads `private.events`
@@ -970,6 +972,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_rollup_sources`
 - reads `private.memory_rollup_subjects`
 - reads `private.memory_rollups`
+- reads `private.memory_source_spans`
 - reads `private.memory_subject_mentions`
 - reads `private.memory_subject_presence`
 - reads `private.memory_subject_visibility_ok`
@@ -4209,9 +4212,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
+- reads `private.document_adoptions`
 - reads `private.document_extractions`
 - reads `private.document_nodes`
 - reads `private.document_receipts`
+- reads `private.document_state`
 - reads `private.document_versions`
 - reads `private.event_identity`
 - reads `private.events`
@@ -4235,6 +4240,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_rollup_sources`
 - reads `private.memory_rollup_subjects`
 - reads `private.memory_rollups`
+- reads `private.memory_source_spans`
 - reads `private.memory_subject_mentions`
 - reads `private.memory_subject_presence`
 - reads `private.memory_subject_visibility_ok`
@@ -11902,6 +11908,16 @@ executed by:
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 
+### `private.document_adoptions`
+read by:
+- (no process): `adapters::tests::document_storage`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.document_extractions`
 read by:
 - (no process): `adapters::document_repo`
@@ -11921,6 +11937,7 @@ executed by:
 ### `private.document_nodes`
 read by:
 - (no process): `adapters::document_repo`
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::retrieve`
@@ -11936,11 +11953,22 @@ executed by:
 
 ### `private.document_receipts`
 read by:
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_state`
+read by:
+- (no process): `adapters::tests::document_storage`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
 
 executed by:
 
@@ -13397,6 +13425,15 @@ written by:
 
 executed by:
 
+### `private.memory_source_spans`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.memory_subject_mentions`
 read by:
 - (no process): `adapters::tests::memory_subjects_link`
@@ -14129,6 +14166,7 @@ executed by:
 
 ### `private.subjects`
 read by:
+- (no process): `adapters::tests::document_storage`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -15875,6 +15913,7 @@ executed by:
 - `adapters::tests::cost_repo`
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
+- `adapters::tests::document_storage`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::evidence_sources_dedupe`
@@ -16972,6 +17011,7 @@ modules naming it:
 - `adapters::tests::cost_repo`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
+- `adapters::tests::document_storage`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::evidence_sources`
@@ -17955,6 +17995,7 @@ modules naming it:
 - `adapters::tests::credential_grants`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
+- `adapters::tests::document_storage`
 - `adapters::tests::email_outbox`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
@@ -18192,6 +18233,7 @@ modules naming it:
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
+- `adapters::tests::document_storage`
 - `adapters::tests::email_outbox`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
@@ -23075,6 +23117,15 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/distill_dispatch_v2.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/document_storage.rs`
 db-bound (default run): yes
 
 services (computed):
