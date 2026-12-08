@@ -993,7 +993,9 @@ files = [
 kind = "core"
 legacy_m = ["M17"]
 owned_tables = [
+  "control.reasoning_capability_probes",
   "private.artifact_parts",
+  "private.artifact_poison",
   "private.artifacts",
   "private.document_adoptions",
   "private.document_extractions",
@@ -1002,6 +1004,7 @@ owned_tables = [
   "private.document_state",
   "private.document_versions",
   "private.memory_source_spans",
+  "private.upload_sessions",
 ]
 may_depend_on = [
   "contract_kernel",

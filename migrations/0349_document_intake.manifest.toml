@@ -1,0 +1,27 @@
+migration_id = "0349_document_intake"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.document_state') IS NOT NULL
+   AND to_regclass('private.upload_sessions') IS NULL
+   AND to_regclass('private.artifact_parts') IS NOT NULL
+   AND EXISTS (SELECT FROM information_schema.columns
+               WHERE (table_schema, table_name, column_name) = ('private', 'artifacts', 'object_locator')
+                 AND is_nullable = 'YES')
+"""
+
+postcheck = """
+SELECT count(*) = 3 AND bool_and(relpersistence = 'p' AND relrowsecurity AND relforcerowsecurity)
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = to_regclass('private.upload_sessions')
+               AND tgname = 'upload_session_identity' AND tgenabled = 'O')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('private.artifact_parts')
+               AND conname = 'artifact_parts_retired' AND NOT convalidated)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('control.egress_policies')
+               AND conname = 'raw_egress_consent_receipt' AND convalidated)
+FROM pg_class
+WHERE oid IN (to_regclass('private.upload_sessions'), to_regclass('private.artifact_poison'),
+              to_regclass('control.reasoning_capability_probes'))
+"""
+
+rollback_or_forward_fix = "Forward-fix; preserve upload identities/deadlines and legacy artifact_parts read and erasure compatibility. A physical removal of legacy rows is a separate Owner decision."
+backup_restore_requirement = "M23 excludes live upload, poison and probe state. Preserve existing artifact_parts in place on schema upgrade; keep the inherited M23 exclusion. Restore document knowledge via the existing 0345/0348 catalog entries."

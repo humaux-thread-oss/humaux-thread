@@ -2036,7 +2036,7 @@ fn claim_prefers_tenant_holding_fewest_slots() {
 
 /// T23 — §78.2 / ADR-0058 D-M (main-line ruling 2026-10-02 10:35, test 4): the three LIVE
 /// capability CHECKs (0048, 0128 x2, widened by 0195 and 0206) hold exactly
-/// `ReasoningCapability::ALL`. Fault: skip 0206 (run against a database where it is not applied) →
+/// `ReasoningCapability::ALL` plus the M17-4b BYOK input capabilities for user profiles. Fault: skip 0206 (run against a database where it is not applied) →
 /// the CHECKs lack JSON_OBJECT (ADR-0060 research amendment 2).
 #[test]
 fn reasoning_capability_checks_match_the_rust_closed_set() {
@@ -2078,7 +2078,14 @@ fn reasoning_capability_checks_match_the_rust_closed_set() {
                     .step_by(2)
                     .map(str::to_owned)
                     .collect();
-                assert_eq!(db, rust, "{table}.{constraint}: {def}");
+                let mut expected = rust.clone();
+                if table == "control.user_reasoning_profiles" {
+                    expected.extend(
+                        humaux_domain::source::UploadInputCapability::ALL
+                            .map(|c| c.as_str().to_owned()),
+                    );
+                }
+                assert_eq!(db, expected, "{table}.{constraint}: {def}");
             }
         },
     );

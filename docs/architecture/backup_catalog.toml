@@ -367,6 +367,12 @@ owner = "M04"
 basis = "M04:55; D1 principle"
 reason = "billing, quota, entitlement or referral state; Creem and the plan values file rebuild it (D1)"
 
+["control.reasoning_capability_probes"]
+class = "EXCLUDED"
+owner = "M17"
+basis = "M17:212; D1 principle"
+reason = "Rerunnable diagnostics for a specific live model binding and adapter."
+
 ["control.reasoning_credential_bindings"]
 class = "EXCLUDED"
 owner = "M15"
@@ -889,6 +895,12 @@ owner = "M17"
 basis = "M17:211; D1 principle"
 reason = "binary-object pointer and parse manifest; the bytes are not exported (D1 images/binaries)"
 
+["private.artifact_poison"]
+class = "EXCLUDED"
+owner = "M17"
+basis = "M17:212; D1 principle"
+reason = "Temporary parser failure record scoped to one live upload."
+
 ["private.artifacts"]
 class = "EXCLUDED"
 owner = "M17"
@@ -1248,6 +1260,12 @@ class = "EXCLUDED"
 owner = "M14"
 basis = "M14:127; D1 principle"
 reason = "task-epoch authorization grant; re-issued by the task request or tenant policy"
+
+["private.upload_sessions"]
+class = "EXCLUDED"
+owner = "M17"
+basis = "M17:212; D1 principle"
+reason = "Temporary originals and their live session identity are outside the knowledge export."
 
 ["private.worktree_overlays"]
 class = "EXCLUDED"

@@ -186,6 +186,66 @@ pub enum EventKindRule {
     OneOf(&'static [IngestEventKind]),
 }
 
+/// Server-classified upload media (ADR-0115 D-E), persisted by the document intake repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadMediaKind {
+    Image,
+    Pdf,
+    Docx,
+    Pptx,
+    Xlsx,
+    Email,
+    Audio,
+    Zip,
+    Markdown,
+    Text,
+}
+
+impl UploadMediaKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "IMAGE",
+            Self::Pdf => "PDF",
+            Self::Docx => "DOCX",
+            Self::Pptx => "PPTX",
+            Self::Xlsx => "XLSX",
+            Self::Email => "EMAIL",
+            Self::Audio => "AUDIO",
+            Self::Zip => "ZIP",
+            Self::Markdown => "MARKDOWN",
+            Self::Text => "TEXT",
+        }
+    }
+
+    /// G-M17-7: refuse a shared screenshot before the session leaves quarantine.
+    pub fn check_visibility(self, visibility: VisibilityClass) -> Result<(), ErrorCode> {
+        match (self, visibility) {
+            (Self::Image, VisibilityClass::WorkspaceShared | VisibilityClass::TenantShared) => {
+                Err(ErrorCode::InvalidInput)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Additional BYOK input capabilities on user profiles (ADR-0116 D-A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadInputCapability {
+    AudioIn,
+    PdfIn,
+}
+
+impl UploadInputCapability {
+    pub const ALL: [Self; 2] = [Self::AudioIn, Self::PdfIn];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AudioIn => "AUDIO_IN",
+            Self::PdfIn => "PDF_IN",
+        }
+    }
+}
+
 /// How a source kind constrains the requested visibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityRule {
