@@ -11,7 +11,8 @@
 //!   private.memory_records, projection.stream_log], HTTP(gateway)];
 //!   env=[HUMAUX_CONTINUITY_W2_FORCE_NATIVE_CLEANUP_FAILURE,
 //!   HUMAUX_CONTINUITY_W2_FORCE_NATIVE_PANIC]; modules=[adapters::postgres, gateway::limiter,
-//!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
+//!   adapters::qdrant, adapters::tests::support::operation_receipt_fixture, application::recall_read,
+//!   application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids,
 //!   gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, gateway::remember,
 //!   humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, protocol::edge, protocol::mcp,
@@ -33,7 +34,10 @@ use std::{
     time::Duration,
 };
 
-use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_adapters::{
+    postgres::RuntimeDbPool,
+    qdrant::{self, QdrantTransportError, VisibleCountFilter},
+};
 use humaux_application::{
     recall_read::{RerankAnswer, RerankCall, RerankLane, RerankPort},
     retrieval_embedding_port::{
@@ -53,8 +57,8 @@ use humaux_gateway::{
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
 };
 use humaux_infra_cell::{
-    permit::{CallerId, CellAccessPermit, CellId},
-    resource::{IntraCellResource, IntraCellResourceRegistry, ResourceEntry},
+    permit::{CallerId, CellAccessPermit, CellId, authorize_cell_access},
+    resource::{CellAccessMode, IntraCellResource, IntraCellResourceRegistry, ResourceEntry},
     transport::{IntraCellError, IntraCellHttpTransport, IntraCellRequest, IntraCellResponse},
 };
 use humaux_protocol::{
@@ -1116,7 +1120,7 @@ impl CountingContinuityTransport {
         [&self.embed, &self.rerank, &self.qdrant].map(|count| count.load(Ordering::SeqCst))
     }
 
-    fn runtime(self: &Arc<Self>) -> SemanticRecallRuntime {
+    fn qdrant_registry() -> IntraCellResourceRegistry {
         let cell = CellId(Uuid::now_v7());
         let caller = CallerId("continuity-fixture".into());
         let qdrant = ResourceEntry::new(
@@ -1127,12 +1131,16 @@ impl CountingContinuityTransport {
             BTreeSet::from([caller.clone()]),
             false,
         )
-        .unwrap();
-        let registry = IntraCellResourceRegistry::new(
+        .unwrap()
+        .with_access_mode(CellAccessMode::QdrantReadOnly);
+        IntraCellResourceRegistry::new(
             BTreeMap::from([(IntraCellResource::QDRANT_REST, qdrant)]),
             cell,
             caller,
-        );
+        )
+    }
+
+    fn runtime(self: &Arc<Self>, registry: &IntraCellResourceRegistry) -> SemanticRecallRuntime {
         let model = ModelIdentity::new(
             "fixture/rerank",
             "v1",
@@ -1144,7 +1152,7 @@ impl CountingContinuityTransport {
         SemanticRecallRuntime::new(
             self.clone(),
             self.clone(),
-            registry,
+            registry.clone(),
             SemanticRecallVersions {
                 embedding_version: "fixture-v1".into(),
                 dimension: 4,
@@ -1200,7 +1208,11 @@ fn associate_fixture_evidence(owner: &mut Client, tenant: Uuid, evidence: Uuid, 
     ).unwrap();
 }
 
-fn assert_transport_calibration(handle: &Handle, transport: &CountingContinuityTransport) {
+fn assert_transport_calibration(
+    handle: &Handle,
+    transport: &CountingContinuityTransport,
+    registry: &IntraCellResourceRegistry,
+) {
     handle.rt.block_on(async {
         assert!(
             transport
@@ -1229,13 +1241,29 @@ fn assert_transport_calibration(handle: &Handle, transport: &CountingContinuityT
                 .await,
             RerankAnswer::Failed { class: "transport" }
         ));
+        let permit = authorize_cell_access(
+            registry,
+            IntraCellResource::QDRANT_REST,
+            Duration::from_secs(5),
+        )
+        .expect("the fixture Qdrant registry authorizes the read");
+        let filter = VisibleCountFilter::family_probe(
+            &handle.auth,
+            WorkspaceId(handle.workspace_id),
+            "fixture-v1",
+        )
+        .expect("fixture projection version");
+        assert_eq!(
+            qdrant::count_visible(transport, &permit, "continuity_fixture", &filter, &[]).await,
+            Err(QdrantTransportError::Transport(IntraCellError::WriteDenied))
+        );
     });
     assert_eq!(
         transport.counts(),
-        [1, 1, 0],
+        [1, 1, 1],
         "synthetic transport calibration"
     );
-    eprintln!("W3_TRANSPORT_CALIBRATION embedding=1 rerank=1");
+    eprintln!("W3_TRANSPORT_CALIBRATION embedding=1 rerank=1 qdrant=1");
 }
 
 #[test]
@@ -1266,8 +1294,10 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                 20,
             );
             let transport = Arc::new(CountingContinuityTransport::default());
+            let registry = CountingContinuityTransport::qdrant_registry();
             let runtime = handle.rt.block_on(handle.fresh_runtime()).unwrap();
-            let gateway = application(&handle, runtime).with_semantic_recall(transport.runtime());
+            let gateway =
+                application(&handle, runtime).with_semantic_recall(transport.runtime(&registry));
             let (address, server) = handle.rt.block_on(start(gateway));
             let forwarded = fixture_forwarded(tenant);
             let observed = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1308,7 +1338,7 @@ fn native_gateway_revalidates_direct_evidence_without_transport_calls() {
                 eprintln!(
                     "W3_DIRECT_EVIDENCE current -> visibility stale -> same version -> source stale; embedding=0 rerank=0 qdrant=0"
                 );
-                assert_transport_calibration(&handle, &transport);
+                assert_transport_calibration(&handle, &transport, &registry);
             }));
             handle.rt.block_on(stop_server(server)).unwrap();
             if let Err(error) = observed {
