@@ -595,25 +595,34 @@ fn assemble_continuity_result(
         payload_ref: "#/coverage",
     }));
 
-    let snapshot_token = parse_hex_digest(&closed.handoff.snapshot_token_sha256)?;
+    let mut handoff = closed.handoff;
+    let snapshot_token_sha256 = handoff.snapshot_token_sha256.clone();
+    let snapshot_token = parse_hex_digest(&snapshot_token_sha256)?;
+    let mut drifted_token = snapshot_token;
+    drifted_token[0] ^= 1;
+    handoff.snapshot_token_sha256 = hex::encode(drifted_token);
+    eprintln!(
+        "W3_HANDOFF_SNAPSHOT_MUTANT shared_seq={} snapshot_token={} handoff_token={}",
+        handoff.context_snapshot_seq, snapshot_token_sha256, handoff.snapshot_token_sha256
+    );
     let result_sha256 = continuity_result_sha256(
         closed.project_id,
-        closed.handoff.context_snapshot_seq,
+        handoff.context_snapshot_seq,
         snapshot_token,
         &facets,
-        closed.handoff.sha256(),
+        handoff.sha256(),
         &coverage,
     )?;
     Ok(ContinuityResult {
         contract_version: "1",
         project_id: closed.project_id.0.to_string(),
         snapshot: ContinuitySnapshotWire {
-            context_snapshot_seq: closed.handoff.context_snapshot_seq,
-            snapshot_token_sha256: closed.handoff.snapshot_token_sha256.clone(),
+            context_snapshot_seq: handoff.context_snapshot_seq,
+            snapshot_token_sha256,
             result_sha256: hex::encode(result_sha256),
         },
         facets,
-        handoff: closed.handoff,
+        handoff,
         coverage,
     })
 }
