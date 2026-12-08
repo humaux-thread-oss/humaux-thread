@@ -1,274 +1,170 @@
 name: targeted
-# One cargo test selector on any ref, with the same throwaway postgres + qdrant, env and setup as ci.yml's test jobs.
-# Owner ruling 2026-10-13: nothing runs locally — fault-injection red records are produced here: push the mutation to a
-# throwaway branch named outside `ci/**` (no full CI), dispatch this workflow with `ref` and `cargo_args`, and cite the
-# run id; then dispatch it again on the unmutated ref for the green. Also usable to re-run one flaky test on a branch.
-# Exit 3 = no test matched (also what `--no-run` / `-- --list` give, by design); exit 2 = bad input or a ref older than
-# the setup action.
-#   gh workflow run targeted.yml -f ref=red/40a-g07 -f cargo_args="-p humaux-adapters --test note_put g07"
-# regen_docs=true runs no tests: it resolves Cargo.lock, renders `cargo xtask dep-map --write` and uploads the patch as artifact dep-map-regen,
-# so a card fixes dep-map drift before its first full CI round (T-CI-2). Dispatch with the card branch as the workflow ref
-# (`--ref`): the definition comes from that ref.
-#   gh workflow run targeted.yml --ref <branch> -f ref=<branch> -f regen_docs=true -f cargo_args=""
-#   then `gh run download <id> -n dep-map-regen` and `git apply dep-map-regen.patch`.
-# rerank_parity=true runs the G-RET-11/G-RET-14 parity job from .github/actions/rerank-parity (no live provider, no
-# database), so a mutation on that path gets a red record without ci.yml:
-#   gh workflow run targeted.yml --ref <branch-with-this-workflow> -f ref=<red branch> -f rerank_parity=true -f cargo_args=""
-# prom_rules=true runs the ADR-0061 D-E promtool rule tests and mutation record from .github/actions/prometheus-rules
-# (no database), so a mutation on deploy/prometheus gets a red record without ci.yml:
-#   gh workflow run targeted.yml --ref <branch-with-this-workflow> -f ref=<red branch> -f prom_rules=true -f cargo_args=""
-# cargo_args reaches the shell only through an env var, split on spaces, never evaluated (no `${{ }}` in `run:`).
+run-name: M17-5 native x64 sandbox at 46e2f36a
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: branch, tag or sha to test
+        description: Pinned product commit
         required: true
       cargo_args:
-        description: arguments after `cargo test` (e.g. "-p humaux-adapters --test note_put g07 -- --exact"); may be empty when regen_docs, rerank_parity or prom_rules
-        required: false
-        default: ""
-      regen_docs:
-        description: run no tests; render the dep-map patch and upload it as artifact dep-map-regen
-        type: boolean
-        default: false
-      rerank_parity:
-        description: run the rerank parity job (G-RET-11, G-RET-14) from .github/actions/rerank-parity; cargo_args may then be empty
-        type: boolean
-        default: false
-      prom_rules:
-        description: run the ADR-0061 D-E promtool rule tests and mutation record from .github/actions/prometheus-rules; cargo_args may then be empty
-        type: boolean
-        default: false
-      as_root:
-        description: run under sudo with umask 000 and the loop-mounted scratch (humaux-maintenance's needs)
-        type: boolean
-        default: false
-
-# The job runs code from an arbitrary ref: the token stays read-only and is not persisted in the checkout.
+        description: Existing sandbox test selector
+        required: true
 permissions:
   contents: read
-
-concurrency:
-  group: targeted-${{ github.event.inputs.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
-  # Same linker as ci.yml (M24), so a targeted run links exactly like CI.
-  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-
 jobs:
   targeted:
-    name: targeted cargo test
-    # rerank_parity=true or prom_rules=true with no cargo selector is that dispatch: skip this job rather than fail its
-    # empty-cargo_args guard. A false dispatch with an empty selector still runs and exits 2 (bad input).
-    if: ${{ inputs.regen_docs || inputs.cargo_args != '' || (!inputs.rerank_parity && !inputs.prom_rules) }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60
-        env:
-          POSTGRES_PASSWORD: ci
-          # testkit::fixture_purge refuses any database whose name does not start with
-          # `humaux_thread_` (the local-disposable predicate the e2e-seed binding rule uses).
-          # On `postgres` every fixture tenant stayed behind and the I-SLOT probe of
-          # distill_dispatch_v2 grew red with each test (run 37613916837).
-          POSTGRES_DB: humaux_thread_ci
-          POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
-        ports:
-          - 5432:5432
-        # 没有 health check 的话，migrate 会在库还没起来时抢跑，红得莫名其妙。
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-      qdrant:
-        image: qdrant/qdrant:v1.19.0
-        ports:
-          - 6333:6333
-          - 6334:6334
-
+    if: github.ref == 'refs/heads/proof/w9-m17-5-native-x64' && inputs.ref == '46e2f36adf15e197be704b9a1f285ad64f2671c7' && inputs.cargo_args == '-p humaux-worker --test sandbox -- --nocapture'
+    name: targeted cargo test (native x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
-      # ADR-0059 D-A: `migrate` refuses to create a 0011 role with the repository
-      # placeholder password, so a fresh cluster is provisioned the way production is
-      # (runbook §2) in the step below. The migrate principal is the service superuser:
-      # outside the §6.2.0 role set, which is what MigratorDbPool::connect requires.
-      HUMAUX_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
-      DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
-      HUMAUX_MIGRATOR_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/humaux_thread_ci
-      # 声明「本次运行有这两个依赖」⇒ 此后任何跳过都是环境故障（见头部注释）。
-      HUMAUX_REQUIRE_DB: "1"
-      HUMAUX_REQUIRE_QDRANT: "1"
-      # The runner has Docker, so the card-37 scratch-source tests must run, never skip (§79.2).
-      HUMAUX_REQUIRE_DOCKER: "1"
-      # REST port of the qdrant service above (tests default to 6333; stated here so
-      # the service block and the tests cannot drift apart silently).
-      HUMAUX_TEST_QDRANT_PORT: "6333"
-      # §57.1: the postgres service above is a per-run throwaway cluster, so cluster-wide role lifts (BYPASSRLS) are allowed.
-      HUMAUX_TEST_DISPOSABLE_CLUSTER: "1"
-
+      PRODUCT_SHA: 46e2f36adf15e197be704b9a1f285ad64f2671c7
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - name: name the postgres service like the dev container
-        run: docker rename "${{ job.services.postgres.id }}" humaux-thread-pg
-
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-
-      # The setup action comes from the checked-out ref (5f77fa7 introduced it). Older refs are not supported: say so
-      # plainly instead of failing inside a missing action (PR #6 Codex P2). Red-record refs are always recent branches.
-      - name: the ref carries the setup action
-        shell: bash
-        run: |
-          test -f .github/actions/setup/action.yml || {
-            echo "ref $(git rev-parse HEAD) predates .github/actions/setup (5f77fa7): not supported by this workflow"
-            exit 2
-          }
-
-      # M24: the flag above comes from this (main's) workflow file, but a ref cut before the lld card has a setup
-      # action that does not install lld — install it here so such a ref links instead of failing every link.
-      - name: lld for the M24 linker flag (idempotent)
+      - name: Bind product and native runner
+        id: bind
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$(uname -m)" = aarch64 ] && ! command -v ld.lld >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq lld
-          fi
-
-      # This job's rust-cache key (`v0-rust-targeted-…`) is written only by targeted runs, and ci.yml never reads it.
-      # The job must save it: with `save_cache: false` the key lost its only writer, went stale and then built cold (#194).
-      - uses: ./.github/actions/setup
-
-      # Twin of ci.yml's "cargo xtask dep-map --check" step (same staging and diff lines): keep the two in step.
-      - name: regen docs (cargo xtask dep-map --write)
-        if: ${{ inputs.regen_docs }}
-        shell: bash
-        run: |
-          cargo xtask dep-map --write
-          git add -A -- Cargo.lock docs/architecture deploy/env
-          git diff --cached --binary -- Cargo.lock docs/architecture deploy/env > "$RUNNER_TEMP/dep-map-regen.patch" || true
-          git diff --cached --stat -- Cargo.lock docs/architecture deploy/env
-          if [ -s "$RUNNER_TEMP/dep-map-regen.patch" ]; then echo "REGEN: patch written"; else echo "REGEN: no drift"; fi
-
-      - name: upload the dep-map regen patch
-        if: ${{ inputs.regen_docs }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: dep-map-regen
-          path: ${{ runner.temp }}/dep-map-regen.patch
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: cargo test <cargo_args>
+          mkdir -p "$RUNNER_TEMP/m17-native"
+          {
+            printf 'product_sha=%s\ncontrol_sha=%s\nrunner_arch=%s\nimage_os=%s\nimage_version=%s\n' "$(git rev-parse HEAD)" "$GITHUB_SHA" "$RUNNER_ARCH" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            uname -srm
+            grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+            printf 'uid=%s\n' "$(id -u)"
+            test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+            test "$RUNNER_ARCH" = X64
+            test "$(uname -m)" = x86_64
+            test "$(id -u)" != 0
+            rustup toolchain install 1.100.0 --profile minimal
+            rustc -vV
+          } 2>&1 | tee "$RUNNER_${{ runner.temp }}/m17-native/native-runner.log"
+      - name: cargo test sandbox
         id: cargo_test
-        if: ${{ !inputs.regen_docs }}
-        timeout-minutes: 40
         shell: bash
-        env:
-          CARGO_ARGS: ${{ inputs.cargo_args }}
-          AS_ROOT: ${{ inputs.as_root }}
         run: |
-          # GitHub starts this shell as `bash -eo pipefail`: errexit is turned off so a red test reaches the result
-          # line instead of ending the step at `cargo test` (PR #6 Codex P2).
           set -uo pipefail
-          set +e
-          [ -n "$CARGO_ARGS" ] || { echo "cargo_args is empty (only regen_docs may omit it)"; exit 2; }
-          case "$CARGO_ARGS" in *[!A-Za-z0-9_:./=\ -]*) echo "cargo_args holds characters outside [A-Za-z0-9_:./= -]"; exit 2 ;; esac
-          head="$(git rev-parse HEAD)"
-          echo "ref=$head cargo test $CARGO_ARGS"
-          OUT="$RUNNER_TEMP/targeted.out"
-          # shellcheck disable=SC2086 # word splitting on purpose; no eval
-          if [ "$AS_ROOT" = true ]; then
-            # Fail fast: a missing loop mount would make the test red for the wrong reason (repo_shares_pgdata_fs).
-            truncate -s 12G "$RUNNER_TEMP/scratch.img" && mkfs.ext4 -q -F "$RUNNER_TEMP/scratch.img" \
-              && mkdir -p "$RUNNER_TEMP/scratch" && sudo mount -o loop "$RUNNER_TEMP/scratch.img" "$RUNNER_TEMP/scratch" \
-              && sudo chmod 1777 "$RUNNER_TEMP/scratch" || { echo "scratch loop mount failed"; exit 2; }
-            sudo -E env "PATH=$PATH" TMPDIR="$RUNNER_TEMP/scratch" CARGO_ARGS="$CARGO_ARGS" bash -c 'umask 000 && cargo test $CARGO_ARGS' 2>&1 | tee "$OUT"
-            rc=$?
-            # Hand the target dir back to the runner user (test-b does the same) so the cache post step can read it.
-            sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" "$RUNNER_TEMP/scratch"
-          else
-            cargo test $CARGO_ARGS 2>&1 | tee "$OUT"
-            rc=$?
-          fi
-          # A selector that matches nothing passes with "0 passed": that is no evidence, never a green (PR #6 Codex P2).
-          if [ "$rc" -eq 0 ] && ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$OUT"; then
-            echo "no test matched the selector: refusing a green with 0 tests run"
+          echo "ref=$PRODUCT_SHA cargo test --locked -p humaux-worker --test sandbox -- --nocapture"
+          cargo test --locked -p humaux-worker --test sandbox -- --nocapture 2>&1 | tee "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"
+          rc=$?
+          if [ "$rc" -eq 0 ] && ! grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"; then
+            echo 'Expected all three existing sandbox tests to execute'
             rc=3
           fi
-          echo "TARGETED RESULT exit=$rc ref=$head"
           {
-            printf 'ref=%s cargo test %s\n' "$head" "$CARGO_ARGS"
-            cat "$OUT"
-            printf '\nTARGETED RESULT exit=%s ref=%s\n' "$rc" "$head"
-          } > "$RUNNER_TEMP/targeted-receipt.log"
-          exit $rc
+            printf 'ref=%s cargo test --locked -p humaux-worker --test sandbox -- --nocapture\n' "$PRODUCT_SHA"
+            cat "$RUNNER_${{ runner.temp }}/m17-native/cargo.out"
+            printf '\nTARGETED RESULT exit=%s ref=%s\n' "$rc" "$PRODUCT_SHA"
+          } > "$RUNNER_${{ runner.temp }}/m17-native/targeted-receipt.log"
+          exit "$rc"
+      - name: Read back sandbox and existing cgroup delegation
+        if: always() && steps.bind.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u - <<'PY' | tee "$RUNNER_${{ runner.temp }}/m17-native/cli-cgroup.log"
+          import ctypes
+          import json
+          import os
+          from pathlib import Path
+          import stat
+          import subprocess
+          import tempfile
 
+          def record(case, **facts):
+              print(json.dumps({"case": case, **facts}, sort_keys=True))
+
+          libc = ctypes.CDLL(None, use_errno=True)
+          abi = libc.syscall(444, 0, 0, 1)
+          record("landlock_version", abi=abi, errno=ctypes.get_errno())
+          binary = Path("target/debug/humaux-worker").resolve()
+          frame = bytes.fromhex("000000054474657374")
+          limits = ["--address-space-bytes", "536870912", "--cpu-seconds", "60",
+                    "--file-bytes", "67108864", "--open-files", "32",
+                    "--wall-ms", "5000", "--frame-bytes", "64"]
+
+          def observe(case, args, data, expected):
+              result = subprocess.run([binary, "parse-sandbox", *args], input=data,
+                                      capture_output=True, timeout=10)
+              record(case, args=args, data_hex=data.hex(), exit=result.returncode,
+                     stdout_hex=result.stdout.hex(), stderr=result.stderr.decode(errors="replace"))
+              return (result.returncode, result.stdout, result.stderr) == expected
+
+          def delegated_probe():
+              mounts = [line.split(" - ", 1) for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+              mount = next((left.split() for left, right in mounts
+                            if right.split()[0] == "cgroup2" and left.split()[4] == "/sys/fs/cgroup"), None)
+              entry = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                            if line.startswith("0::")), None)
+              if mount is None or entry is None or not Path(entry).is_relative_to(mount[3]):
+                  record("cgroup_delegation", status="UNAVAILABLE", mount=mount, membership=entry)
+                  return True
+              relative = Path(entry).relative_to(mount[3])
+              root = Path(mount[4]).resolve()
+              parent = (root / relative).resolve()
+              if parent == root or root not in parent.parents:
+                  record("cgroup_delegation", status="UNAVAILABLE", reason="no own non-root subtree",
+                         mount_root=mount[3], mount_options=mount[5], membership=entry)
+                  return True
+              procs = parent / "cgroup.procs"
+              directory_access = os.access(parent, os.W_OK | os.X_OK, effective_ids=True)
+              procs_write = os.access(procs, os.W_OK, effective_ids=True)
+              owner = parent.stat()
+              record("cgroup_delegation", status="ELIGIBLE" if directory_access and procs_write else "UNAVAILABLE",
+                     euid=os.geteuid(), membership=entry, mount_root=mount[3], mount_options=mount[5],
+                     dir_uid=owner.st_uid, dir_gid=owner.st_gid, dir_mode=oct(stat.S_IMODE(owner.st_mode)),
+                     directory_write_execute=directory_access, common_ancestor_procs_write=procs_write)
+              if not (directory_access and procs_write):
+                  return True
+              try:
+                  leaf = Path(tempfile.mkdtemp(prefix="m17-5-proof-", dir=parent))
+              except OSError as error:
+                  record("cgroup_child_create", status="UNAVAILABLE", errno=error.errno)
+                  return True
+              try:
+                  allowed = os.access(leaf / "cgroup.procs", os.W_OK, effective_ids=True)
+                  record("cgroup_child_access", procs_write=allowed)
+                  if not allowed:
+                      record("cgroup_child_access", status="UNAVAILABLE")
+                      return True
+                  membership_check = subprocess.run(
+                      ["python3", "-c", "import os,sys; from pathlib import Path;"
+                       "p=Path(sys.argv[1]); p.write_text(str(os.getpid()));"
+                       "assert str(os.getpid()) in p.read_text().splitlines()", str(leaf / "cgroup.procs")],
+                      capture_output=True, timeout=5)
+                  record("delegated_child_migration_control", exit=membership_check.returncode,
+                         stderr=membership_check.stderr.decode(errors="replace"))
+                  if membership_check.returncode:
+                      record("cgroup_migration", status="UNAVAILABLE", reason="kernel rejected control migration")
+                      return True
+                  return observe("delegated_short_frame", ["probe", "--cgroup", str(leaf), *limits],
+                                 frame, (0, frame, b""))
+              finally:
+                  leaf.rmdir()
+
+          if not binary.is_file():
+              record("cli", status="NOT_RUN", reason="test build did not provide worker binary")
+              raise SystemExit(1)
+          delegation = delegated_probe()
+          probe = observe("startup", ["--probe"], b"", (0, b"READY\n", b""))
+          short = observe("short_frame", ["probe", *limits], frame, (0, frame, b""))
+          capped = observe("frame_cap", ["probe", "--frame-bytes", "4"], frame, (65, b"", b"POISON\n"))
+          raise SystemExit(0 if probe and short and capped and delegation else 1)
+          PY
       - name: Upload targeted cargo receipt
-        if: always() && (steps.cargo_test.outcome == 'success' || steps.cargo_test.outcome == 'failure')
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: targeted-cargo-receipt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/targeted-receipt.log
-          if-no-files-found: ignore
-
-  # G-RET-11/G-RET-14 through the same composite action ci.yml's required job calls (T-CI-4). No services and no live
-  # provider: the artifacts come from the pinned tarballs, verified by sha256 inside the action.
-  rerank-parity:
-    name: rerank parity (G-RET-11, G-RET-14)
-    if: ${{ inputs.rerank_parity }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      # The action comes from the checked-out ref (like the setup action above): say so plainly on a ref that predates
-      # it instead of failing inside a missing action.
-      - name: the ref carries the rerank-parity action
-        shell: bash
-        run: |
-          test -f .github/actions/rerank-parity/action.yml || {
-            echo "ref $(git rev-parse HEAD) does not carry .github/actions/rerank-parity: not supported by this workflow"
-            exit 2
-          }
-
-      # Shares its rust-cache key with ci.yml's rerank-parity job, so it restores but never saves: only ci.yml writes
-      # that key (#194).
-      - uses: ./.github/actions/rerank-parity
-        with:
-          save_cache: false
-
-  # ADR-0061 D-E through the same composite action ci.yml's required job calls (T-CI-5). No services: promtool runs
-  # on the unit-test fixtures only.
-  prometheus-rules:
-    name: prometheus rules (promtool + mutations)
-    if: ${{ inputs.prom_rules }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      # The action comes from the checked-out ref (like the setup action above): say so plainly on a ref that predates
-      # it instead of failing inside a missing action.
-      - name: the ref carries the prometheus-rules action
-        shell: bash
-        run: |
-          test -f .github/actions/prometheus-rules/action.yml || {
-            echo "ref $(git rev-parse HEAD) does not carry .github/actions/prometheus-rules: not supported by this workflow"
-            exit 2
-          }
-
-      - uses: ./.github/actions/prometheus-rules
+          name: m17-5-native-x64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/m17-native/native-runner.log
+            ${{ runner.temp }}/m17-native/targeted-receipt.log
+            ${{ runner.temp }}/m17-native/cli-cgroup.log
+          if-no-files-found: error
+          retention-days: 7
