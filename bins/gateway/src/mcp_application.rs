@@ -503,12 +503,12 @@ impl GatewayMcpApplication {
         }
     }
 
-    pub fn with_artifact_upload(mut self, root: std::path::PathBuf) -> std::io::Result<Self> {
+    pub fn enable_artifact_upload(&mut self, root: std::path::PathBuf) -> std::io::Result<()> {
         self.artifact_upload = Some(Arc::new(crate::artifact::DocumentUpload::new(
             Arc::clone(&self.artifact_pool),
             root,
         )?));
-        Ok(self)
+        Ok(())
     }
 
     pub fn artifact_upload_router(&self) -> Option<axum::Router> {

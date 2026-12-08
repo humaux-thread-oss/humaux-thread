@@ -320,9 +320,11 @@ impl UploadVolume {
     }
 
     fn gateway(&self, owner: &Handle) -> GatewayMcpApplication {
-        gateway(owner)
-            .with_artifact_upload(self.0.clone())
-            .expect("wire the isolated filesystem store")
+        let mut application = gateway(owner);
+        application
+            .enable_artifact_upload(self.0.clone())
+            .expect("wire the isolated filesystem store");
+        application
     }
 }
 

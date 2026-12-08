@@ -663,7 +663,7 @@ impl GatewayBootstrap {
         provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
             .await
             .map_err(BootstrapError::static_oauth_client)?;
-        let application = configure_artifact_upload(application, self.artifact_upload_root)?;
+        configure_artifact_upload(&mut application, self.artifact_upload_root)?;
         let application = Arc::new(application);
         let http = gateway_http(self.http, &application);
         Ok(GatewayRuntime {
@@ -814,12 +814,12 @@ fn parse_artifact_upload_root(
 }
 
 fn configure_artifact_upload(
-    application: GatewayMcpApplication,
+    application: &mut GatewayMcpApplication,
     root: Option<std::path::PathBuf>,
-) -> Result<GatewayMcpApplication, BootstrapError> {
+) -> Result<(), BootstrapError> {
     match root {
-        None => Ok(application),
-        Some(root) => application.with_artifact_upload(root).map_err(|_| {
+        None => Ok(()),
+        Some(root) => application.enable_artifact_upload(root).map_err(|_| {
             BootstrapError::new(
                 ARTIFACT_UPLOAD_ROOT_KEY,
                 "must be an existing temporary directory",
