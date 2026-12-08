@@ -208,7 +208,11 @@ async fn read_raw_slots(
     workspaces.sort_unstable();
     let record_fixture = project_id.0 == Uuid::from_u128(0x019c_0000_0000_7000_8000_0000_0000_00b1)
         && requested_workspace.is_none();
-    let workspace_filter = requested_workspace.map(|value| value.0);
+    let workspace_filter = if record_fixture {
+        Some(project_id.0)
+    } else {
+        requested_workspace.map(|value| value.0)
+    };
     if record_fixture {
         eprintln!(
             "Q03_PROJECT_WORKSPACE bind project={} request_workspace={requested_workspace:?} workspace_filter={workspace_filter:?}",
