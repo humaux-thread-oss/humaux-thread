@@ -346,10 +346,129 @@ b.set'
     echo 'SELF_TEST_OK'
 }
 
+pairwise_distinct() {
+    printf '%s\n' "$@" | awk 'NF { if (seen[$0]++) bad=1 } END { exit bad ? 1 : 0 }'
+}
+
+q03_binary_git_sha() {
+    binary=$1
+    [ -x "$binary" ] || return 1
+    line=$("$binary" --version 2>/dev/null) || return 1
+    printf '%s\n' "$line" | grep -Eq ' git_sha=[0-9a-f]{40} ' || return 1
+    printf '%s\n' "$line" | sed -n 's/.* git_sha=\([0-9a-f]\{40\}\) .*/\1/p' | head -n 1
+}
+
+q03_g23_5_verify() {
+    [ "$#" -eq 3 ] || { echo 'q03-g23-5 requires exactly three executable binaries' >&2; return 64; }
+    sha_a=$(sha256 "$1") || return 1
+    sha_b=$(sha256 "$2") || return 1
+    sha_c=$(sha256 "$3") || return 1
+  pairwise_distinct "$sha_a" "$sha_b" "$sha_c" || {
+        echo "G23-5 red: binary artifact sha256 not pairwise distinct ($sha_a $sha_b $sha_c)" >&2
+        return 1
+    }
+    id_a=$(q03_binary_git_sha "$1") || { echo "G23-5 red: cannot read git_sha from $1" >&2; return 1; }
+    id_b=$(q03_binary_git_sha "$2") || { echo "G23-5 red: cannot read git_sha from $2" >&2; return 1; }
+    id_c=$(q03_binary_git_sha "$3") || { echo "G23-5 red: cannot read git_sha from $3" >&2; return 1; }
+    pairwise_distinct "$id_a" "$id_b" "$id_c" || {
+        echo "G23-5 red: burned-in git_sha not pairwise distinct ($id_a $id_b $id_c)" >&2
+        return 1
+    }
+    printf 'q03_g23_5_ok\tartifact_sha256\t%s\t%s\t%s\ngit_sha\t%s\t%s\t%s\n' \
+        "$sha_a" "$sha_b" "$sha_c" "$id_a" "$id_b" "$id_c"
+}
+
+q03_g23_5_negative() {
+    [ "$#" -eq 1 ] || { echo 'q03-g23-5-negative requires one executable binary' >&2; return 64; }
+    if q03_g23_5_verify "$1" "$1" "$1" 2>/dev/null; then
+        echo 'G23-5 negative failed: duplicate binary was accepted' >&2
+        return 1
+    fi
+    return 0
+}
+
+q03_write_mock_arm() {
+    dir=$1
+    name=$2
+    sha=$3
+    body=$4
+    printf '%s' "$body" >"$dir/$name"
+    cat >>"$dir/$name" <<EOF
+
+# mock arm for Q03 self-test
+case "\${1-}" in
+    --version)
+        printf 'humaux-gateway 0.0.0 git_sha=$sha build_time=2026-01-01T00:00:00Z\n'
+        ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod +x "$dir/$name"
+}
+
+q03_self_test() {
+    self_tmp=$(mktemp -d /Volumes/data/.humaux-q03-self-test.XXXXXX)
+    trap 'rm -rf "$self_tmp"' EXIT
+    pairwise_distinct a b c || exit 1
+    ! pairwise_distinct a b a
+    q03_write_mock_arm "$self_tmp" arm-a aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa '#!/bin/sh'
+    q03_write_mock_arm "$self_tmp" arm-b bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb '#!/bin/sh'
+    q03_write_mock_arm "$self_tmp" arm-c cccccccccccccccccccccccccccccccccccccccc '#!/bin/sh'
+    q03_binary_git_sha "$self_tmp/arm-a" | grep -qx aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    q03_g23_5_verify "$self_tmp/arm-a" "$self_tmp/arm-b" "$self_tmp/arm-c" >/dev/null
+    q03_g23_5_negative "$self_tmp/arm-a" >/dev/null
+    rm -rf "$self_tmp"
+    trap - EXIT
+    echo 'Q03_SELF_TEST_OK'
+}
+
+q03_prereq_check() {
+    orchestrator_root=${HUMAUX_ORCHESTRATOR_ROOT:-/Volumes/data/humaux-thread/.orchestrator}
+    q01=$orchestrator_root/cards/CORE/Q01/evidence/Q01.tar
+    q04=$orchestrator_root/cards/CORE/Q04/evidence/Q04.tar
+    q05=$orchestrator_root/cards/CORE/Q05/evidence/Q05.tar
+    for path in "$q01" "$q04" "$q05"; do
+        [ -f "$path" ] || { echo "missing prereq archive: $path" >&2; return 1; }
+    done
+    q01_sha=$(sha256 "$q01")
+    q04_sha=$(sha256 "$q04")
+    q05_sha=$(sha256 "$q05")
+    [ "$q01_sha" = 0dba528d70b67c544bcf26b4e2151ecfe4f55eee5e3a3da4b755d700712c8bd5 ] || {
+        echo "Q01.tar sha256 mismatch: $q01_sha" >&2
+        return 1
+    }
+    [ "$q04_sha" = 07befc2da580925fa8537900ae74aa249869ee97f9736474bc3262c4b66342ea ] || {
+        echo "Q04.tar sha256 mismatch: $q04_sha" >&2
+        return 1
+    }
+    printf 'q03_prereq_ok\nQ01\t%s\nQ04\t%s\nQ05\t%s\n' "$q01_sha" "$q04_sha" "$q05_sha"
+}
+
 case ${1-} in
     --self-test) [ "$#" -eq 1 ] || exit 64; self_test; exit 0 ;;
+    --q03-self-test) [ "$#" -eq 1 ] || exit 64; q03_self_test; exit 0 ;;
+    --q03-prereq-check) [ "$#" -eq 1 ] || exit 64; q03_prereq_check; exit 0 ;;
+    --q03-g23-5)
+        [ "$#" -eq 4 ] || {
+            echo 'usage: continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5 <bin-a> <bin-b> <bin-c>' >&2
+            exit 64
+        }
+        q03_g23_5_verify "$2" "$3" "$4"
+        exit 0
+        ;;
+    --q03-g23-5-negative)
+        [ "$#" -eq 2 ] || {
+            echo 'usage: continuity_w2_v4_gateway_orchestrator.sh --q03-g23-5-negative <bin>' >&2
+            exit 64
+        }
+        q03_g23_5_negative "$2"
+        exit 0
+        ;;
     '') ;;
-    *) echo 'usage: continuity_w2_v4_gateway_orchestrator.sh [--self-test]' >&2; exit 64 ;;
+    *)
+        echo 'usage: continuity_w2_v4_gateway_orchestrator.sh [--self-test|--q03-self-test|--q03-prereq-check|--q03-g23-5 a b c|--q03-g23-5-negative bin]' >&2
+        exit 64
+        ;;
 esac
 
 repo_root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
