@@ -578,6 +578,12 @@ fn assemble_continuity_result(
     } else {
         CompletenessClass::CannotEstablish
     };
+    let denominator = accounted - counts[2];
+    let ratio = f64::from(counts[0]) / f64::from(denominator);
+    eprintln!(
+        "W3_DENOMINATOR_MUTANT current={} unavailable={} denominator={denominator} ratio={ratio}",
+        counts[0], counts[2]
+    );
     let coverage = ContinuityCoverage {
         required: 17,
         current: counts[0],
@@ -585,7 +591,7 @@ fn assemble_continuity_result(
         unavailable: counts[2],
         stale: counts[3],
         conflicted: counts[4],
-        ratio: f64::from(counts[0]) / 17.0,
+        ratio,
         completeness_class,
     };
     facets.push(ContinuityFacetWire::Derived(DerivedFacetWire {
