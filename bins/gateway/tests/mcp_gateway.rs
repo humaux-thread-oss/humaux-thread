@@ -17509,6 +17509,88 @@ fn assert_wiring_continuity_get(response: &(u16, Value), published: &Value, body
     assert_eq!(facet["current"]["body"], *body);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn wiring_continuity_service_egress() {
+    let tracer = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("TracerPid:")
+                    .and_then(|pid| pid.trim().parse::<u32>().ok())
+            })
+        })
+        .unwrap_or(0);
+    if tracer == 0 {
+        eprintln!("W3_SERVICE_EGRESS NOT_RUN: requires the opt-in targeted process observer");
+        return;
+    }
+    run_db_fixture::<Fixture, _>("wiring_continuity_service_egress", |mut handle| {
+        let write = wiring_remember_credential(
+            &mut handle,
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+        );
+        let read = wiring_remember_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+        handle.seed_current_entitlement_and_window(20);
+        let arguments = wiring_continuity_project(&mut handle);
+        let mut gateway = GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+            &handle,
+            unused_loopback_address(),
+        ))
+        .expect("start observed Gateway");
+        let pid = gateway.child.as_ref().expect("Gateway child").id();
+        let executable =
+            std::fs::read(format!("/proc/{pid}/exe")).expect("read Gateway executable");
+        let binary_sha256 = hex::encode(Sha256::digest(executable));
+        let first = handle.rt.block_on(wiring_continuity_call(
+            &gateway,
+            &write,
+            arguments.clone(),
+            1,
+        ));
+        let published = assert_wiring_continuity_publish(&first, 1);
+        let unix_us = || {
+            u64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("observer clock")
+                    .as_micros(),
+            )
+            .expect("observer timestamp")
+        };
+        let request_id = 2u64;
+        let start = unix_us();
+        let response = handle.rt.block_on(wiring_continuity_call(
+            &gateway,
+            &read,
+            wiring_continuity_get(&arguments),
+            request_id,
+        ));
+        let response_end = unix_us();
+        gateway.signal_terminate().expect("begin Gateway drain");
+        gateway
+            .await_clean_exit()
+            .expect("observe through Gateway exit");
+        let window_end = unix_us();
+        assert_wiring_continuity_get(&response, published, &arguments["body"]);
+        assert_eq!(response.1["id"], request_id);
+        println!(
+            "W3_SERVICE_EGRESS_WINDOW {}",
+            json!({
+                "test_pid": std::process::id(),
+                "gateway_pid": pid,
+                "binary_sha256": binary_sha256,
+                "request_id": request_id,
+                "request_start_us": start,
+                "response_end_us": response_end,
+                "window_end_us": window_end,
+                "http_status": response.0,
+                "facet_status": "CURRENT",
+            })
+        );
+    });
+}
+
 fn assert_wiring_continuity_state(handle: &mut Handle, expected: i64) {
     let row = handle
         .admin
