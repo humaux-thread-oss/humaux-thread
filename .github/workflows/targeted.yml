@@ -234,6 +234,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Observe Gateway continuity.get and the synthetic model endpoint
+        id: q03_egress_observation
         if: ${{ inputs.q03_service_egress }}
         timeout-minutes: 20
         shell: bash
@@ -426,7 +427,7 @@ jobs:
           PY
 
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.q03_service_egress
+        if: always() && (steps.q03_egress_observation.outcome == 'success' || steps.q03_egress_observation.outcome == 'failure')
         with:
           name: service-egress-receipt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/service-egress-receipt.json
