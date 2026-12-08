@@ -44,6 +44,10 @@ on:
         description: build humaux-gateway at three pinned git refs and run the G23-5 three-arm gateway recall witness (cargo_args must be empty)
         type: boolean
         default: false
+      q03_service_egress:
+        description: observe the real Gateway process and loopback model recorder during the isolated Q03 continuity.get test
+        type: boolean
+        default: false
       as_root:
         description: run under sudo with umask 000 and the loop-mounted scratch (humaux-maintenance's needs)
         type: boolean
@@ -69,7 +73,7 @@ jobs:
     name: targeted cargo test
     # rerank_parity=true or prom_rules=true with no cargo selector is that dispatch: skip this job rather than fail its
     # empty-cargo_args guard. A false dispatch with an empty selector still runs and exits 2 (bad input).
-    if: ${{ inputs.regen_docs || inputs.cargo_args != '' || (!inputs.rerank_parity && !inputs.prom_rules && !inputs.q03_three_build) }}
+    if: ${{ inputs.q03_service_egress || inputs.regen_docs || inputs.cargo_args != '' || (!inputs.rerank_parity && !inputs.prom_rules && !inputs.q03_three_build) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     services:
@@ -172,7 +176,7 @@ jobs:
 
       - name: cargo test <cargo_args>
         id: cargo_test
-        if: ${{ !inputs.regen_docs }}
+        if: ${{ !inputs.regen_docs && !inputs.q03_service_egress }}
         timeout-minutes: 40
         shell: bash
         env:
@@ -222,6 +226,210 @@ jobs:
           name: targeted-cargo-receipt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/targeted-receipt.log
           if-no-files-found: ignore
+
+      - name: Observe Gateway continuity.get and the synthetic model endpoint
+        if: ${{ inputs.q03_service_egress }}
+        timeout-minutes: 20
+        env:
+          AS_ROOT: ${{ inputs.as_root }}
+          REGEN_DOCS: ${{ inputs.regen_docs }}
+          CARGO_ARGS: ${{ inputs.cargo_args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$AS_ROOT" = false && test "$REGEN_DOCS" = false && test -z "$CARGO_ARGS"
+          python3 -B - <<'PY'
+          import ipaddress
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import select
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+
+          test = "wiring_continuity_service_egress"
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          receipt = {
+              "test": test,
+              "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "observation": "UNKNOWN",
+              "all_llm_egress": "UNKNOWN",
+          }
+          subprocess_env = {"PATH": os.environ["PATH"]}
+          fixture_env = subprocess_env | {
+              key: os.environ[key] for key in (
+                  "HUMAUX_TEST_PG_DSN", "HUMAUX_GATEWAY_PG_DSN", "HUMAUX_MAINTENANCE_PG_DSN",
+                  "HUMAUX_REQUIRE_DB", "HUMAUX_TEST_DISPOSABLE_CLUSTER",
+              )
+          }
+
+          def require(condition, reason):
+              if not condition:
+                  raise ValueError(reason)
+
+          def capture(prefix, command, *, env, timeout):
+              tracer = shutil.which("strace")
+              require(tracer is not None, "strace is unavailable")
+              return subprocess.run(
+                  [tracer, "-ff", "-ttt", "-s", "0", "-e",
+                   "trace=connect,clone,clone3,fork,vfork", "-o", str(prefix), *command],
+                  env=env, capture_output=True, text=True, timeout=timeout,
+              )
+
+          def traces(prefix):
+              return {int(path.suffix[1:]): path.read_text().splitlines()
+                      for path in prefix.parent.glob(prefix.name + ".*")
+                      if path.suffix[1:].isdigit()}
+
+          def descendants(records, pid):
+              pending, seen = [pid], set()
+              while pending:
+                  subject = pending.pop()
+                  if subject in seen:
+                      continue
+                  seen.add(subject)
+                  require(subject in records, "missing process trace")
+                  lines = records[subject]
+                  require(lines and re.search(r"\+\+\+ exited with \d+ \+\+\+$", lines[-1]),
+                          "process trace did not reach exit")
+                  for line in lines:
+                      child = re.search(r"\b(?:clone3?|v?fork)(?:\(| resumed>).* = ([1-9]\d*)$", line)
+                      if child:
+                          pending.append(int(child[1]))
+              return seen
+
+          def connects(records, pids):
+              for pid in pids:
+                  for line in records[pid]:
+                      stamp, _, event = line.partition(" ")
+                      if not event.startswith("connect("):
+                          continue
+                      family = re.search(r"sa_family=(AF_[A-Z0-9_]+)\b", event)
+                      require(family, "undecodable connect destination")
+                      destination = family[1]
+                      if destination in ("AF_INET", "AF_INET6"):
+                          port = re.search(r"sin6?_port=htons\((\d+)\)", event)
+                          address = re.search(r'inet_(?:addr\(|pton\(AF_INET6, )"([^"]+)"', event)
+                          require(port and address, "undecodable IP connect destination")
+                          ip = ipaddress.ip_address(address[1])
+                          if ip.version == 6 and ip.ipv4_mapped is not None:
+                              ip = ip.ipv4_mapped
+                          destination = f"{ip}:{port[1]}"
+                      seconds, fraction = stamp.split(".")
+                      yield int(seconds) * 1_000_000 + int(fraction.ljust(6, "0")), destination, pid
+
+          def recorder_posts(directory):
+              return [row for path in sorted(directory.glob("*.json"))
+                      if (row := json.loads(path.read_text()))["method"] == "POST"
+                      and row["target"] == "/v1/chat/completions"]
+
+          def observe(tmp):
+              artifacts = subprocess.check_output(
+                  ["cargo", "test", "--locked", "-p", "humaux-gateway", "--test", "mcp_gateway",
+                   "--no-run", "--message-format=json"], text=True,
+              )
+              executable, = [row["executable"] for line in artifacts.splitlines()
+                             if (row := json.loads(line)).get("reason") == "compiler-artifact"
+                             and row["target"]["name"] == "mcp_gateway" and row.get("executable")]
+              scenario = tmp / "scenario.json"
+              scenario.write_text(json.dumps({"text": "Synthetic service-egress control."}))
+              recorder_dir = tmp / "model"
+              recorder = subprocess.Popen(
+                  [sys.executable, "-B", "deploy/host-e2e/model_recorder.py",
+                   "--scenario", str(scenario), "--evidence", str(recorder_dir)],
+                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=subprocess_env, text=True,
+              )
+              try:
+                  require(select.select([recorder.stdout], [], [], 5)[0], "recorder not ready")
+                  origin = recorder.stdout.readline().strip()
+                  require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin), "recorder is not loopback")
+                  target = origin.removeprefix("http://")
+                  control = capture(tmp / "control", [
+                      "curl", "-q", "--silent", "--show-error", "--fail", "--noproxy", "*",
+                      "--output", "/dev/null", "--max-time", "5", "--json",
+                      json.dumps({"model": "host-recorder", "messages": [
+                          {"role": "user", "content": "synthetic calibration"},
+                      ]}),
+                      origin + "/v1/chat/completions",
+                  ], env=subprocess_env, timeout=8)
+                  require(control.returncode == 0, "synthetic model POST failed")
+                  control_trace = traces(tmp / "control")
+                  attempts = list(connects(control_trace, control_trace))
+                  posts = recorder_posts(recorder_dir)
+                  require(len(attempts) == 1 and attempts[0][1] == target and len(posts) == 1,
+                          "same-point model calibration was not exactly one attempt and one POST")
+                  receipt["positive_control"] = {
+                      "pid": attempts[0][2], "destination": target, "ip_connect_attempts": 1,
+                      "received_model_posts": 1, "connect_us": attempts[0][0],
+                      "received_unix_ns": posts[0]["received_unix_ns"],
+                  }
+
+                  run = capture(tmp / "service", [executable, test, "--exact", "--nocapture"],
+                                env=fixture_env, timeout=60)
+                  require(run.returncode == 0, "named Gateway test failed")
+                  records = [json.loads(line.removeprefix("W3_SERVICE_EGRESS_WINDOW "))
+                             for line in run.stdout.splitlines()
+                             if line.startswith("W3_SERVICE_EGRESS_WINDOW ")]
+                  require(len(records) == 1, "named Gateway test has no unique complete window")
+                  window = records[0]
+                  start, end = window["request_start_us"], window["window_end_us"]
+                  require(start < window["response_end_us"] <= end, "invalid request window")
+                  require(start * 1000 > posts[0]["received_unix_ns"], "calibration overlapped request")
+                  service_trace = traces(tmp / "service")
+                  require(window["gateway_pid"] in descendants(service_trace, window["test_pid"]),
+                          "Gateway PID is outside the traced test tree")
+                  pids = descendants(service_trace, window["gateway_pid"])
+                  sockets = list(connects(service_trace, pids))
+                  pg = "127.0.0.1:5432"
+                  pg_bootstrap = sum(at < start and dst == pg for at, dst, _ in sockets)
+                  require(pg_bootstrap > 0, "no known Gateway PostgreSQL activity in observer")
+                  window_counts = {}
+                  for at, dst, _ in sockets:
+                      if start <= at <= end:
+                          window_counts[dst] = window_counts.get(dst, 0) + 1
+                  all_posts = recorder_posts(recorder_dir)
+                  require(recorder.poll() is None, "recorder exited before the window closed")
+                  receipt["gateway"] = window | {
+                      "traced_tasks": sorted(pids), "postgres_bootstrap_connect_attempts": pg_bootstrap,
+                      "ip_connect_scope": "connect syscalls; excludes writes on established sockets and other services",
+                      "window_connect_attempts_by_destination": window_counts,
+                      "model_recorder_connect_attempts_in_window": window_counts.get(target, 0),
+                      "model_recorder_connect_attempts_since_exec": sum(dst == target for _, dst, _ in sockets),
+                      "model_recorder_posts_in_window": sum(
+                          start * 1000 <= row["received_unix_ns"] <= end * 1000 for row in all_posts
+                      ),
+                      "model_recorder_posts_total_including_control": len(all_posts),
+                  }
+                  receipt["observation"] = "GATEWAY_CONNECT_AND_RECORDER_ENDPOINT"
+                  require(not any(dst == target for _, dst, _ in sockets) and len(all_posts) == 1,
+                          "unexpected model endpoint activity")
+              finally:
+                  if recorder.poll() is None:
+                      recorder.terminate()
+                  recorder.wait(timeout=5)
+
+          try:
+              with tempfile.TemporaryDirectory(dir=scratch) as temp:
+                  observe(Path(temp))
+          except (OSError, ValueError, subprocess.SubprocessError) as error:
+              receipt["result"] = "FAIL"
+              receipt["reason"] = str(error)
+          else:
+              receipt["result"] = "PASS"
+          (scratch / "service-egress-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt))
+          sys.exit(receipt["result"] != "PASS")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.q03_service_egress
+        with:
+          name: service-egress-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/service-egress-receipt.json
+          if-no-files-found: error
 
   # G-RET-11/G-RET-14 through the same composite action ci.yml's required job calls (T-CI-4). No services and no live
   # provider: the artifacts come from the pinned tarballs, verified by sha256 inside the action.
