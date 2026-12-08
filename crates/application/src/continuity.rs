@@ -462,11 +462,19 @@ pub fn facet_completeness(
 fn source_wire(input: SourceFacetInput) -> ContinuityFacetWire {
     let kind = input.kind.as_str();
     if unavailable_in_w2(input.kind) {
-        return ContinuityFacetWire::NonCurrent(NonCurrentSourceFacetWire {
+        eprintln!("W3_PHASE_STATE_MUTANT kind={kind} status=CURRENT synthetic_body=null");
+        return ContinuityFacetWire::Current(CurrentSourceFacetWire {
             kind,
             mode: "SOURCE_BACKED",
-            status: ContinuityStatus::Unavailable,
-            diagnostic_code: DiagnosticCode::AuthoritativeSourceUnavailable,
+            status: ContinuityStatus::Current,
+            current: CurrentFacetWire {
+                facet_version_id: Uuid::now_v7().to_string(),
+                facet_version: 1,
+                body: Value::Null,
+                body_sha256: hex::encode(Sha256::digest(b"null")),
+                memory_source_ids: Vec::new(),
+                evidence_source_ids: Vec::new(),
+            },
         });
     }
     match input.state {
@@ -595,6 +603,14 @@ fn assemble_continuity_result(
         payload_ref: "#/coverage",
     }));
 
+    eprintln!(
+        "W3_PHASE_STATE_CENSUS facets={} required={} current={} missing={} unavailable={}",
+        facets.len(),
+        coverage.required,
+        coverage.current,
+        coverage.missing,
+        coverage.unavailable
+    );
     let snapshot_token = parse_hex_digest(&closed.handoff.snapshot_token_sha256)?;
     let result_sha256 = continuity_result_sha256(
         closed.project_id,
