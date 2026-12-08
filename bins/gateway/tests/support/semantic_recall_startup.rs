@@ -395,6 +395,7 @@ fn g23_5_assert_product_builds_pairwise_distinct(product_builds: &[String]) {
 }
 
 fn g23_5_witness_collect_product_builds(arms: &[PathBuf; 3]) -> (Vec<String>, Vec<String>) {
+    let mut collected = None;
     run_db_fixture::<Fixture, _>("g23_5_witness_collect_product_builds", |mut handle| {
         handle.assert_gateway_login();
         let prefix = format!("q03{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -438,8 +439,9 @@ fn g23_5_witness_collect_product_builds(arms: &[PathBuf; 3]) -> (Vec<String>, Ve
             (product, expected)
         });
         fixture.teardown(&handle);
-        (product_builds, expected_builds)
-    })
+        collected = Some((product_builds, expected_builds));
+    });
+    collected.expect("g23_5 witness fixture must run when PostgreSQL is available")
 }
 
 fn g23_5_witness_three_gateway_build_arms(arms: &[PathBuf; 3]) {
