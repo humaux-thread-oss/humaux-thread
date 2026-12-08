@@ -41,6 +41,9 @@ use crate::{
 type Txn<'c> = Transaction<'c, Postgres>;
 const NIL_UUID: Uuid = Uuid::nil();
 
+// Temporary observation for the isolated Gateway transaction witness.
+const RR_WITNESS_PROJECT: &str = "HUMAUX_TEST_CONTINUITY_RR_PROJECT";
+
 /// Lookup facts and workspace narrowing required to close the W2 snapshot.
 pub trait ContinuityReadAuthorization: ReadAuthorization + Send + Sized {
     /// Tenant bound to the authenticated request.
@@ -556,6 +559,22 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         let narrowed = authorization
             .narrow(workspace)
             .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
+        let witness = std::env::var(RR_WITNESS_PROJECT)
+            .ok()
+            .and_then(|value| Uuid::parse_str(&value).ok())
+            == Some(project_id.0);
+        if witness {
+            log_rr_witness(&mut tx, project_id, "before", &raw).await?;
+            // The fixture holds this lock until a normal successor publish commits.
+            sqlx::query("SELECT pg_advisory_xact_lock($1) /* W3_CONTINUITY_RR */")
+                .bind(project_id.0.as_u128() as i64)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ErrorCode::DependencyUnavailable)?;
+            let observed =
+                read_raw_slots(&mut tx, authorization, project_id, requested_workspace).await?;
+            log_rr_witness(&mut tx, project_id, "after", &observed).await?;
+        }
         install_workspace_context(&mut tx, workspace).await?;
         let mut facets = HashMap::with_capacity(ContinuityFacetKind::ALL.len());
         for row in raw {
@@ -588,6 +607,16 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         let handoff = assemble(ClosedFrozenReads(frozen), budget);
         let storage_token_sha256: [u8; 32] =
             Sha256::digest(storage_snapshot_token.as_bytes()).into();
+        if witness {
+            eprintln!(
+                "W3_CONTINUITY_RR handoff project={} storage_seq={} handoff_seq={} storage_hash={} handoff_hash={}",
+                project_id.0,
+                storage_snapshot_seq,
+                handoff.context_snapshot_seq,
+                hex::encode(storage_token_sha256),
+                handoff.snapshot_token_sha256,
+            );
+        }
         if handoff.context_snapshot_seq != storage_snapshot_seq
             || handoff.snapshot_token_sha256 != hex::encode(storage_token_sha256)
         {
@@ -622,6 +651,40 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
         Ok(eligibility)
     }
+}
+
+async fn log_rr_witness(
+    tx: &mut Txn<'_>,
+    project_id: ProjectId,
+    phase: &str,
+    slots: &[RawSlot],
+) -> Result<(), ErrorCode> {
+    let (pid, vxid, role, isolation, read_only, at_us): (i32, String, String, String, String, i64) =
+        sqlx::query_as(
+            "SELECT pg_backend_pid(), virtualtransaction, current_user::text, \
+                    current_setting('transaction_isolation'), current_setting('transaction_read_only'), \
+                    (extract(epoch FROM clock_timestamp()) * 1000000)::bigint \
+             FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='virtualxid' AND granted",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let goal = slots
+        .iter()
+        .find(|slot| slot.kind.as_deref() == Some("GOAL"))
+        .ok_or(ErrorCode::CannotEstablishCompleteness)?;
+    eprintln!(
+        "W3_CONTINUITY_RR slot phase={phase} project={} pid={pid} vxid={vxid} role={role} isolation={isolation:?} read_only={read_only} at_us={at_us} version={} version_id={} token={}",
+        project_id.0,
+        goal.slot_version
+            .ok_or(ErrorCode::CannotEstablishCompleteness)?,
+        goal.current_version_id
+            .ok_or(ErrorCode::CannotEstablishCompleteness)?,
+        goal.storage_snapshot_token
+            .as_deref()
+            .ok_or(ErrorCode::CannotEstablishCompleteness)?,
+    );
+    Ok(())
 }
 
 async fn begin_read<'a>(

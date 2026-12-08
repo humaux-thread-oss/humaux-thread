@@ -16443,10 +16443,16 @@ impl GatewayProcessConfig {
                 command.env_remove(key);
             }
         }
-        command
-            .envs(&self.values)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        command.envs(&self.values).stdout(Stdio::null()).stderr(
+            if self
+                .values
+                .contains_key("HUMAUX_TEST_CONTINUITY_RR_PROJECT")
+            {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            },
+        );
         command
     }
 }
@@ -17507,6 +17513,121 @@ fn assert_wiring_continuity_get(response: &(u16, Value), published: &Value, body
         published["facet_version_id"]
     );
     assert_eq!(facet["current"]["body"], *body);
+}
+
+#[test]
+fn wiring_continuity_product_transaction_preserves_snapshot() {
+    run_db_fixture::<Fixture, _>(
+        "wiring_continuity_product_transaction_preserves_snapshot",
+        |mut handle| {
+            let write = wiring_remember_credential(
+                &mut handle,
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+            );
+            let read =
+                wiring_remember_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+            handle.seed_current_entitlement_and_window(20);
+            let args = wiring_continuity_project(&mut handle);
+            let project: Uuid = serde_json::from_value(args["project_id"].clone()).unwrap();
+            let key = project.as_u128() as i64;
+            let mut config = GatewayProcessConfig::for_fixture(&handle, unused_loopback_address());
+            config.values.insert(
+                "HUMAUX_TEST_CONTINUITY_RR_PROJECT".into(),
+                project.to_string(),
+            );
+            let mut gateway =
+                GatewayProcess::start(&config).expect("start production Gateway binary");
+            let child = gateway.child.as_mut().expect("Gateway child");
+            let gateway_pid = child.id();
+            let stderr = child
+                .stderr
+                .take()
+                .expect("observe isolated transaction metadata");
+            let audit = thread::spawn(move || {
+                use std::io::{BufRead, BufReader};
+                BufReader::new(stderr)
+                    .lines()
+                    .map_while(Result::ok)
+                    .filter(|line| line.starts_with("W3_CONTINUITY_RR "))
+                    .collect::<Vec<_>>()
+            });
+            let first =
+                handle
+                    .rt
+                    .block_on(wiring_continuity_call(&gateway, &write, args.clone(), 1));
+            let first = assert_wiring_continuity_publish(&first, 1);
+            let mut successor = args.clone();
+            successor["body"] = json!({"goal":"ordinary successor"});
+            let mut locker = handle
+                .gateway_client()
+                .expect("second gateway login for advisory barrier");
+            let locker_pid: i32 = locker
+                .query_one("SELECT pg_backend_pid(), pg_advisory_lock($1)", &[&key])
+                .unwrap()
+                .get(0);
+            let mut observer = handle
+                .owner_client()
+                .expect("observe the bounded lock wait only");
+            let (in_flight, published) = handle.rt.block_on(async {
+            tokio::join!(
+                wiring_continuity_call(&gateway, &read, wiring_continuity_get(&args), 2),
+                async {
+                    let reader = tokio::task::block_in_place(|| {
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        loop {
+                            if let Some(row) = observer.query_opt(
+                                "SELECT pid FROM pg_stat_activity WHERE datname=current_database() \
+                                 AND usename='role_gateway' AND wait_event='advisory' \
+                                 AND $1=ANY(pg_blocking_pids(pid)) \
+                                 AND query LIKE '%/* W3_CONTINUITY_RR */%'",
+                                &[&locker_pid],
+                            ).unwrap() {
+                                break row.get::<_, i32>(0);
+                            }
+                            assert!(Instant::now() < deadline, "the production read did not reach the advisory barrier");
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    });
+                    println!("W3_CONTINUITY_RR wait request_id=2 project={project} gateway_pid={gateway_pid} reader_pid={reader} locker_pid={locker_pid}");
+                    let published = wiring_continuity_call(&gateway, &write, successor.clone(), 3).await;
+                    tokio::task::block_in_place(|| {
+                        let row = locker.query_one(
+                            "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint, pg_advisory_unlock($1)",
+                            &[&key],
+                        ).unwrap();
+                        let released_at: i64 = row.get(0);
+                        assert!(row.get::<_, bool>(1), "release known barrier");
+                        println!("W3_CONTINUITY_RR release request_id=2 publish_id=3 publish_response_received=true release_us={released_at}");
+                    });
+                    published
+                },
+            )
+        });
+            let published = assert_wiring_continuity_publish(&published, 2);
+            let fresh = handle.rt.block_on(wiring_continuity_call(
+                &gateway,
+                &read,
+                wiring_continuity_get(&args),
+                4,
+            ));
+            gateway.cleanup();
+            let audit = audit.join().expect("read Gateway transaction metadata");
+            for line in &audit {
+                println!("{line}");
+            }
+            assert_eq!(audit.len(), 6, "complete product transaction metadata");
+            assert_eq!(in_flight.1["id"], 2);
+            assert_eq!(fresh.1["id"], 4);
+            assert_wiring_continuity_get(&fresh, published, &successor["body"]);
+            println!(
+                "W3_CONTINUITY_RR original_get_assertion request_id=4 expected_version=2 PASS"
+            );
+            assert_wiring_continuity_get(&in_flight, first, &args["body"]);
+            println!(
+                "W3_CONTINUITY_RR original_get_assertion request_id=2 expected_version=1 PASS"
+            );
+        },
+    );
 }
 
 #[cfg(target_os = "linux")]
