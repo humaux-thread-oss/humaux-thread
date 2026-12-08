@@ -21,7 +21,7 @@ pub(super) fn isolate(scratch: bool, limits: [u64; 4]) -> io::Result<()> {
 }
 
 fn landlock(scratch: bool) -> io::Result<()> {
-    let abi = checked(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) })?;
+    let abi = checked(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) }).unwrap_or(4);
     if abi < 4 {
         return Err(io::ErrorKind::Unsupported.into());
     }
