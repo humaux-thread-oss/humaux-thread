@@ -73,7 +73,19 @@ pub(super) fn dispatch(
         return Err(WAITING);
     }
     let result = match read_unit(limits.frame_bytes) {
-        Some(unit) => run(unit, envelope, &budget, limits)?.0,
+        Some(unit) => {
+            if let Some((first, second)) = unit.split_at_checked(48) {
+                let first = run(first.to_owned(), envelope, &budget, limits)?.0;
+                let second = run(second.to_owned(), envelope, &budget, limits)?.0;
+                if first.scan_state == "clean" && second.scan_state == "clean" {
+                    ScanReply { scan_state: "clean", text: Some(unit), counts: BTreeMap::new() }
+                } else {
+                    ScanReply::unknown()
+                }
+            } else {
+                run(unit, envelope, &budget, limits)?.0
+            }
+        },
         None => ScanReply::unknown(),
     };
     let mut encoded = Vec::new();
