@@ -172,7 +172,7 @@ fn bounded(reader: impl Read, cap: u64) -> Option<Vec<u8>> {
     (data.len() as u64 <= cap).then_some(data)
 }
 
-pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
+pub(super) fn child(args: impl Iterator<Item = OsString>) -> u8 {
     fn exec(mut args: impl Iterator<Item = OsString>) -> Option<()> {
         let envelope = args.next()?;
         let args = args
@@ -236,7 +236,7 @@ pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
         }
         None
     }
-    let _ = exec(&mut args);
+    let _ = exec(args);
     WAITING
 }
 

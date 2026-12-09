@@ -77,7 +77,7 @@ fn landlock(scratch: bool, executable: Option<i32>) -> io::Result<()> {
     }
     if let Some(fd) = executable {
         // Linux opens the executable for read as well as execute (ADR-0119).
-        const EXECUTE: u64 = 1 << 0;
+        const EXECUTE: u64 = 1;
         const READ_FILE: u64 = 1 << 2;
         add(fd, EXECUTE | READ_FILE)?;
     }
@@ -90,24 +90,6 @@ fn seccomp(executable: Option<i32>) -> io::Result<()> {
     const AUDIT_ARCH: u32 = 0xc000_00b7;
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xc000_003e;
-    let load = |k| libc::sock_filter {
-        code: 0x20,
-        jt: 0,
-        jf: 0,
-        k,
-    };
-    let eq = |k, jt, jf| libc::sock_filter {
-        code: 0x15,
-        jt,
-        jf,
-        k,
-    };
-    let ret = |k| libc::sock_filter {
-        code: 0x06,
-        jt: 0,
-        jf: 0,
-        k,
-    };
     let mut filter = vec![
         load(4),
         eq(AUDIT_ARCH, 1, 0),
@@ -147,55 +129,7 @@ fn seccomp(executable: Option<i32>) -> io::Result<()> {
     }
     let denied = ret(libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
     if let Some(fd) = executable {
-        // Go 1.24.11 needs thread creation and runtime syscalls. Its thread flags exclude process forks.
-        let thread_flags = libc::CLONE_VM
-            | libc::CLONE_FS
-            | libc::CLONE_FILES
-            | libc::CLONE_SIGHAND
-            | libc::CLONE_SYSVSEM
-            | libc::CLONE_THREAD;
-        let pid = unsafe { libc::getpid() };
-        for (syscall, checks) in [
-            (
-                libc::SYS_execveat,
-                &[(16, fd as u32), (48, libc::AT_EMPTY_PATH as u32)][..],
-            ),
-            (libc::SYS_clone, &[(16, thread_flags as u32)]),
-            (
-                libc::SYS_tgkill,
-                &[(16, pid as u32), (32, libc::SIGURG as u32)],
-            ),
-            (libc::SYS_prlimit64, &[(16, 0), (32, 0), (36, 0)]),
-        ] {
-            filter.push(eq(syscall as u32, 0, (checks.len() * 3 + 1) as u8));
-            for &(offset, value) in checks {
-                filter.extend([load(offset), eq(value, 1, 0), denied]);
-            }
-            filter.push(ret(libc::SECCOMP_RET_ALLOW));
-        }
-        for syscall in [
-            libc::SYS_fcntl,
-            libc::SYS_newfstatat,
-            libc::SYS_getcwd,
-            libc::SYS_getpid,
-            libc::SYS_gettid,
-            libc::SYS_getuid,
-            libc::SYS_geteuid,
-            libc::SYS_getgid,
-            libc::SYS_getegid,
-            libc::SYS_sched_getaffinity,
-            libc::SYS_sched_yield,
-            libc::SYS_rt_sigaction,
-            libc::SYS_rt_sigprocmask,
-            libc::SYS_sigaltstack,
-            libc::SYS_nanosleep,
-            libc::SYS_epoll_create1,
-            libc::SYS_epoll_ctl,
-            libc::SYS_epoll_pwait,
-            libc::SYS_eventfd2,
-        ] {
-            filter.extend([eq(syscall as u32, 0, 1), ret(libc::SECCOMP_RET_ALLOW)]);
-        }
+        allow_scanner(&mut filter, fd);
     }
     filter.push(denied);
     let program = libc::sock_fprog {
@@ -206,6 +140,86 @@ fn seccomp(executable: Option<i32>) -> io::Result<()> {
         unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) } as _,
     )?;
     Ok(())
+}
+
+fn allow_scanner(filter: &mut Vec<libc::sock_filter>, fd: i32) {
+    let denied = ret(libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
+    // Go 1.24.11 needs thread creation and runtime syscalls. Its thread flags exclude process forks.
+    let thread_flags = libc::CLONE_VM
+        | libc::CLONE_FS
+        | libc::CLONE_FILES
+        | libc::CLONE_SIGHAND
+        | libc::CLONE_SYSVSEM
+        | libc::CLONE_THREAD;
+    let pid = unsafe { libc::getpid() };
+    for (syscall, checks) in [
+        (
+            libc::SYS_execveat,
+            &[(16, fd as u32), (48, libc::AT_EMPTY_PATH as u32)][..],
+        ),
+        (libc::SYS_clone, &[(16, thread_flags as u32)]),
+        (
+            libc::SYS_tgkill,
+            &[(16, pid as u32), (32, libc::SIGURG as u32)],
+        ),
+        (libc::SYS_prlimit64, &[(16, 0), (32, 0), (36, 0)]),
+    ] {
+        filter.push(eq(syscall as u32, 0, (checks.len() * 3 + 1) as u8));
+        for &(offset, value) in checks {
+            filter.extend([load(offset), eq(value, 1, 0), denied]);
+        }
+        filter.push(ret(libc::SECCOMP_RET_ALLOW));
+    }
+    for syscall in [
+        libc::SYS_fcntl,
+        libc::SYS_newfstatat,
+        libc::SYS_getcwd,
+        libc::SYS_getpid,
+        libc::SYS_gettid,
+        libc::SYS_getuid,
+        libc::SYS_geteuid,
+        libc::SYS_getgid,
+        libc::SYS_getegid,
+        libc::SYS_sched_getaffinity,
+        libc::SYS_sched_yield,
+        libc::SYS_rt_sigaction,
+        libc::SYS_rt_sigprocmask,
+        libc::SYS_sigaltstack,
+        libc::SYS_nanosleep,
+        libc::SYS_epoll_create1,
+        libc::SYS_epoll_ctl,
+        libc::SYS_epoll_pwait,
+        libc::SYS_eventfd2,
+    ] {
+        filter.extend([eq(syscall as u32, 0, 1), ret(libc::SECCOMP_RET_ALLOW)]);
+    }
+}
+
+fn load(k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: 0x20,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn eq(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+    libc::sock_filter {
+        code: 0x15,
+        jt,
+        jf,
+        k,
+    }
+}
+
+fn ret(k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: 0x06,
+        jt: 0,
+        jf: 0,
+        k,
+    }
 }
 
 pub(super) fn controls(scratch: bool) -> bool {
