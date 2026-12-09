@@ -1,7 +1,7 @@
 //! `worker::sandbox` — Per-request exec, framed exchange and startup availability for parse-sandbox.
 //! Depends-on: crates=[libc]; services=[subprocess(current_exe)]; env=[];
 //!   modules=[worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe, worker::scan]
-//! Called-by: [worker::main]
+//! Called-by: [worker::main, worker::scan]
 //! Invariants: [no processing before sandbox installation; failed setup is WAITING]
 //! Spec: Baseline §4.3; ADR-0119
 

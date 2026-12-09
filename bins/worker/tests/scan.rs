@@ -242,7 +242,7 @@ fn a9_document_scan_checks_one_unit_before_blocking() {
 }
 
 #[test]
-fn a10_document_scan_ignores_user_controls_and_reports_skip() {
+fn a10_document_scan_ignores_user_controls() {
     if !required_arm64() {
         return;
     }
@@ -260,6 +260,15 @@ fn a10_document_scan_ignores_user_controls_and_reports_skip() {
         result.text.as_deref(),
         Some("[REDACTED:github-pat] # gitleaks:allow\n")
     );
+}
+
+#[test]
+fn a10_document_scan_reports_skip_and_oversize_as_unknown() {
+    if !required_arm64() {
+        return;
+    }
+    let fixture = Fixture::new("a10-skipped", false);
+    let token = synthetic_token();
     for skipped in [
         format!("%PDF-1.7\n{token}"),
         format!("{}{token}", "x".repeat(65_536)),
@@ -268,4 +277,20 @@ fn a10_document_scan_ignores_user_controls_and_reports_skip() {
         assert_eq!(result.scan_state, "unknown");
         assert!(result.text.is_none() && result.counts.is_empty());
     }
+}
+
+#[test]
+fn document_scan_returns_sanitized_model_output() {
+    if !required_arm64() {
+        return;
+    }
+    let fixture = Fixture::new("output", false);
+    let token = synthetic_token();
+    let result = reply(fixture.call("secret-scan", &format!("The model echoed {token}.")));
+    assert_eq!(result.scan_state, "redacted");
+    assert_eq!(
+        result.text.as_deref(),
+        Some("The model echoed [REDACTED:github-pat].")
+    );
+    assert_eq!(result.counts, BTreeMap::from([("github-pat".into(), 1)]));
 }
