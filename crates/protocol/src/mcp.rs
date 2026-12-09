@@ -373,6 +373,7 @@ pub struct McpHttpConfig {
     oauth_issuer: Option<String>,
     legacy_enabled: bool,
     startup: Option<MethodRouter>,
+    artifact_upload: Option<(Router, usize)>,
 }
 
 impl McpHttpConfig {
@@ -391,6 +392,7 @@ impl McpHttpConfig {
             oauth_issuer: None,
             legacy_enabled: false,
             startup: None,
+            artifact_upload: None,
         })
     }
 
@@ -411,6 +413,12 @@ impl McpHttpConfig {
     #[must_use]
     pub fn with_host_startup(mut self, handler: MethodRouter) -> Self {
         self.startup = Some(handler);
+        self
+    }
+
+    #[must_use]
+    pub fn with_artifact_upload(mut self, router: Router, max_chunk_bytes: usize) -> Self {
+        self.artifact_upload = Some((router, max_chunk_bytes));
         self
     }
 
@@ -503,9 +511,21 @@ impl McpAdapter {
                 self.boundary(route),
                 request_boundary,
             ));
-        let router = self
+        let mut router = self
             .with_metadata(router, route)
             .merge(self.startup_router());
+        if let Some((upload, cap)) = &self.config.artifact_upload {
+            let boundary = BoundaryConfig {
+                artifact_upload: true,
+                max_request_body_bytes: (*cap).min(self.config.max_request_body_bytes),
+                ..self.boundary(route)
+            };
+            router = router.merge(
+                upload
+                    .clone()
+                    .route_layer(middleware::from_fn_with_state(boundary, request_boundary)),
+            );
+        }
         if self.config.legacy_enabled {
             router.merge(self.legacy_router())
         } else {
@@ -563,6 +583,7 @@ impl McpAdapter {
             max_request_body_bytes: self.config.max_request_body_bytes,
             legacy,
             startup: false,
+            artifact_upload: false,
             expected_resource: issuer.map(|issuer| Arc::from(route.resource(issuer))),
             metadata_url: issuer.map(|issuer| format!("{issuer}{}", route.metadata_path())),
         }
@@ -583,6 +604,7 @@ struct BoundaryConfig {
     max_request_body_bytes: usize,
     legacy: bool,
     startup: bool,
+    artifact_upload: bool,
     expected_resource: Option<Arc<str>>,
     metadata_url: Option<String>,
 }
@@ -625,7 +647,10 @@ async fn request_boundary(
     next: Next,
 ) -> Response {
     let is_head = request.method() == axum::http::Method::HEAD;
-    if request.method() != axum::http::Method::POST && (!is_head || config.startup) {
+    if !config.artifact_upload
+        && request.method() != axum::http::Method::POST
+        && (!is_head || config.startup)
+    {
         return (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response();
     }
     if has_ambiguous_header(request.headers()) {
@@ -634,6 +659,7 @@ async fn request_boundary(
     if !is_head
         && !config.legacy
         && !config.startup
+        && !config.artifact_upload
         && request
             .headers()
             .get("mcp-protocol-version")
@@ -679,7 +705,7 @@ async fn request_boundary(
     if let Some(response) = boundary_access_response(&config, &context, is_head, has_bearer).await {
         return response;
     }
-    if config.startup {
+    if config.startup || config.artifact_upload {
         parts.extensions.insert(context);
     } else if let Err(status) =
         attach_rpc_payload(&mut parts, &bytes, context, request_state, config.legacy)
@@ -690,10 +716,17 @@ async fn request_boundary(
         .run(Request::from_parts(parts, Body::from(bytes)))
         .await;
     if !config.startup
+        && !config.artifact_upload
         && let Ok(status) = StatusCode::from_u16(status.load(Ordering::Acquire))
         && (!config.legacy || status != StatusCode::OK)
     {
         *response.status_mut() = status;
+    }
+    if config.artifact_upload {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
     }
     with_bearer_challenge(
         with_capacity_retry(response, &capacity_denied),
