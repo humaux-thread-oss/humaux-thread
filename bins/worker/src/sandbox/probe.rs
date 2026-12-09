@@ -9,7 +9,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 pub(super) const SAMPLE: &[u8] = b"\x45probe";
 
-pub(super) fn checked(result: libc::c_long) -> io::Result<libc::c_long> {
+pub(crate) fn checked(result: libc::c_long) -> io::Result<libc::c_long> {
     if result < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -22,14 +22,14 @@ pub(super) fn isolate(scratch: bool, limits: [u64; 4]) -> io::Result<()> {
     restrict(scratch, limits, None)
 }
 
-pub(super) fn close_descriptors(first: u32) -> io::Result<()> {
+pub(crate) fn close_descriptors(first: u32) -> io::Result<()> {
     // ADR-0119: Landlock cannot revoke an open descriptor.
     checked(unsafe { libc::syscall(libc::SYS_close_range, first, u32::MAX, 0_u32) })?;
     Ok(())
 }
 
 #[cfg(target_arch = "aarch64")]
-pub(super) fn isolate_scanner(executable: i32, limits: [u64; 4]) -> io::Result<()> {
+pub(crate) fn isolate_scanner(executable: i32, limits: [u64; 4]) -> io::Result<()> {
     restrict(false, limits, Some(executable))
 }
 
@@ -222,7 +222,7 @@ fn ret(k: u32) -> libc::sock_filter {
     }
 }
 
-pub(super) fn controls(scratch: bool) -> bool {
+pub(crate) fn controls(scratch: bool) -> bool {
     for family in [libc::AF_INET, libc::AF_INET6] {
         let fd = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
         if fd >= 0 {

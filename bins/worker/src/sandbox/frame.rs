@@ -1,6 +1,6 @@
 //! `worker::sandbox::frame` — Bounded transport for one length-prefixed CBOR body per process.
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[]
-//! Called-by: [worker::sandbox, worker::sandbox::limits, worker::scan]
+//! Called-by: [worker::sandbox, worker::sandbox::limits]
 //! Invariants: [64 MiB ceiling; exactly one frame]
 //! Spec: Baseline §4.3
 

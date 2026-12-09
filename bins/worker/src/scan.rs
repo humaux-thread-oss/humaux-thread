@@ -1,10 +1,12 @@
 //! `worker::scan` — Fixed Gitleaks processor for one complete C-M17-3 text unit.
-//! Depends-on: crates=[ciborium, libc, serde, serde_json, sha2]; services=[subprocess(current_exe), subprocess(gitleaks)]; env=[]; modules=[worker::sandbox, worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe]
-//! Called-by: [worker::sandbox]
+//! Depends-on: crates=[ciborium, libc, serde, serde_json, sha2]; services=[subprocess(current_exe), subprocess(gitleaks)]; env=[]; modules=[worker::sandbox, worker::sandbox::probe]
+//! Called-by: [worker::main, worker::sandbox]
 //! Invariants: [file identity is verified before isolated exec; incomplete scans never return text]
 //! Spec: ADR-0118 D-A/B/C; ADR-0119 D-A
 
-use super::{POISON, WAITING, frame, limits, limits::Limits, probe, wait_for};
+use crate::sandbox::{
+    POISON, WAITING, budget_for_scanner, probe, read_frame, wait_for, write_frame,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,7 +26,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     ptr, thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const SCANNER: &str = "/usr/local/bin/gitleaks";
@@ -56,33 +58,36 @@ impl ScanReply {
 pub(super) fn dispatch(
     startup_probe: bool,
     envelope: Option<&Path>,
-    limits: &Limits,
+    process_limits: [u64; 3],
+    frame_cap: u32,
+    wall: Duration,
 ) -> Result<(), u8> {
     let envelope = envelope.ok_or(WAITING)?;
-    let budget = limits::scanner_budget(envelope).map_err(|_| WAITING)?;
+    let budget = budget_for_scanner(envelope).map_err(|_| WAITING)?;
     if startup_probe {
         let sample = ["gh", "p_", "RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl"].concat();
-        let (result, pid) = run(sample, envelope, &budget, limits).map_err(|_| WAITING)?;
+        let (result, pid) =
+            run(sample, envelope, budget, process_limits, wall).map_err(|_| WAITING)?;
         if result.scan_state == "redacted" && result.counts.get("github-pat") == Some(&1) {
+            let (memory, address) = budget;
             println!(
-                "READY pid={pid} memory_max={} memory_swap_max=0 address_space={}",
-                budget.memory_bytes, budget.address_bytes
+                "READY pid={pid} memory_max={memory} memory_swap_max=0 address_space={address}"
             );
             return Ok(());
         }
         return Err(WAITING);
     }
-    let result = match read_unit(limits.frame_bytes) {
-        Some(unit) => run(unit, envelope, &budget, limits)?.0,
+    let result = match read_unit(frame_cap) {
+        Some(unit) => run(unit, envelope, budget, process_limits, wall)?.0,
         None => ScanReply::unknown(),
     };
     let mut encoded = Vec::new();
     ciborium::into_writer(&result, &mut encoded).map_err(|_| POISON)?;
-    frame::write(io::stdout().lock(), &encoded, limits.frame_bytes).map_err(|_| POISON)
+    write_frame(&encoded, frame_cap).map_err(|_| POISON)
 }
 
 fn read_unit(frame_cap: u32) -> Option<String> {
-    let body = frame::read(io::stdin().lock(), frame_cap.min(UNIT_BYTES + 5)).ok()?;
+    let body = read_frame(frame_cap.min(UNIT_BYTES + 5)).ok()?;
     let mut reader = Cursor::new(&body);
     let text: String = ciborium::from_reader(&mut reader).ok()?;
     (reader.position() == body.len() as u64 && text.len() <= UNIT_BYTES as usize).then_some(text)
@@ -91,8 +96,9 @@ fn read_unit(frame_cap: u32) -> Option<String> {
 fn run(
     unit: String,
     envelope: &Path,
-    budget: &limits::ScannerBudget,
-    limits: &Limits,
+    (memory, address): (u64, u64),
+    [cpu, file, fds]: [u64; 3],
+    wall: Duration,
 ) -> Result<(ScanReply, u32), u8> {
     let stdin = sealed_input(unit.as_bytes()).map_err(|_| WAITING)?;
     // dep: subprocess(current_exe) — install isolation in a fresh child before executing the scanner.
@@ -100,15 +106,7 @@ fn run(
     command
         .args(["parse-sandbox", "--scanner-child"])
         .arg(envelope)
-        .args(
-            [
-                budget.address_bytes,
-                limits.cpu_seconds,
-                limits.file_bytes,
-                limits.open_files,
-            ]
-            .map(|value| value.to_string()),
-        )
+        .args([address, cpu, file, fds].map(|value| value.to_string()))
         .current_dir("/")
         .env_clear()
         .stdin(stdin)
@@ -122,7 +120,7 @@ fn run(
     thread::scope(|scope| {
         let output = scope.spawn(move || bounded(stdout, REPORT_BYTES));
         let logs = scope.spawn(move || bounded(stderr, LOG_BYTES));
-        let status = wait_for(&mut child, start, limits.wall)?;
+        let status = wait_for(&mut child, start, wall)?;
         if status.code() == Some(i32::from(WAITING)) {
             return Err(WAITING);
         }
@@ -136,10 +134,7 @@ fn run(
             .zip(output)
             .zip(logs)
             .and_then(|((code, output), logs)| {
-                let receipt = format!(
-                    "SCANNER_START {pid} {} 0 {}",
-                    budget.memory_bytes, budget.address_bytes
-                );
+                let receipt = format!("SCANNER_START {pid} {memory} 0 {address}");
                 let logs = std::str::from_utf8(&logs).ok()?;
                 if logs.lines().next()? != receipt {
                     return None;
@@ -186,8 +181,8 @@ pub(super) fn child(args: impl Iterator<Item = OsString>) -> u8 {
         if !input_is_sealed() {
             return None;
         }
-        let budget = limits::scanner_budget(Path::new(&envelope)).ok()?;
-        if limits[0] != budget.address_bytes {
+        let (memory, address) = budget_for_scanner(Path::new(&envelope)).ok()?;
+        if limits[0] != address {
             return None;
         }
         let scanner = locked_executable().ok()?;
@@ -197,10 +192,8 @@ pub(super) fn child(args: impl Iterator<Item = OsString>) -> u8 {
         }
         writeln!(
             io::stderr().lock(),
-            "SCANNER_START {} {} 0 {}",
+            "SCANNER_START {} {memory} 0 {address}",
             std::process::id(),
-            budget.memory_bytes,
-            budget.address_bytes
         )
         .ok()?;
         // dep: subprocess(gitleaks) — Landlock only grants execution to the checked inode.

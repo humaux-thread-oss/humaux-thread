@@ -8,12 +8,12 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-const WAITING: u8 = 75;
+pub(super) const WAITING: u8 = 75;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-const POISON: u8 = 65;
+pub(super) const POISON: u8 = 65;
 
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> ExitCode {
     #[cfg(all(
@@ -46,14 +46,26 @@ mod limits;
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-mod probe;
+pub(super) mod probe;
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-#[path = "../scan.rs"]
-mod scan;
+pub(super) use linux::wait_for;
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-use linux::wait_for;
+pub(super) fn budget_for_scanner(envelope: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    let budget = limits::scanner_budget(envelope)?;
+    Ok((budget.memory_bytes, budget.address_bytes))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(super) fn read_frame(cap: u32) -> std::io::Result<Vec<u8>> {
+    frame::read(std::io::stdin().lock(), cap)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(super) fn write_frame(reply: &[u8], cap: u32) -> std::io::Result<()> {
+    frame::write(std::io::stdout().lock(), reply, cap)
+}
 
 #[cfg(all(
     target_os = "linux",
@@ -88,7 +100,7 @@ mod linux {
         }
         #[cfg(target_arch = "aarch64")]
         if mode == "--scanner-child" {
-            return ExitCode::from(super::scan::child(args));
+            return ExitCode::from(crate::scan::child(args));
         }
         let scanner = mode == "secret-scan" || mode == "--probe-secret-scan";
         let mut settings = Settings {
@@ -137,10 +149,16 @@ mod linux {
         }
         if scanner {
             #[cfg(target_arch = "aarch64")]
-            return match super::scan::dispatch(
+            return match crate::scan::dispatch(
                 mode == "--probe-secret-scan",
                 settings.cgroup.as_deref(),
-                &settings.limits,
+                [
+                    settings.limits.cpu_seconds,
+                    settings.limits.file_bytes,
+                    settings.limits.open_files,
+                ],
+                settings.limits.frame_bytes,
+                settings.limits.wall,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(code) => report(code),
@@ -277,7 +295,7 @@ mod linux {
         })
     }
 
-    pub(super) fn wait_for(
+    pub(crate) fn wait_for(
         child: &mut Child,
         start: Instant,
         wall: Duration,
