@@ -3,7 +3,7 @@
 //!   private.document_nodes, private.document_versions, private.evidence_objects, private.upload_sessions]
 //!   w=[private.upload_sessions]]; env=[];
 //!   modules=[adapters::confirm_token_repo, adapters::object_store, adapters::object_store::fs, adapters::postgres, application::document_read, application::document_upload, domain::error, domain::evidence, domain::identity, domain::source]
-//! Called-by: [tests]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
 //! Spec: Baseline §8.3.1; ADR-0115
 
