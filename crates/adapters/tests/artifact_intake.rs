@@ -4,7 +4,7 @@
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [session contracts use disposable PostgreSQL fixtures and rolled-back rows]
 //! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b
