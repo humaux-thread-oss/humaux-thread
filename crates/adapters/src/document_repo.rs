@@ -1,25 +1,36 @@
 //! `adapters::document_repo` — Stores upload quarantine sessions and reads canonical document text.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, time]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
 //!   private.document_nodes, private.document_versions, private.evidence_objects, private.upload_sessions]
 //!   w=[private.upload_sessions]]; env=[];
-//!   modules=[adapters::confirm_token_repo, adapters::postgres, application::document_read, domain::error, domain::evidence, domain::identity, domain::source]
-//! Called-by: []
+//!   modules=[adapters::confirm_token_repo, adapters::object_store, adapters::object_store::fs, adapters::postgres, application::document_read, application::document_upload, domain::error, domain::evidence, domain::identity, domain::source]
+//! Called-by: [tests]
 //! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
 //! Spec: Baseline §8.3.1; ADR-0115
 
+use std::{path::PathBuf, sync::Arc};
+
 use async_trait::async_trait;
-use humaux_application::document_read::{DocumentVersionReadPort, DocumentVersionText};
+use humaux_application::{
+    document_read::{DocumentVersionReadPort, DocumentVersionText},
+    document_upload::{
+        CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia, DocumentUploadPort,
+        DocumentUploadReceipt, MAX_UPLOAD_BYTES,
+    },
+};
 use humaux_domain::{
     error::ErrorCode,
     evidence::payload_sha256,
     identity::{AuthorizationScope, VisibilityClass},
     source::UploadMediaKind,
 };
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::types::Uuid;
 use time::OffsetDateTime;
 
 use crate::{
     confirm_token_repo::{set_authorization_local, set_write_authorization_local},
+    object_store::{ObjectKey, ObjectPrefix, ObjectStore, fs::FsObjectStore, temp_prefix},
     postgres::RuntimeDbPool,
 };
 
@@ -94,9 +105,9 @@ impl DocumentVersionReadPort for RuntimeDbPool {
     }
 }
 
-pub struct DocumentUploadSession {
-    pub id: Uuid,
-    pub deadline_at: OffsetDateTime,
+struct DocumentUploadSession {
+    id: Uuid,
+    deadline_at: OffsetDateTime,
     visibility: VisibilityClass,
     accepted: bool,
 }
@@ -120,7 +131,7 @@ impl RuntimeDbPool {
             .map(|session| session.id)
     }
 
-    pub async fn open_document_upload(
+    async fn open_document_upload(
         &self,
         scope: &AuthorizationScope,
         visibility: VisibilityClass,
@@ -162,7 +173,7 @@ impl RuntimeDbPool {
         })
     }
 
-    pub async fn write_document_upload_chunk(
+    async fn write_document_upload_chunk(
         &self,
         scope: &AuthorizationScope,
         session_id: Uuid,
@@ -177,7 +188,7 @@ impl RuntimeDbPool {
         .await
     }
 
-    pub async fn complete_document_upload(
+    async fn complete_document_upload(
         &self,
         scope: &AuthorizationScope,
         session_id: Uuid,
@@ -354,4 +365,290 @@ fn intake_error(error: sqlx::Error) -> ErrorCode {
         Some("42501") => ErrorCode::Forbidden,
         _ => ErrorCode::DependencyUnavailable,
     }
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+enum Media {
+    Text,
+    Markdown,
+    Png,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Declaration {
+    size_bytes: usize,
+    media: Media,
+}
+
+impl Declaration {
+    fn chunk_len(&self, index: usize) -> Result<usize, ErrorCode> {
+        let start = index
+            .checked_mul(CHUNK_BYTES)
+            .ok_or(ErrorCode::InvalidInput)?;
+        if self.size_bytes > MAX_UPLOAD_BYTES || start >= self.size_bytes {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(CHUNK_BYTES.min(self.size_bytes - start))
+    }
+}
+
+pub fn document_upload_port(
+    pool: Arc<RuntimeDbPool>,
+    path: PathBuf,
+) -> std::io::Result<Arc<dyn DocumentUploadPort>> {
+    Ok(Arc::new(PostgresDocumentUpload {
+        pool,
+        store: FsObjectStore::new(path)?,
+    }))
+}
+
+struct PostgresDocumentUpload {
+    pool: Arc<RuntimeDbPool>,
+    store: FsObjectStore,
+}
+
+#[async_trait]
+impl DocumentUploadPort for PostgresDocumentUpload {
+    async fn create(
+        &self,
+        scope: &AuthorizationScope,
+        request: CreateDocumentUpload,
+    ) -> Result<DocumentUploadReceipt, ErrorCode> {
+        let media = match request.media {
+            DocumentUploadMedia::Text => Media::Text,
+            DocumentUploadMedia::Markdown => Media::Markdown,
+            DocumentUploadMedia::Png => Media::Png,
+        };
+        let declaration = Declaration {
+            size_bytes: request.size_bytes,
+            media,
+        };
+        declaration.chunk_len(0)?;
+        let visibility = if request.workspace_shared {
+            VisibilityClass::WorkspaceShared
+        } else {
+            VisibilityClass::UserPrivate
+        };
+        let session = self
+            .pool
+            .open_document_upload(scope, visibility, request.review_window)
+            .await?;
+        let prefix = temp_prefix(scope.tenant_id().0, session.id);
+        let bytes = serde_json::to_vec(&declaration).map_err(|_| ErrorCode::Internal)?;
+        self.store
+            .put(&object(&prefix, "declaration")?, &bytes)
+            .map_err(storage_error)?;
+        Ok(DocumentUploadReceipt {
+            session_id: session.id,
+            deadline_at: session.deadline_at,
+        })
+    }
+
+    async fn put_chunk(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+        index: usize,
+        bytes: &[u8],
+    ) -> Result<(), ErrorCode> {
+        let prefix = temp_prefix(scope.tenant_id().0, session_id);
+        self.pool
+            .write_document_upload_chunk(scope, session_id, || {
+                let length = self.declaration(&prefix)?.chunk_len(index)?;
+                if bytes.len() != length {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                let key = object(&prefix, &format!("chunks/{index}"))?;
+                match self.store.get(&key).map_err(storage_error)? {
+                    Some(existing) if existing.as_slice() != bytes => Err(ErrorCode::Conflict),
+                    Some(_) => Ok(()),
+                    None => self.store.put(&key, bytes).map_err(storage_error),
+                }
+            })
+            .await
+    }
+
+    async fn commit(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+        expected_sha256: [u8; 32],
+    ) -> Result<DocumentUploadReceipt, ErrorCode> {
+        let prefix = temp_prefix(scope.tenant_id().0, session_id);
+        let session = self
+            .pool
+            .complete_document_upload(scope, session_id, || {
+                let (kind, actual) = self.inspect(&prefix)?;
+                if actual != expected_sha256 {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                Ok((kind, actual))
+            })
+            .await?;
+        Ok(DocumentUploadReceipt {
+            session_id: session.id,
+            deadline_at: session.deadline_at,
+        })
+    }
+}
+
+impl PostgresDocumentUpload {
+    fn declaration(&self, prefix: &ObjectPrefix) -> Result<Declaration, ErrorCode> {
+        let key = object(prefix, "declaration")?;
+        let bytes = self
+            .store
+            .get(&key)
+            .map_err(storage_error)?
+            .ok_or(ErrorCode::NotFound)?;
+        serde_json::from_slice(&bytes).map_err(|_| ErrorCode::CannotEstablishCompleteness)
+    }
+
+    fn inspect(&self, prefix: &ObjectPrefix) -> Result<(UploadMediaKind, [u8; 32]), ErrorCode> {
+        let declaration = self.declaration(prefix)?;
+        declaration.chunk_len(0)?;
+        let chunk_count = declaration.size_bytes.div_ceil(CHUNK_BYTES);
+        let mut hash = Sha256::new();
+        let mut tail = Vec::new();
+        let mut png = PngChunks::new();
+        let mut invalid_media = false;
+        for index in 0..chunk_count {
+            let key = object(prefix, &format!("chunks/{index}"))?;
+            let bytes = self
+                .store
+                .get(&key)
+                .map_err(storage_error)?
+                .ok_or(ErrorCode::Conflict)?;
+            if bytes.len() != declaration.chunk_len(index)? {
+                return Err(ErrorCode::CannotEstablishCompleteness);
+            }
+            hash.update(&bytes);
+            let png_start = if index == 0 { 33 } else { 0 };
+            if index == 0 {
+                invalid_media = embedded_pdf(&bytes)
+                    || match declaration.media {
+                        Media::Png => !valid_png_header(&bytes),
+                        Media::Text | Media::Markdown => bytes.starts_with(PNG_SIGNATURE),
+                    };
+            }
+            match declaration.media {
+                Media::Png => {
+                    if !invalid_media {
+                        invalid_media = !png.observe(&bytes[png_start..]);
+                    }
+                }
+                Media::Text | Media::Markdown => {
+                    invalid_media |= bytes
+                        .iter()
+                        .any(|byte| matches!(byte, 0..=8 | 11..=12 | 14..=31 | 127));
+                    tail.extend_from_slice(&bytes);
+                    match std::str::from_utf8(&tail) {
+                        Ok(_) => tail.clear(),
+                        Err(error) if error.error_len().is_none() && index + 1 < chunk_count => {
+                            tail.drain(..error.valid_up_to());
+                        }
+                        Err(_) => {
+                            invalid_media = true;
+                            tail.clear();
+                        }
+                    }
+                }
+            }
+        }
+        if invalid_media || matches!(declaration.media, Media::Png) && !png.finished() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let kind = match declaration.media {
+            Media::Text => UploadMediaKind::Text,
+            Media::Markdown => UploadMediaKind::Markdown,
+            Media::Png => UploadMediaKind::Image,
+        };
+        Ok((kind, hash.finalize().into()))
+    }
+}
+
+struct PngChunks {
+    header: [u8; 8],
+    header_len: usize,
+    remaining: usize,
+    image_data_seen: bool,
+    end_seen: bool,
+}
+
+impl PngChunks {
+    fn new() -> Self {
+        Self {
+            header: [0; 8],
+            header_len: 0,
+            remaining: 0,
+            image_data_seen: false,
+            end_seen: false,
+        }
+    }
+
+    fn observe(&mut self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            if self.remaining != 0 {
+                let consumed = bytes.len().min(self.remaining);
+                self.remaining -= consumed;
+                bytes = &bytes[consumed..];
+                continue;
+            }
+            if self.end_seen {
+                return false;
+            }
+            let consumed = bytes.len().min(self.header.len() - self.header_len);
+            self.header[self.header_len..self.header_len + consumed]
+                .copy_from_slice(&bytes[..consumed]);
+            self.header_len += consumed;
+            bytes = &bytes[consumed..];
+            if self.header_len < self.header.len() {
+                continue;
+            }
+            let [a, b, c, d, e, f, g, h] = self.header;
+            let length = u32::from_be_bytes([a, b, c, d]) as usize;
+            if length > MAX_UPLOAD_BYTES {
+                return false;
+            }
+            match &[e, f, g, h] {
+                b"IHDR" | b"acTL" | b"fcTL" | b"fdAT" => return false,
+                b"IDAT" => self.image_data_seen |= length != 0,
+                b"IEND" if length == 0 && self.image_data_seen => self.end_seen = true,
+                b"IEND" => return false,
+                _ => (),
+            }
+            self.remaining = length + 4; // The PNG frame includes CRC bytes.
+            self.header_len = 0;
+        }
+        true
+    }
+
+    fn finished(&self) -> bool {
+        self.end_seen && self.remaining == 0
+    }
+}
+
+fn embedded_pdf(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|window| window == b"%PDF-")
+}
+
+fn valid_png_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 33 || !bytes.starts_with(PNG_SIGNATURE) || &bytes[8..16] != b"\0\0\0\rIHDR" {
+        return false;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("validated PNG header size"));
+    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("validated PNG header size"));
+    width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+}
+
+fn object(prefix: &ObjectPrefix, suffix: &str) -> Result<ObjectKey, ErrorCode> {
+    ObjectKey::parse(&format!("{}{suffix}", prefix.as_str())).map_err(|_| ErrorCode::Internal)
+}
+
+fn storage_error(_: std::io::Error) -> ErrorCode {
+    ErrorCode::DependencyUnavailable
 }

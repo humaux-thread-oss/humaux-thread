@@ -1,16 +1,27 @@
 //! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe and upgrade contracts.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.upload_sessions] w=[control.api_keys, control.memberships,
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::postgres, adapters::tests::support::throwaway_db, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [session contracts use disposable PostgreSQL fixtures and rolled-back rows]
 //! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b
 
+use std::{path::PathBuf, sync::Arc};
+
+use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
+use humaux_application::document_upload::{CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia};
+use humaux_domain::{
+    error::ErrorCode,
+    identity::{AuthorizationScope, BoundedSet, PrincipalId},
+    ids::{TenantId, UserId, WorkspaceId},
+};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 #[test]
 fn g_m17_7_workspace_shared_screenshot_is_rejected() {
@@ -36,14 +47,7 @@ mod throwaway_db;
 
 #[test]
 fn document_repo_creates_and_classifies_scoped_quarantine() {
-    use humaux_adapters::postgres::RuntimeDbPool;
-    use humaux_domain::{
-        error::ErrorCode,
-        identity::{AuthorizationScope, BoundedSet, PrincipalId, VisibilityClass},
-        ids::{TenantId, UserId, WorkspaceId},
-        source::UploadMediaKind,
-    };
-    use uuid::Uuid;
+    use humaux_domain::{error::ErrorCode, identity::VisibilityClass, source::UploadMediaKind};
 
     let Ok(dsn) = std::env::var("HUMAUX_GATEWAY_PG_DSN") else {
         skip_or_fail(
@@ -56,29 +60,7 @@ fn document_repo_creates_and_classifies_scoped_quarantine() {
     let db = throwaway_db::create("m17_repo").unwrap_or_else(|error| panic!("{error:?}"));
     // dep: PostgreSQL(owner) — fixture setup and assertions on a disposable database.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
-    let [tenant, user, workspace, principal] = std::array::from_fn(|_| Uuid::new_v4());
-    // dep: PostgreSQL(owner) — seed an active user PAT and its actual workspace.
-    let mut transaction = client.transaction().unwrap();
-    for (sql, bindings) in [
-        ("INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1,'fixture','ACTIVE')", &[&tenant][..]),
-        ("INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')", &[&user]),
-        ("INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'OWNER','ACTIVE')", &[&tenant,&user]),
-        ("INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'fixture')", &[&tenant,&workspace]),
-        ("INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role) VALUES ($1,$2,$3,'OWNER')", &[&tenant,&workspace,&user]),
-        ("INSERT INTO control.api_keys (api_key_id,tenant_id,prefix,key_hash,status,authorization_version,user_id,workspace_id,tenant_security_epoch,user_security_epoch)
-          VALUES ($1,$2,md5($1::uuid::text),sha256('fixture'::bytea),'ACTIVE',1,$3,$4,0,0)", &[&principal,&tenant,&user,&workspace]),
-    ] {
-        let bindings = bindings.iter().map(|value| *value as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
-        transaction.execute(sql, &bindings).unwrap();
-    }
-    transaction.commit().unwrap();
-
-    let scope = AuthorizationScope::new(
-        TenantId(tenant),
-        PrincipalId(principal),
-        Some(UserId(user)),
-        BoundedSet::new([WorkspaceId(workspace)]).unwrap(),
-    );
+    let scope = seed_document_scope(&mut client);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = runtime.block_on(async {
         // dep: PostgreSQL(role_gateway) — exercise the production adapter with a synthetic credential.
@@ -107,6 +89,189 @@ fn document_repo_creates_and_classifies_scoped_quarantine() {
            FROM private.upload_sessions WHERE session_id = $1", &[&session],
     ).unwrap();
     assert!(row.get::<_, bool>(0));
+}
+
+fn seed_document_scope(client: &mut Client) -> AuthorizationScope {
+    let [tenant, user, workspace, principal] = std::array::from_fn(|_| Uuid::new_v4());
+    // dep: PostgreSQL(owner) — seed an active user PAT and its actual workspace.
+    let mut transaction = client.transaction().unwrap();
+    for (sql, bindings) in [
+        ("INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1,'fixture','ACTIVE')", &[&tenant][..]),
+        ("INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')", &[&user]),
+        ("INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'OWNER','ACTIVE')", &[&tenant,&user]),
+        ("INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'fixture')", &[&tenant,&workspace]),
+        ("INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role) VALUES ($1,$2,$3,'OWNER')", &[&tenant,&workspace,&user]),
+        ("INSERT INTO control.api_keys (api_key_id,tenant_id,prefix,key_hash,status,authorization_version,user_id,workspace_id,tenant_security_epoch,user_security_epoch)
+          VALUES ($1,$2,md5($1::uuid::text),sha256('fixture'::bytea),'ACTIVE',1,$3,$4,0,0)", &[&principal,&tenant,&user,&workspace]),
+    ] {
+        let bindings = bindings.iter().map(|value| *value as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
+        transaction.execute(sql, &bindings).unwrap();
+    }
+    transaction.commit().unwrap();
+
+    AuthorizationScope::new(
+        TenantId(tenant),
+        PrincipalId(principal),
+        Some(UserId(user)),
+        BoundedSet::new([WorkspaceId(workspace)]).unwrap(),
+    )
+}
+
+struct UploadVolume(PathBuf);
+
+impl UploadVolume {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("humaux-port-upload-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path).expect("isolated upload volume");
+        Self(path)
+    }
+}
+
+impl Drop for UploadVolume {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("remove disposable upload volume");
+    }
+}
+
+#[test]
+fn document_upload_port_resumes_and_commits_the_actual_bytes() {
+    let Ok(dsn) = std::env::var("HUMAUX_GATEWAY_PG_DSN") else {
+        skip_or_fail(
+            "document_upload_port_resumes_and_commits_the_actual_bytes",
+            "gateway DB DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    let db = throwaway_db::create("m17_upload_port").expect("disposable database");
+    // dep: PostgreSQL(owner) — isolate the document and read the written receipt.
+    let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
+    let scope = seed_document_scope(&mut client);
+    let volume = UploadVolume::new();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut data = vec![b'a'; CHUNK_BYTES - 1];
+    data.extend_from_slice("📎".as_bytes());
+    let hash: [u8; 32] = Sha256::digest(&data).into();
+
+    let receipt = runtime.block_on(async {
+        // dep: PostgreSQL(role_gateway) — use exactly the production port with a synthetic user.
+        let pool = Arc::new(
+            RuntimeDbPool::connect(&throwaway_db::with_db(&dsn, &db.name))
+                .await
+                .unwrap(),
+        );
+        let upload = document_upload_port(Arc::clone(&pool), volume.0.clone()).unwrap();
+        let request = CreateDocumentUpload {
+            size_bytes: data.len(),
+            media: DocumentUploadMedia::Text,
+            workspace_shared: false,
+            review_window: true,
+        };
+        let opened = upload.create(&scope, request).await.unwrap();
+        assert_eq!(
+            upload.commit(&scope, opened.session_id, hash).await.err(),
+            Some(ErrorCode::Conflict),
+        );
+        upload
+            .put_chunk(&scope, opened.session_id, 1, &data[CHUNK_BYTES..])
+            .await
+            .unwrap();
+        upload
+            .put_chunk(&scope, opened.session_id, 1, &data[CHUNK_BYTES..])
+            .await
+            .unwrap();
+        assert_eq!(
+            upload.put_chunk(&scope, opened.session_id, 1, b"bad").await,
+            Err(ErrorCode::Conflict),
+        );
+
+        drop(upload);
+        let upload = document_upload_port(pool, volume.0.clone()).unwrap();
+        upload
+            .put_chunk(&scope, opened.session_id, 0, &data[..CHUNK_BYTES])
+            .await
+            .unwrap();
+        let receipt = upload
+            .commit(&scope, opened.session_id, hash)
+            .await
+            .unwrap();
+        assert_eq!(receipt.session_id, opened.session_id);
+        assert_eq!(receipt.deadline_at, opened.deadline_at);
+        let replay = upload
+            .commit(&scope, receipt.session_id, [0; 32])
+            .await
+            .unwrap();
+        assert_eq!(replay.deadline_at, receipt.deadline_at);
+        assert_eq!(
+            upload
+                .put_chunk(&scope, receipt.session_id, 0, &data[..CHUNK_BYTES])
+                .await,
+            Err(ErrorCode::Conflict),
+        );
+        assert_bad_upload_stays_rejected(upload.as_ref(), &scope)
+            .await
+            .map(|rejected| (receipt, rejected))
+            .unwrap()
+    });
+    assert_upload_rows(&mut client, &scope, receipt.0.session_id, receipt.1, &hash);
+}
+
+async fn assert_bad_upload_stays_rejected(
+    upload: &dyn humaux_application::document_upload::DocumentUploadPort,
+    scope: &AuthorizationScope,
+) -> Result<Uuid, ErrorCode> {
+    let data = b"synthetic digest mismatch";
+    let opened = upload
+        .create(
+            scope,
+            CreateDocumentUpload {
+                size_bytes: data.len(),
+                media: DocumentUploadMedia::Text,
+                workspace_shared: false,
+                review_window: false,
+            },
+        )
+        .await?;
+    upload.put_chunk(scope, opened.session_id, 0, data).await?;
+    assert_eq!(
+        upload.commit(scope, opened.session_id, [0; 32]).await.err(),
+        Some(ErrorCode::InvalidInput),
+    );
+    assert_eq!(
+        upload.put_chunk(scope, opened.session_id, 0, data).await,
+        Err(ErrorCode::NotFound),
+    );
+    Ok(opened.session_id)
+}
+
+fn assert_upload_rows(
+    client: &mut Client,
+    scope: &AuthorizationScope,
+    accepted: Uuid,
+    rejected: Uuid,
+    expected: &[u8; 32],
+) {
+    // dep: PostgreSQL(owner) — read quarantine state and digest from the actual SQL rows.
+    let tenant = scope.tenant_id().0;
+    let row = client.query_one(
+        "SELECT state, media_kind, content_sha256, deadline_at = received_at + interval '72 hours'
+         FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+        &[&tenant,&accepted],
+    ).unwrap();
+    assert_eq!(row.get::<_, String>(0), "ACCEPTED");
+    assert_eq!(row.get::<_, String>(1), "TEXT");
+    assert_eq!(row.get::<_, Vec<u8>>(2), expected.as_slice());
+    assert!(row.get::<_, bool>(3));
+    let row = client
+        .query_one(
+            "SELECT state, content_sha256 IS NULL, deadline_at = received_at + interval '24 hours'
+         FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+            &[&tenant, &rejected],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "REJECTED");
+    assert!(row.get::<_, bool>(1));
+    assert!(row.get::<_, bool>(2));
 }
 
 #[test]

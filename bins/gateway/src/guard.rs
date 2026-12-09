@@ -1004,18 +1004,15 @@ impl GatewayGuard {
         let scope =
             Self::authorize_bearer(&credential, "artifact:manage", Some(workspace), context)?;
         let operation = "artifact.create_upload";
-        let result = async {
-            if !self.network_allowed(&network, Some(&scope)) {
-                return Err(ErrorCode::Forbidden);
-            }
-            self.postauth_rate(context, &scope, operation)?;
-            let facts = self.ports.quota.policy_facts(&scope).await?;
-            read_quota::quota_policy(&facts, read_quota::BMO_ENTITLEMENT)?;
-            tokio::time::timeout(self.settings.handler_timeout, handler(scope.clone()))
+        let result = match self
+            .check_artifact_transfer_policy(context, &network, &scope)
+            .await
+        {
+            Ok(()) => tokio::time::timeout(self.settings.handler_timeout, handler(scope.clone()))
                 .await
-                .unwrap_or(Err(ErrorCode::DependencyUnavailable))
-        }
-        .await;
+                .unwrap_or(Err(ErrorCode::DependencyUnavailable)),
+            Err(code) => Err(code),
+        };
         self.audit(
             context,
             &network,
@@ -1026,6 +1023,21 @@ impl GatewayGuard {
         )
         .await?;
         result
+    }
+
+    async fn check_artifact_transfer_policy(
+        &self,
+        context: &McpHttpContext,
+        network: &ClientNetworkIdentity,
+        scope: &AuthorizationScope,
+    ) -> Result<(), ErrorCode> {
+        if !self.network_allowed(network, Some(scope)) {
+            return Err(ErrorCode::Forbidden);
+        }
+        self.postauth_rate(context, scope, "artifact.create_upload")?;
+        let facts = self.ports.quota.policy_facts(scope).await?;
+        read_quota::quota_policy(&facts, read_quota::BMO_ENTITLEMENT)?;
+        Ok(())
     }
 
     /// Continuity keeps the raw optional workspace only as a database result filter. The

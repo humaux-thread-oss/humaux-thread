@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::postgres, application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::artifact, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::artifact, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -35,6 +35,7 @@ use humaux_application::coordination::{
 };
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
+use humaux_application::document_upload::DocumentUploadPort;
 use humaux_application::lifecycle_execution::{
     ArchiveResult, LifecycleConfirmation, RestoreResult,
 };
@@ -194,8 +195,8 @@ pub struct GatewayMcpApplication {
     /// through `reject_unsupported`.
     enumeration: Option<(Duration, usize)>,
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
-    artifact_pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
-    artifact_upload: Option<Arc<crate::artifact::DocumentUpload>>,
+    artifact_upload_factory: crate::bootstrap::ArtifactUploadFactory,
+    artifact_upload: Option<Arc<dyn DocumentUploadPort>>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
 }
@@ -475,7 +476,7 @@ impl GatewayMcpApplication {
             confirmation_notes,
             context_recall_reads,
             continuity,
-            artifact_pool,
+            artifact_upload_factory,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -496,7 +497,7 @@ impl GatewayMcpApplication {
             mood_half_life: None,
             enumeration: None,
             task_coordination: None,
-            artifact_pool,
+            artifact_upload_factory,
             artifact_upload: None,
             #[cfg(test)]
             trusted_continuity_scope: None,
@@ -504,10 +505,7 @@ impl GatewayMcpApplication {
     }
 
     pub fn enable_artifact_upload(&mut self, root: std::path::PathBuf) -> std::io::Result<()> {
-        self.artifact_upload = Some(Arc::new(crate::artifact::DocumentUpload::new(
-            Arc::clone(&self.artifact_pool),
-            root,
-        )?));
+        self.artifact_upload = Some((self.artifact_upload_factory)(root)?);
         Ok(())
     }
 
@@ -1741,9 +1739,13 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 |request| async move {
                     let workspace = request.workspace_id().ok_or(ErrorCode::Forbidden)?;
-                    let result = upload
-                        .create(request.authorization(), workspace, value)
-                        .await?;
+                    let result = crate::artifact::create(
+                        upload.as_ref(),
+                        request.authorization(),
+                        workspace,
+                        value,
+                    )
+                    .await?;
                     self.catalog.validate_output(ToolName::Artifact, &result)?;
                     output(result)
                 },
