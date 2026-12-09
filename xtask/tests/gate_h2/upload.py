@@ -11,7 +11,8 @@ APP = "humaux_gateway::mcp_application::GatewayMcpApplication"
 TARGET = "humaux_adapters::document_repo::document_upload_port"
 CONSTANT = "humaux_adapters::document_repo::DOCUMENT_UPLOAD_PORT_FACTORY"
 CONFIGURE = "humaux_gateway::bootstrap::configure_artifact_upload"
-POLICY = {"kind": "wiring-item", "item": CONFIGURE, "field": TABLE + "::document_upload",
+GATEWAY_FILE = "bins/gateway/src/bootstrap.rs"
+POLICY = {"file": GATEWAY_FILE, "profile": "humaux_gateway/lib []", "kind": "wiring-item", "item": CONFIGURE, "field": TABLE + "::document_upload",
           "target": TARGET, "sink": APP + "::artifact_upload"}
 REQUIRED = {"adapter", "table", "receiver", "invoke", "configure", "install", "getter", "startup",
             "field-use", "factory-use", "target-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application", "concrete-port"}
@@ -103,10 +104,20 @@ def verify(tags, profiles):
     return {"state": "proved", "policy": POLICY, "profiles": profiles, "edges": tags}
 
 
-def catalog_role(catalog):
+def catalog_role(catalog, observation):
     for item in catalog.get("direction_wiring", []):
-        if item["file"] == "bins/gateway/src/bootstrap.rs" and item["item"] == "bootstrap::configure_artifact_upload":
+        if item["file"] == GATEWAY_FILE and item["item"] == "bootstrap::configure_artifact_upload":
             assert item["kind"] == POLICY["kind"], "U3 upload assembly must be a wiring-item"
+    # A fresh indirect call has no direct-site key in direction_wiring or historic DENY to migrate.
+    declared = catalog.get("direction_factory_wiring", [])
+    if observation["state"] == "absent":
+        assert not declared, "U3 stale registration for absent upload endpoint"
+        return
+    assert declared == [POLICY], "U3 requires one exact catalog wiring-item for the upload endpoint"
+    configure, = observation["edges"]["configure"]
+    assert configure[0] == POLICY["item"] and configure[5].rsplit(":", 2)[0] == POLICY["file"], "U3 registered item source mismatch"
+    crate, features, _ = observation["profiles"]["configure"][0]
+    assert POLICY["profile"] == f"{crate}/lib [{features}]", "U3 registered profile mismatch"
 
 
 def fixture(work, evidence, driver, sysroot):
@@ -148,17 +159,35 @@ mod bootstrap {
         if mutation:
             assert original.count(mutation[0]) == 1
             source = original.replace(*mutation)
-        (path / "lib.rs").write_text(source)
+        source_digest = sha256(source.encode()).hexdigest()
+        sources = {"humaux_adapters": "crates/adapters/src/document_repo.rs",
+                   "humaux_protocol": "crates/protocol/src/mcp.rs", "humaux_gateway": GATEWAY_FILE}
+        for file in sources.values():
+            src = path / file
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text(source)
+        if not mutation:
+            bundle = evidence / "upload-fixture-objects" / name
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "source.rs").write_text(source)
         phases = {}
         for phase in (("cold",) if mutation else ("cold", "warm")):
             raw = path / phase
             raw.mkdir()
+            outputs = (path / "metadata") if mutation else (bundle / phase)
+            outputs.mkdir()
+            artifacts = {}
             for crate, flags in [("humaux_adapters", ["--cfg", "adapter"]),
                                  ("humaux_protocol", ["--cfg", "protocol"]),
-                                 ("humaux_gateway", ["--extern", "humaux_adapters=libhumaux_adapters.rmeta",
-                                                      "--extern", "humaux_protocol=libhumaux_protocol.rmeta"])]:
-                subprocess.run([*command, "--crate-name", crate, *flags, "lib.rs"], cwd=path,
+                                 ("humaux_gateway", ["--extern", f"humaux_adapters={outputs}/libhumaux_adapters.rmeta",
+                                                      "--extern", f"humaux_protocol={outputs}/libhumaux_protocol.rmeta"])]:
+                subprocess.run([*command, "--crate-name", crate, *flags, "--out-dir", outputs, sources[crate]], cwd=path,
                                env={**os.environ, "H2_RAW": str(raw)}, check=True)
+                if not mutation:
+                    result = outputs / f"lib{crate}.rmeta"
+                    artifacts[crate] = {"source": sources[crate], "source_sha256": source_digest,
+                                        "metadata": str(result.relative_to(evidence)),
+                                        "metadata_sha256": sha256(result.read_bytes()).hexdigest()}
             try:
                 with (evidence / f"upload-{name}-{phase}-driver.tsv").open("w") as witness:
                     phases[phase] = verify(*collect(raw, witness))
@@ -170,22 +199,33 @@ mod bootstrap {
             else:
                 assert not mutation, f"U3 accepted {name}"
                 assert phases[phase]["state"] == ("absent" if name == "absent" else "proved")
+                rows = evidence / f"upload-{name}-{phase}-driver.tsv"
+                (outputs / "manifest.json").write_text(json.dumps({"phase": phase, "revision": source_digest,
+                    "units": artifacts, "driver": rows.name, "driver_sha256": sha256(rows.read_bytes()).hexdigest()}, indent=2))
         if phases:
-            receipts[name] = {"head": sha256(source.encode()).hexdigest(), "phases": phases}
-
-    wrong_role = {"file": "bins/gateway/src/bootstrap.rs", "item": "bootstrap::configure_artifact_upload",
-                  "kind": "outbound-item"}
-    try:
-        catalog_role({"direction_wiring": [wrong_role]})
-    except AssertionError as error:
-        assert "must be a wiring-item" in str(error)
-        (evidence / "upload-catalog-role-red.log").write_text(str(error) + "\n")
-    else:
-        raise AssertionError("U3 accepted outbound role on the named startup item")
-    catalog_role({"direction_wiring": [{**wrong_role, "kind": "wiring-item"}]})
+            receipts[name] = {"head": source_digest, "phases": phases}
 
     before, after = receipts["absent"], receipts["clean"]
     absent, clean = before["phases"]["warm"], after["phases"]["warm"]
+    approved = {"direction_factory_wiring": [POLICY]}
+    wrong_role = {"file": GATEWAY_FILE, "item": "bootstrap::configure_artifact_upload", "kind": "outbound-item"}
+    for name, catalog, witness, reason in (
+        ("catalog-role", {**approved, "direction_wiring": [wrong_role]}, clean, "must be a wiring-item"),
+        ("missing-registration", {}, clean, "one exact catalog wiring-item"),
+        ("wrong-registration-role", {"direction_factory_wiring": [{**POLICY, "kind": "outbound-item"}]}, clean, "one exact catalog wiring-item"),
+        ("duplicate-registration", {"direction_factory_wiring": [POLICY, POLICY]}, clean, "one exact catalog wiring-item"),
+        ("wrong-registration-target", {"direction_factory_wiring": [{**POLICY, "target": CONSTANT}]}, clean, "one exact catalog wiring-item"),
+        ("stale-registration", approved, absent, "stale registration"),
+    ):
+        try:
+            catalog_role(catalog, witness)
+        except AssertionError as error:
+            assert reason in str(error), (name, error)
+            (evidence / f"upload-{name}-red.log").write_text(str(error) + "\n")
+        else:
+            raise AssertionError(f"U3 accepted {name}")
+    catalog_role({}, absent)
+    catalog_role(approved, clean)
     (evidence / "upload-fixture-green.json").write_text(json.dumps(clean, indent=2))
 
     def compare(old, new, previous, current):

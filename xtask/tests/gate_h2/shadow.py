@@ -2535,11 +2535,11 @@ def main(evidence):
     w2_fixture(work, evidence, driver, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
-    upload.catalog_role(roles)
     uploads = {}
     for phase in ("cold", "warm"):
         with (evidence / f"upload-{phase}-driver.tsv").open("w") as original:
             uploads[phase] = upload.verify(*upload.collect(work / phase, original))
+        upload.catalog_role(roles, uploads[phase])
     assert uploads["cold"] == uploads["warm"], "U3 startup upload evidence drifted"
     dump(evidence / "upload-u3.json", {"head": head, "phases": uploads})
     w2 = {phase: w2_bindings(driver, work / phase, production=True) for phase in ("cold", "warm")}
