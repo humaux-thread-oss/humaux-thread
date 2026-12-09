@@ -16612,6 +16612,7 @@ executed by:
 - `maintenance::tests::partitions`
 - `maintenance::tests::restore_erasure`
 - `maintenance::tests::support::containers`
+- `worker::tests::sandbox`
 - `xtask::dep_map`
 - `xtask::load`
 
@@ -16762,6 +16763,7 @@ executed by:
 ### `subprocess(sha256sum)`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `worker::tests::sandbox`
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
