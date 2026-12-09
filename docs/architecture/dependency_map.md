@@ -17271,6 +17271,7 @@ modules naming it:
 - `adapters::structured_reasoning`
 - `adapters::subject_repo`
 - `adapters::tests::a2_point_identity`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
@@ -17514,6 +17515,7 @@ modules naming it:
 - `adapters::coord_task_repo`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
+- `adapters::document_repo`
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
 - `adapters::evidence_repo`
@@ -17624,6 +17626,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::distill_repo`
+- `adapters::document_repo`
 - `adapters::forget_repo`
 - `adapters::knowledge_backup_repo`
 - `adapters::maintenance_repo`
@@ -17653,6 +17656,7 @@ why: serializable adapter responses
 
 modules naming it:
 - `adapters::coord_task_repo`
+- `adapters::document_repo`
 - `adapters::plan_repo`
 - `adapters::processing_status`
 - `adapters::project_rollup`
@@ -17672,6 +17676,7 @@ modules naming it:
 - `adapters::contribution_reasoner`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
+- `adapters::document_repo`
 - `adapters::maintenance_repo`
 - `adapters::mechanism_observation`
 - `adapters::memory_repo`
@@ -17684,6 +17689,7 @@ modules naming it:
 - `adapters::retrieval_query_source`
 - `adapters::retrieve`
 - `adapters::role_hygiene`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::candidates`
 - `adapters::tests::confirm_token_retention`
 - `adapters::tests::consolidate_snapshot`
@@ -18487,6 +18493,7 @@ modules naming it:
 - `application::distill`
 - `application::distill_execution`
 - `application::document_read`
+- `application::document_upload`
 - `application::entitlement`
 - `application::forget`
 - `application::health`
@@ -18677,6 +18684,7 @@ modules naming it:
 - `application::distill`
 - `application::distill_execution`
 - `application::document_read`
+- `application::document_upload`
 - `application::forget`
 - `application::health`
 - `application::independent_audit`
@@ -18724,6 +18732,7 @@ modules naming it:
 - `application::distill`
 - `application::distill_execution`
 - `application::document_read`
+- `application::document_upload`
 - `application::forget`
 - `application::knowledge_backup`
 - `application::knowledge_backup::drill_projection`
@@ -18767,6 +18776,7 @@ modules naming it:
 - `application::coordination`
 - `application::distill`
 - `application::distill_execution`
+- `application::document_upload`
 - `application::health`
 - `application::knowledge_backup`
 - `application::lifecycle_execution`
