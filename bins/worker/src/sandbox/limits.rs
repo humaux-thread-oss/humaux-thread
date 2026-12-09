@@ -112,9 +112,14 @@ fn effective_memory(group: &Path, root: &Path) -> io::Result<(u64, u64)> {
 
 fn read_cgroup_limit(group: &Path, name: &str) -> io::Result<u64> {
     let value = fs::read_to_string(group.join(name))?;
-    match value.trim() {
-        "max" => Ok(u64::MAX),
-        limit => limit.parse().map_err(|_| unproved_budget()),
+    // Linux cgroup v2 emits a newline-terminated limit record.
+    match value.as_str() {
+        "max\n" => Ok(u64::MAX),
+        limit => limit
+            .strip_suffix('\n')
+            .ok_or_else(unproved_budget)?
+            .parse()
+            .map_err(|_| unproved_budget()),
     }
 }
 
