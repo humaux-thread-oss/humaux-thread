@@ -116,6 +116,13 @@ impl RetrievalEmbeddingPort for UnexpectedEmbedding {
 }
 
 fn gateway(handle: &Handle) -> GatewayMcpApplication {
+    gateway_with_upload_root(handle, None)
+}
+
+fn gateway_with_upload_root(
+    handle: &Handle,
+    root: Option<std::path::PathBuf>,
+) -> GatewayMcpApplication {
     let policy = RememberPolicy::new(
         // ADR-0054 D-D: the family only — no default (tenant, workspace) pair.
         ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
@@ -165,15 +172,18 @@ fn gateway(handle: &Handle) -> GatewayMcpApplication {
     )
     .expect("semantic runtime");
     let runtime = Arc::new(runtime);
-    GatewayMcpApplication::new(
+    let mut application = GatewayMcpApplication::new(
         CanonicalCatalog::load().expect("closed canonical MCP catalog"),
         guard(Arc::clone(&runtime)),
-        runtime,
+        Arc::clone(&runtime),
         policy,
         RememberEventKind::UserMessage,
         bootstrap,
     )
-    .with_semantic_recall(semantic)
+    .with_semantic_recall(semantic);
+    humaux_gateway::bootstrap::configure_artifact_upload(&mut application, &runtime, root)
+        .expect("configure the fixture upload volume");
+    application
 }
 
 async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -320,11 +330,7 @@ impl UploadVolume {
     }
 
     fn gateway(&self, owner: &Handle) -> GatewayMcpApplication {
-        let mut application = gateway(owner);
-        application
-            .enable_artifact_upload(self.0.clone())
-            .expect("wire the isolated filesystem store");
-        application
+        gateway_with_upload_root(owner, Some(self.0.clone()))
     }
 }
 

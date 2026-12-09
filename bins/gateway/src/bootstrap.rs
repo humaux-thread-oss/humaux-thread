@@ -663,7 +663,7 @@ impl GatewayBootstrap {
         provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
             .await
             .map_err(BootstrapError::static_oauth_client)?;
-        configure_artifact_upload(&mut application, self.artifact_upload_root)?;
+        configure_artifact_upload(&mut application, &pool, self.artifact_upload_root)?;
         let application = Arc::new(application);
         let http = gateway_http(self.http, &application);
         Ok(GatewayRuntime {
@@ -815,19 +815,22 @@ fn parse_artifact_upload_root(
     Ok(Some(root))
 }
 
-fn configure_artifact_upload(
+/// Bind the configured quarantine volume to the gateway before it starts serving.
+pub fn configure_artifact_upload(
     application: &mut GatewayMcpApplication,
+    pool: &Arc<RuntimeDbPool>,
     root: Option<std::path::PathBuf>,
 ) -> Result<(), BootstrapError> {
-    match root {
-        None => Ok(()),
-        Some(root) => application.enable_artifact_upload(root).map_err(|_| {
+    if let Some(root) = root {
+        let port = humaux_adapters::document_upload_port(Arc::clone(pool), root).map_err(|_| {
             BootstrapError::new(
                 ARTIFACT_UPLOAD_ROOT_KEY,
                 "must be an existing temporary directory",
             )
-        }),
+        })?;
+        application.install_artifact_upload(port);
     }
+    Ok(())
 }
 
 fn gateway_http(http: McpHttpConfig, application: &Arc<GatewayMcpApplication>) -> McpHttpConfig {
@@ -2667,24 +2670,12 @@ pub fn passwordless_login_port(
     ))
 }
 
-pub(crate) struct ArtifactUploadFactory(Arc<RuntimeDbPool>);
-
-impl ArtifactUploadFactory {
-    pub(crate) fn create(
-        &self,
-        root: std::path::PathBuf,
-    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
-        humaux_adapters::document_upload_port(Arc::clone(&self.0), root)
-    }
-}
-
 pub(crate) struct McpWiring {
     pub(crate) remember_store: RememberStoreFactory,
     pub(crate) note_store: NoteStoreFactory,
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
-    pub(crate) artifact_upload_factory: ArtifactUploadFactory,
 }
 
 impl McpWiring {
@@ -2694,7 +2685,6 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            artifact_upload_factory: ArtifactUploadFactory(Arc::clone(&runtime_pool)),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
