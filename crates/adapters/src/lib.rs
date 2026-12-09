@@ -53,7 +53,9 @@ pub mod disclosure;
 pub mod distill_reasoner;
 pub mod distill_repo;
 mod document_repo;
-pub use document_repo::document_upload_port;
+pub use document_repo::{
+    DOCUMENT_UPLOAD_PORT_FACTORY, DocumentUploadPortFactory, document_upload_port,
+};
 pub mod egress_policy;
 pub mod email;
 pub mod entitlement_repo;
