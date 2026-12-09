@@ -475,6 +475,7 @@ impl GatewayMcpApplication {
             confirmation_notes,
             context_recall_reads,
             continuity,
+            document_upload_pool: _,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),

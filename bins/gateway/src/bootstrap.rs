@@ -2676,6 +2676,7 @@ pub(crate) struct McpWiring {
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
+    pub(crate) document_upload_pool: Arc<RuntimeDbPool>,
 }
 
 impl McpWiring {
@@ -2685,6 +2686,7 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
+            document_upload_pool: Arc::clone(&runtime_pool),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
