@@ -1,5 +1,5 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[libc]; services=[subprocess(humaux-worker)]; env=[CARGO_BIN_EXE_humaux-worker, SANDBOX_SYNTHETIC]; modules=[]
+//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, SANDBOX_SYNTHETIC]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
@@ -32,6 +32,87 @@ fn assert_waiting(output: Output) {
     assert_eq!(output.status.code(), Some(75));
     assert_eq!(output.stderr, b"WAITING\n");
     assert!(output.stdout.is_empty());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_document_worker_packs_and_checks_the_locked_binary() {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    struct BuildContext(PathBuf);
+    impl Drop for BuildContext {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove disposable image context");
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("humaux-document-worker-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let context = BuildContext(dir);
+    let dir = &context.0;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = fs::read(root.join("release.lock")).unwrap();
+    let dockerfile = root.join("deploy/images/humaux/Dockerfile");
+    let worker_binary = Path::new(env!("CARGO_BIN_EXE_humaux-worker"));
+    fs::create_dir(dir.join("bin")).unwrap();
+    fs::copy(worker_binary, dir.join("bin/humaux-worker")).unwrap();
+    let build = |output: &str| {
+        // dep: subprocess(docker) — build the real stage, exporting files without starting a container.
+        Command::new("docker")
+            .args([
+                "buildx",
+                "build",
+                "--progress=plain",
+                "--platform=linux/arm64",
+                "--target=document-worker",
+                "--file",
+            ])
+            .arg(&dockerfile)
+            .arg("--output")
+            .arg(format!("type=local,dest={}", dir.join(output).display()))
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+
+    let mut wrong_binary = lock.clone();
+    let binary_digest = lock.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+    wrong_binary[binary_digest] = if lock[binary_digest] == b'0' {
+        b'1'
+    } else {
+        b'0'
+    };
+    fs::write(dir.join("release.lock"), wrong_binary).unwrap();
+    let rejected = build("rejected");
+    let log = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && log.contains("gitleaks: FAILED"),
+        "{log}"
+    );
+    assert!(!dir.join("rejected/usr/local/bin/gitleaks").exists());
+
+    fs::write(dir.join("release.lock"), &lock).unwrap();
+    let packed = build("packed");
+    assert!(
+        packed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packed.stderr)
+    );
+    assert_eq!(
+        fs::read(dir.join("packed/usr/share/humaux/release.lock")).unwrap(),
+        lock
+    );
+    let fixture = std::env::var_os("HUMAUX_TEST_GITLEAKS_BIN").expect("CI scanner fixture");
+    assert!(
+        fs::read(dir.join("packed/usr/local/bin/gitleaks")).unwrap() == fs::read(fixture).unwrap()
+    );
+    assert!(
+        fs::read(dir.join("packed/usr/local/bin/humaux-worker")).unwrap()
+            == fs::read(worker_binary).unwrap()
+    );
 }
 
 #[cfg(not(all(

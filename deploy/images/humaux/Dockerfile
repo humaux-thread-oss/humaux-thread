@@ -20,6 +20,20 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:e792ab3d241a468a4fd7519ddbbebe
 # not enough; the drill's rebuild exercises it).
 # resolved 2026-10-07 (multi-arch index digest)
 FROM zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f AS gitleaks
+FROM gitleaks AS document-scan-fetch
+WORKDIR /m17-scan
+COPY release.lock .
+ADD https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz .
+RUN set -eu; head -n 1 release.lock | sha256sum -c -; tar -xzf gitleaks_*_linux_arm64.tar.gz gitleaks; sha256sum -c release.lock
+
+# Standalone M17 package, built with bin/humaux-worker and release.lock in the build context.
+FROM runtime AS document-worker
+COPY --chmod=0555 bin/humaux-worker /usr/local/bin/humaux-worker
+COPY --from=document-scan-fetch --chmod=0555 /m17-scan/gitleaks /usr/local/bin/gitleaks
+COPY release.lock /usr/share/humaux/release.lock
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/humaux-worker"]
+
 # W-9: the static docker CLI and the compose plugin for `dr` (D-H).
 # resolved 2026-10-07 (multi-arch index digest)
 FROM docker:29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca AS dockercli
