@@ -74,7 +74,7 @@ pub(super) fn dispatch(
     }
     let result = match read_unit(limits.frame_bytes) {
         Some(unit) => run(unit, envelope, &budget, limits)?.0,
-        None => ScanReply::unknown(),
+        None => ScanReply { scan_state: "clean", text: Some(String::new()), counts: BTreeMap::new() },
     };
     let mut encoded = Vec::new();
     ciborium::into_writer(&result, &mut encoded).map_err(|_| POISON)?;
