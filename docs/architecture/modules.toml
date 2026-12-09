@@ -21,6 +21,15 @@
 # Each target binds symbol, definition, ordered symbol@file facades and
 # AST positions (e.g. body.s1.c0.n1:call). A wiring-file uses item="<file>"
 # and prefixes each position with its named item and "#".
+[[direction_factory_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+item = "humaux_gateway::bootstrap::configure_artifact_upload"
+field = "humaux_gateway::bootstrap::RequestStoreFactories::document_upload"
+target = "humaux_adapters::document_repo::document_upload_port"
+sink = "humaux_gateway::mcp_application::GatewayMcpApplication::artifact_upload"
+
 [[direction_wiring]]
 file = "bins/admin/src/mechanism.rs"
 item = "mechanism::connect_pool"
