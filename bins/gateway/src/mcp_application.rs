@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -35,6 +35,7 @@ use humaux_application::coordination::{
 };
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
+use humaux_application::document_upload::DocumentUploadPort;
 use humaux_application::lifecycle_execution::{
     ArchiveResult, LifecycleConfirmation, RestoreResult,
 };
@@ -77,8 +78,8 @@ use humaux_domain::{
 };
 use humaux_protocol::{
     mcp::{
-        McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput,
-        host_startup_response,
+        McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments, ToolName,
+        ToolOutput, host_startup_response,
     },
     mcp_catalog::{CanonicalCatalog, OperationDescriptor},
 };
@@ -193,6 +194,7 @@ pub struct GatewayMcpApplication {
     /// through `reject_unsupported`.
     enumeration: Option<(Duration, usize)>,
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
+    artifact_upload: Option<Arc<dyn DocumentUploadPort>>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
 }
@@ -313,6 +315,13 @@ fn startup_transport_budget() -> u32 {
             .expect("startup max_tokens must be a u32")
     });
     *MAX_TOKENS
+}
+
+pub(crate) fn gateway_http(
+    http: McpHttpConfig,
+    application: &Arc<GatewayMcpApplication>,
+) -> McpHttpConfig {
+    http.with_host_startup(application.host_startup_handler())
 }
 
 async fn host_startup_http(
@@ -492,9 +501,18 @@ impl GatewayMcpApplication {
             mood_half_life: None,
             enumeration: None,
             task_coordination: None,
+            artifact_upload: None,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
+    }
+
+    pub(crate) fn context_recall_reads(&self) -> &crate::bootstrap::ContextRecallReadWiring {
+        &self.context_recall_reads
+    }
+
+    pub(crate) fn install_artifact_upload(&mut self, port: Arc<dyn DocumentUploadPort>) {
+        self.artifact_upload = Some(port);
     }
 
     /// §50 / ADR-0094 D-D: installs the boot-validated list publication budget.
