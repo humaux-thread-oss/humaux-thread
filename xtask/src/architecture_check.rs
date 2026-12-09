@@ -2679,6 +2679,16 @@ fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), S
     {
         return Err("Dockerfile: document-worker runtime base or contents drifted".into());
     }
+    let (base, body) = stage("gitleaks")?;
+    let pinned_scanner_toolchain = base.split_once('@').is_some_and(|(image, _)| {
+        image.starts_with("zricethezav/gitleaks:v")
+            && release_image_pin(base, &format!("{image}@sha256:"))
+    });
+    if !body.is_empty() || !pinned_scanner_toolchain {
+        return Err(
+            "Dockerfile: document-scan-fetch base must be a pinned, unmodified image".into(),
+        );
+    }
     let (base, body) = stage("document-scan-fetch")?;
     let source = format!(
         "ADD https://github.com/gitleaks/gitleaks/releases/download/v{version}/{archive} ."
