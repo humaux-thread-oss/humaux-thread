@@ -181,7 +181,7 @@ fn gateway_with_upload_root(
         bootstrap,
     )
     .with_semantic_recall(semantic);
-    humaux_gateway::bootstrap::configure_artifact_upload(&mut application, &runtime, root)
+    humaux_gateway::bootstrap::configure_artifact_upload(&mut application, root)
         .expect("configure the fixture upload volume");
     application
 }

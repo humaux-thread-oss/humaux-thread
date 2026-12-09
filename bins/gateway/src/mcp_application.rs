@@ -195,6 +195,7 @@ pub struct GatewayMcpApplication {
     /// through `reject_unsupported`.
     enumeration: Option<(Duration, usize)>,
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
+    artifact_upload_factory: crate::bootstrap::ArtifactUploadFactory,
     artifact_upload: Option<Arc<dyn DocumentUploadPort>>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
@@ -475,7 +476,7 @@ impl GatewayMcpApplication {
             confirmation_notes,
             context_recall_reads,
             continuity,
-            document_upload_pool: _,
+            artifact_upload_factory,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -496,10 +497,15 @@ impl GatewayMcpApplication {
             mood_half_life: None,
             enumeration: None,
             task_coordination: None,
+            artifact_upload_factory,
             artifact_upload: None,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
+    }
+
+    pub(crate) fn artifact_upload_port_factory(&self) -> &crate::bootstrap::ArtifactUploadFactory {
+        &self.artifact_upload_factory
     }
 
     pub(crate) fn install_artifact_upload(&mut self, port: Arc<dyn DocumentUploadPort>) {
