@@ -994,6 +994,7 @@ files = [
   "crates/adapters/src/s3.rs",
   "crates/adapters/tests/artifact_intake.rs",
   "crates/application/src/document_read.rs",
+  "crates/application/src/document_upload.rs",
   "crates/domain/src/document.rs",
 ]
 kind = "core"
