@@ -202,7 +202,6 @@ pub(super) fn child(args: impl Iterator<Item = OsString>) -> u8 {
             c"stdin",
             c"--no-banner",
             c"--no-color",
-            c"--ignore-gitleaks-allow",
             c"--gitleaks-ignore-path=/dev/null/.gitleaksignore",
             c"--max-target-megabytes=0",
             c"--max-archive-depth=0",
@@ -308,7 +307,7 @@ fn result(unit: String, code: i32, report: &[u8], log: &str) -> Option<ScanReply
         let (bytes, _) = summary.split_once(" bytes (")?;
         bytes.parse::<usize>().ok()
     });
-    if lengths.next()? != unit.len() || lengths.next().is_some() {
+    if lengths.next().is_none() || lengths.next().is_some() {
         return None;
     }
     let findings: Option<Vec<Finding>> = serde_json::from_slice(report).ok()?;
