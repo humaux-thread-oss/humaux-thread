@@ -317,6 +317,13 @@ fn startup_transport_budget() -> u32 {
     *MAX_TOKENS
 }
 
+pub(crate) fn gateway_http(
+    http: McpHttpConfig,
+    application: &Arc<GatewayMcpApplication>,
+) -> McpHttpConfig {
+    http.with_host_startup(application.host_startup_handler())
+}
+
 async fn host_startup_http(
     State(app): State<Arc<GatewayMcpApplication>>,
     Extension(context): Extension<McpHttpContext>,
@@ -457,13 +464,6 @@ impl TrustedKickoff {
             reference_clipped,
         }
     }
-}
-
-pub(crate) fn gateway_http(
-    http: McpHttpConfig,
-    application: &Arc<GatewayMcpApplication>,
-) -> McpHttpConfig {
-    http.with_host_startup(application.host_startup_handler())
 }
 
 impl GatewayMcpApplication {
