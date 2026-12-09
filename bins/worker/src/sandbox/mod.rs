@@ -48,7 +48,7 @@ mod probe;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod linux {
-    use super::{ExitCode, OsString, WAITING, frame, limits::Limits, probe};
+    use super::{ExitCode, OsString, WAITING, frame, limits, limits::Limits, probe};
     use std::{
         env,
         ffi::OsStr,
@@ -96,6 +96,19 @@ mod linux {
                 _ if settings.limits.set(&flag, &value).is_some() => (),
                 _ => return report(64),
             }
+        }
+        if mode == "--probe-scanner-budget" {
+            if cfg!(target_arch = "aarch64")
+                && let Some(envelope) = settings.cgroup.as_deref()
+                && let Ok(budget) = limits::scanner_budget(envelope)
+            {
+                println!(
+                    "SCANNER_BUDGET_READY memory_max={} memory_swap_max=0 address_space={}",
+                    budget.memory_bytes, budget.address_bytes
+                );
+                return ExitCode::SUCCESS;
+            }
+            return report(WAITING);
         }
         if mode == "--probe" {
             return match run(OsStr::new("probe"), probe::SAMPLE, &settings) {

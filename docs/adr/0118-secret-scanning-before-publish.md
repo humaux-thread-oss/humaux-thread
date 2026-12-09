@@ -23,6 +23,10 @@
 The pinned Gitleaks binary (sha in `release.lock`, listed on the allowed-externals list beside PostgreSQL, Qdrant and ORT;
 lead ruling) runs as `gitleaks stdin` inside the sandbox runner, with a server-owned config (note :137-139).
 
+On ARM64 the locked scanner uses the scanner resource profile in ADR-0119 D-A. The worker must establish the shared
+memory budget and effective limits before the scanner starts. The profile belongs to the locked executable and does
+not grant a general execution or parser allowance.
+
 ### D-B (D9) Scan points
 
 Scanned: the full text stream per unit **before** blocking (a secret cannot straddle a block), filenames, metadata, the
@@ -32,6 +36,10 @@ text parts of outgoing payloads, model outputs, and embedding inputs (note :138-
 
 `gitleaks:allow` and file-supplied ignores are ignored. We feed extracted member text ourselves, because archive depth
 default 0 never opens archives. Any skip, size limit or timeout → `scan_state = unknown`, never clean (note :140-142).
+
+Missing resource proof or a failed startup probe makes the scanner unavailable and intake returns `WAITING`.
+A failed startup, resource kill or incomplete scanner result leaves `scan_state = unknown`. A confirmed resource
+overrun follows the C-M17-3 `POISON` and processor-version replay contract.
 
 A hit is redacted to `[REDACTED:<rule>]` before publish or send; counts are kept, values never. Pixels and audio stay
 `uninspected_modalities` (D7) (note :142-143).
