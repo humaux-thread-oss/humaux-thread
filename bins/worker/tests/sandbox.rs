@@ -16,7 +16,7 @@ fn m17_locked_arm64_scanner_va_measurement() {
     assert_eq!(lock.lines().nth(1).unwrap(), format!("{sha}  gitleaks"));
     let uid = unsafe { libc::getuid() };
     let mut positive = false;
-    for mib in [768, 1024, 1280, 1536] {
+    for mib in [4096, 5120, 6144, 8192] {
         let unit = format!("humaux-m17-va-{}-{mib}", std::process::id());
         let mut child = Command::new("sudo")
             .args([
@@ -33,19 +33,56 @@ fn m17_locked_arm64_scanner_va_measurement() {
             .arg(format!("--uid={uid}"))
             .arg(format!("--property=LimitAS={mib}M"))
             .args([
-                "/usr/bin/env", "-i", "/bin/sh", "-ec",
-                r#"
-                cg=$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
-                test -n "$cg"
-                dir=/sys/fs/cgroup$cg
-                mem=$(/usr/bin/cat "$dir/memory.max")
-                swap=$(/usr/bin/cat "$dir/memory.swap.max")
-                oom=$(/usr/bin/cat "$dir/memory.oom.group")
-                test "$mem:$swap:$oom" = 536870912:0:1
-                printf 'M17 native pre-exec memory.max=%s memory.swap.max=%s oom.group=%s va_kib=%s\n' "$mem" "$swap" "$oom" "$(ulimit -v)"
-                exec "$1" stdin --no-banner --ignore-gitleaks-allow --redact
-                "#,
-                "m17-native", &scanner,
+                "/usr/bin/env", "-i", "/usr/bin/python3", "-c",
+                r####"import os, pathlib, resource, subprocess, sys, threading, time
+scanner = sys.argv[1]
+root = pathlib.Path("/sys/fs/cgroup")
+cg = pathlib.Path(str(root) + pathlib.Path("/proc/self/cgroup").read_text().strip().removeprefix("0::"))
+ancestor = cg.parent
+limits = []
+while ancestor != root:
+    limits.append((ancestor.name, (ancestor/"memory.max").read_text().strip(), (ancestor/"memory.swap.max").read_text().strip()))
+    ancestor = ancestor.parent
+print("ancestor_limits=" + repr(limits), flush=True)
+assert (cg/"memory.max").read_text().strip() == "536870912"
+assert (cg/"memory.swap.max").read_text().strip() == "0"
+assert (cg/"memory.oom.group").read_text().strip() == "1"
+start = (cg/"memory.events").read_text()
+clean = b"M17 harmless synthetic line for bounded scanner testing.\n" * 12000
+hit = clean + b"\nsynthetic " + b"gh" + b"p_" + b"RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl\n"
+for name, payload, expected in [("clean",clean,0),("hit",hit,23)]:
+    def before_exec():
+        limits = [resource.getrlimit(key) for key in (resource.RLIMIT_AS,resource.RLIMIT_CPU,resource.RLIMIT_FSIZE,resource.RLIMIT_NOFILE,resource.RLIMIT_CORE)]
+        assert (str(root) + pathlib.Path("/proc/self/cgroup").read_text().strip().removeprefix("0::")) == str(cg)
+        marker = f"bound pid={os.getpid()} limits={limits}\n".encode()
+        os.write(1,marker)
+    proc = subprocess.Popen([scanner,"stdin","--no-banner","--redact","--ignore-gitleaks-allow","--exit-code=23"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={},cwd="/",preexec_fn=before_exec)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(proc.communicate(payload)))
+    thread.start()
+    peak = 0
+    while thread.is_alive():
+        try:
+            data = pathlib.Path(f"/proc/{proc.pid}/status").read_text()
+            match = next((line for line in data.splitlines() if line.startswith("VmPeak:")),None)
+            if match:
+                peak = max(peak,int(match.split()[1]))
+        except (FileNotFoundError,ProcessLookupError):
+            pass
+        time.sleep(0.001)
+    thread.join()
+    out,err=result[0]
+    marker = next(line for line in out.splitlines() if line.startswith(b"bound pid=" + str(proc.pid).encode() + b" "))
+    print(marker.decode(), flush=True)
+    print(f"{name}: actual={proc.returncode} expected={expected} observed_vmpeak_kib={peak} group_peak_bytes={(cg/'memory.peak').read_text().strip()} group_swap_bytes={(cg/'memory.swap.current').read_text().strip()}",flush=True)
+    if proc.returncode != expected:
+        fail = next((line for line in err.decode(errors="replace").splitlines() if "reserve" in line), "unexpected exit")
+        print("scan_error="+fail,flush=True)
+        sys.exit(2)
+end=(cg/"memory.events").read_text()
+assert dict(line.split() for line in start.splitlines())["oom_kill"] == dict(line.split() for line in end.splitlines())["oom_kill"]
+"####,
+                &scanner,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -68,12 +105,12 @@ fn m17_locked_arm64_scanner_va_measurement() {
                 .find(|line| line.contains("fatal error"))
                 .unwrap_or("")
         );
-        assert!(out.contains("M17 native pre-exec"), "{err}");
+        assert!(out.contains("bound pid="), "{err}");
         if observed.status.success() {
             positive = true;
             break;
         }
-        assert!(err.contains("fatal error:"), "{err}");
+        assert!(out.contains("failed to reserve"), "{out} {err}");
     }
     assert!(
         positive,
