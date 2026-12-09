@@ -2,7 +2,7 @@
 //!   status").
 //! Depends-on: crates=[humaux-domain]; services=[];
 //!   env=[]; modules=[domain::error]
-//! Called-by: [protocol::mcp, tests]
+//! Called-by: [protocol::mcp, tests, gateway::artifact]
 //! Invariants: []
 //! Spec: §52.1; §52.4
 
