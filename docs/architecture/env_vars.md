@@ -146,6 +146,7 @@ processes:
 
 modules:
 - `worker::tests::sandbox`
+- `worker::tests::scan`
 
 ### `CARGO_BIN_EXE_xtask`
 - witness: literal
@@ -5416,6 +5417,7 @@ processes:
 modules:
 - `humaux-testkit`
 - `worker::tests::sandbox`
+- `worker::tests::scan`
 - `xtask::architecture_check`
 
 ### `HUMAUX_REQUIRE_MINIMAX`
@@ -6562,6 +6564,7 @@ modules:
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
 - `worker::tests::sandbox`
+- `worker::tests::scan`
 - `xtask::e2e_onboard`
 - `xtask::serial_lane`
 

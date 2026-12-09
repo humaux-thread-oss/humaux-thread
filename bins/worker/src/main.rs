@@ -5,6 +5,8 @@
 //! Spec: Baseline §4; §4.2; §4.4; §67.2
 
 mod sandbox;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod scan;
 
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);

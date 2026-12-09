@@ -12,5 +12,15 @@ edition = "core"
 # why: Linux Landlock, seccomp and process limits; used-by: [tests, worker::sandbox, worker::sandbox::limits, worker::sandbox::probe, worker::tests::sandbox]
 libc = "0.2"
 
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+# why: C-M17-3 scan frames; used-by: [worker::scan, worker::tests::scan]
+ciborium = "0.2"
+# why: Typed scan frames and Gitleaks receipt; used-by: [worker::scan, worker::tests::scan]
+serde = { version = "1", features = ["derive"] }
+# why: Pinned Gitleaks report format; used-by: [worker::scan]
+serde_json = "1"
+# why: Verify the opened Gitleaks executable against release.lock; used-by: [worker::scan]
+sha2 = "0.11"
+
 [lints]
 workspace = true

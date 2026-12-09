@@ -6465,6 +6465,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `worker::sandbox::probe`
 
+#### `worker::scan`
+- service `subprocess(current_exe)`
+- service `subprocess(gitleaks)`
+
 ## Reverse index: database object → readers / writers / executors
 
 ### `control.ack_notice`
@@ -16597,6 +16601,7 @@ executed by:
 - `private-worker::tests::support::startup_metrics_witness`
 - `telemetry::metrics`
 - `worker::sandbox`
+- `worker::scan`
 
 ### `subprocess(df)`
 - `maintenance::export`
@@ -16638,6 +16643,7 @@ executed by:
 - `adapters::tests::projection_worker`
 - `humaux-local-secret-scan`
 - `private-worker::tests::distill_hop_e2e`
+- `worker::scan`
 
 ### `subprocess(humaux-*)`
 - `xtask::serial_lane`
@@ -16774,6 +16780,7 @@ executed by:
 
 ### `subprocess(sudo)`
 - `worker::tests::sandbox`
+- `worker::tests::scan`
 
 ### `subprocess(sysctl)`
 - `xtask::load`
@@ -21924,7 +21931,37 @@ modules naming it:
 - `worker::sandbox`
 - `worker::sandbox::limits`
 - `worker::sandbox::probe`
+- `worker::scan`
 - `worker::tests::sandbox`
+- `worker::tests::scan`
+
+### humaux-worker → `ciborium` (normal)
+why: C-M17-3 scan frames
+
+modules naming it:
+- `tests`
+- `worker::scan`
+- `worker::tests::scan`
+
+### humaux-worker → `serde` (normal)
+why: Typed scan frames and Gitleaks receipt
+
+modules naming it:
+- `tests`
+- `worker::scan`
+- `worker::tests::scan`
+
+### humaux-worker → `serde_json` (normal)
+why: Pinned Gitleaks report format
+
+modules naming it:
+- `worker::scan`
+
+### humaux-worker → `sha2` (normal)
+why: Verify the opened Gitleaks executable against release.lock
+
+modules naming it:
+- `worker::scan`
 
 ### xtask → `toml` (normal)
 why: parse migration manifests and dep-map header lists
@@ -22903,6 +22940,15 @@ default run:
 - subprocess
 
 ### `bins/worker/tests/sandbox.rs`
+db-bound (default run): no
+
+services (computed):
+- subprocess
+
+default run:
+- subprocess
+
+### `bins/worker/tests/scan.rs`
 db-bound (default run): no
 
 services (computed):
