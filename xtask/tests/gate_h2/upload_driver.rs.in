@@ -38,8 +38,18 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
+    fn upload_tail(&self) -> Option<&'tcx Expr<'tcx>> {
+        let ExprKind::Block(block, _) = self.tcx.hir_body_owned_by(self.owner).value.kind else {
+            return None;
+        };
+        if !block.stmts.is_empty() {
+            return None;
+        }
+        block.expr
+    }
+
     fn upload_invocation(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
-        let tail = self.h3e_tail()?;
+        let tail = self.upload_tail()?;
         let ExprKind::Call(field, [pool, root]) = tail.kind else {
             return None;
         };
@@ -194,7 +204,7 @@ impl<'tcx> Calls<'_, 'tcx> {
 
     fn upload_wiring(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
         let field = self.w2_field(
-            self.h3e_tail()?,
+            self.upload_tail()?,
             "humaux_gateway::bootstrap::McpWiring",
             "context_recall_reads",
         )?;
@@ -257,7 +267,7 @@ impl<'tcx> Calls<'_, 'tcx> {
     }
 
     fn upload_concrete(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
-        let tail = self.h3e_tail()?;
+        let tail = self.upload_tail()?;
         let ExprKind::Call(_, [allocated]) = tail.kind else {
             return None;
         };
@@ -342,7 +352,7 @@ impl<'tcx> Calls<'_, 'tcx> {
             return;
         }
         let result = if self.w2_item(id, UPLOAD_READS, "new", DefKind::AssocFn) {
-            self.h3e_tail()
+            self.upload_tail()
                 .and_then(|tail| self.w2_field(tail, UPLOAD_READS, "request_stores"))
                 .and_then(|field| {
                     let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, table) = field.kind else {
@@ -399,7 +409,8 @@ impl<'tcx> Calls<'_, 'tcx> {
             })()
         } else if self.w2_item(id, UPLOAD_APP, "context_recall_reads", DefKind::AssocFn) {
             (|| {
-                let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, field) = self.h3e_tail()?.kind
+                let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, field) =
+                    self.upload_tail()?.kind
                 else {
                     return None;
                 };
@@ -452,7 +463,10 @@ impl<'tcx> Calls<'_, 'tcx> {
         };
         let Some(target) = target else { return };
         let tcx = self.tcx;
-        if tcx.crate_name(target.krate).as_str() != "humaux_gateway" {
+        if !matches!(
+            tcx.crate_name(target.krate).as_str(),
+            "humaux_gateway" | "humaux_adapters"
+        ) {
             return;
         }
         let edge = match tcx
@@ -460,6 +474,12 @@ impl<'tcx> Calls<'_, 'tcx> {
             .map(|n| n.as_str().to_owned())
             .as_deref()
         {
+            Some("document_upload_port") if self.canonical_name(target) == UPLOAD_TARGET => {
+                "target-use"
+            }
+            Some("DOCUMENT_UPLOAD_PORT_FACTORY") if self.canonical_name(target) == UPLOAD_CONST => {
+                "factory-use"
+            }
             Some("configure_artifact_upload")
                 if self.canonical_name(target) == UPLOAD_CONFIGURE =>
             {

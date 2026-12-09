@@ -14,7 +14,7 @@ CONFIGURE = "humaux_gateway::bootstrap::configure_artifact_upload"
 POLICY = {"kind": "wiring-item", "item": CONFIGURE, "field": TABLE + "::document_upload",
           "target": TARGET, "sink": APP + "::artifact_upload"}
 REQUIRED = {"adapter", "table", "receiver", "invoke", "configure", "install", "getter", "startup",
-            "field-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application", "concrete-port"}
+            "field-use", "factory-use", "target-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application", "concrete-port"}
 
 
 def unpack(records):
@@ -77,13 +77,15 @@ def verify(tags, profiles):
     assert len(tags.get("inventory", [])) == 1, "U3 missing or ambiguous release table inventory"
     inventory, = tags["inventory"]
     if inventory[1] == "absent":
-        assert not set(tags) - {"inventory", "adapter", "signature", "receiver", "table-literal", "wiring", "concrete-port"}, "U3 endpoint present outside the release table"
+        assert not set(tags) - {"inventory", "adapter", "signature", "receiver", "table-literal", "wiring", "concrete-port", "target-use"}, "U3 endpoint present outside the release table"
         return {"state": "absent", "profile": profiles["inventory"][0], "inventory": inventory}
     assert inventory[1] == "present", "U3 invalid table inventory"
     expected = REQUIRED | {"inventory"}
     assert set(tags) == expected, f"U3 incomplete factory, startup or port injection proof: {sorted(expected ^ set(tags))}"
     assert all(len(rows) == 1 for rows in tags.values()), "U3 duplicate endpoint or runtime reuse"
     assert tags["table"][0][4] == tags["adapter"][0][3], "U3 table selected another adapter constant"
+    for use, selection in (("target-use", "adapter"), ("factory-use", "table")):
+        assert tags[use][0][3:5] == tags[selection][0][3:5], "U3 factory used outside its selected startup binding"
     assert tags["adapter"][0][1] == TARGET and tags["table"][0][1] == CONSTANT, "U3 wrong adapter endpoint"
     for used, definition in (("configure-use", "configure"), ("invoke-use", "invoke"), ("install-use", "install")):
         assert tags[used][0][4] == tags[definition][0][3], "U3 selected another callable"
@@ -94,8 +96,9 @@ def verify(tags, profiles):
     assert tags["wiring"][0][4] == tags["receiver"][0][3], "U3 wrong application wiring"
     assert tags["adapter"][0][4] == tags["concrete-port"][0][3], "U3 wrong concrete port constructor"
     assert tags["receiver"][0][4] == inventory[3], "U3 wrong receiver table"
-    for edge in REQUIRED - {"adapter", "signature", "concrete-port"}:
+    for edge in REQUIRED - {"adapter", "signature", "concrete-port", "target-use"}:
         assert profiles[edge] == profiles["inventory"], "U3 mixed gateway profiles"
+    assert all(profiles[edge] == profiles["adapter"] for edge in ("signature", "target-use", "concrete-port")), "U3 mixed adapter profiles"
     assert profiles["adapter"][0][2] == profiles["inventory"][0][2], "U3 mixed adapter target"
     return {"state": "proved", "policy": POLICY, "profiles": profiles, "edges": tags}
 
@@ -114,8 +117,10 @@ def fixture(work, evidence, driver, sysroot):
         "alternate-table": ("    pub struct ContextRecallReadWiring", """    const OTHER: RequestStoreFactories =
         RequestStoreFactories { document_upload: humaux_adapters::document_repo::replacement };
     pub struct ContextRecallReadWiring"""),
+        "alternative-return": ("            (self.request_stores.document_upload)", "            if root.is_absolute() { return Ok(Arc::new(())); }\n            (self.request_stores.document_upload)"),
         "wrong-factory": ("Factory = document_upload_port;", "Factory = replacement;"),
         "runtime-reuse": ("pub fn configure_artifact_upload(", "pub fn reuse(app: &mut GatewayMcpApplication) { let _ = configure_artifact_upload(app, None); }\n    pub fn configure_artifact_upload("),
+        "runtime-factory": ("    pub struct GatewayBootstrap", "    fn request(pool: Arc<()>, root: PathBuf) { let _ = (humaux_adapters::DOCUMENT_UPLOAD_PORT_FACTORY)(pool, root); }\n    pub struct GatewayBootstrap"),
         "changed-sink": ("self.artifact_upload = Some(port);", "let mut other = None; other = Some(port);"),
         "substituted-port": ("application.install_artifact_upload(port)", "application.install_artifact_upload(Arc::new(()))"),
         "second-field-call": ("pub(crate) fn document_upload_port(&self", "fn other(&self, root: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> { (self.request_stores.document_upload)(self.pool.clone(), root) }\n        pub(crate) fn document_upload_port(&self"),
@@ -125,8 +130,8 @@ def fixture(work, evidence, driver, sysroot):
     receipts = {}
     expected_errors = {
         "alternate-table": "duplicate endpoint", "wrong-factory": "incomplete factory",
-        "runtime-reuse": "duplicate endpoint", "substituted-port": "incomplete factory",
-        "changed-sink": "incomplete factory", "second-field-call": "duplicate endpoint",
+        "alternative-return": "incomplete factory", "runtime-reuse": "duplicate endpoint", "substituted-port": "incomplete factory",
+        "runtime-factory": "duplicate endpoint", "changed-sink": "incomplete factory", "second-field-call": "duplicate endpoint",
     }
     for name, mutation in cases.items():
         path = work / "upload-fixture" / name
