@@ -72,7 +72,9 @@ def census(rows, maps, serde_version=None):
             definition = row[role] or {}
             file_id = (definition.get("span") or {}).get("file")
             if (serde_version and role == "declared" and verdict == "ALLOW"
-                    and reason == "same-file-role" and not row.get("registration")):
+                    and reason == "same-file-role" and row.get("registration") is None
+                    and row.get("declared_role") is None and row["source_role"] == row["target_role"]
+                    and ((row["selected"] or {}).get("span") or {}).get("file") == file):
                 file_id = declared_file(definition, serde_version)
             definitions.append((definition.get("crate"), definition.get("path"), file_id))
         identity = (file, row["owner"], profile, row["kind"], row["spelling"],
@@ -418,7 +420,12 @@ def controls(evidence):
         "dependency-lock": {"locks": [SERDE_LOCKS[0], "different-lock"]},
         "declaration": {"head": [{**after, "declared": {**declaration, "path": symbol + "_other"}}]},
         "definition-span": {"head": [{**after, "declared": {**declaration, "span": {**declaration["span"], "line": 562}}}]},
-        "selected": {"head": [{**after, "selected": other}]},
+        "registry": {"head": [{**after, "declared": {**declaration, "span": {
+            **declaration["span"], "file": declaration["span"]["file"].replace("index.crates.io", "mirror"),
+        }}}]},
+        "selected": {"head": [{**after, "selected": local_alt}]},
+        "declared-role": {"head": [{**after, "declared_role": "outbound"}]},
+        "registration": {"head": [{**after, "registration": {"key": ["unexpected"]}}]},
         "direction": {"head": [{**after, "target_role": "outbound"}]},
         "verdict": {"head": [{**after, "verdict": "DENY", "reason": "direct-layer-direction"}]},
     }.items():
