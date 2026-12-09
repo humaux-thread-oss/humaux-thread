@@ -1,5 +1,5 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, SANDBOX_SYNTHETIC]; modules=[]
+//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, SANDBOX_SYNTHETIC]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
@@ -105,9 +105,15 @@ fn m17_document_worker_packs_and_checks_the_locked_binary() {
         fs::read(dir.join("packed/usr/share/humaux/release.lock")).unwrap(),
         lock
     );
-    let fixture = std::env::var_os("HUMAUX_TEST_GITLEAKS_BIN").expect("CI scanner fixture");
-    assert!(
-        fs::read(dir.join("packed/usr/local/bin/gitleaks")).unwrap() == fs::read(fixture).unwrap()
+    // dep: subprocess(sha256sum) — verify the scanner bytes exported from the final image.
+    let hashed = Command::new("sha256sum")
+        .arg(dir.join("packed/usr/local/bin/gitleaks"))
+        .output()
+        .unwrap();
+    assert!(hashed.status.success());
+    assert_eq!(
+        &hashed.stdout[..64],
+        &lock[binary_digest..binary_digest + 64]
     );
     assert!(
         fs::read(dir.join("packed/usr/local/bin/humaux-worker")).unwrap()
