@@ -324,6 +324,13 @@ def compare(base_zip, evidence, base, head):
         old_pin, new_pin = (json.loads(read("pin.json")) for read in (artifact.read, read_head))
         assert old_pin["head"] == base and new_pin["head"] == head, "H2 artifact revision mismatch"
         assert all(old_pin[key] == new_pin[key] for key in ("compiler", "matrix")), "H2 compilation pin changed"
+        import upload
+        member = "upload-u3.json"
+        old_upload = json.loads(artifact.read(member)) if member in artifact.namelist() else None
+        new_upload = json.loads(read_head(member))
+        pinned = json.loads(read_head("main-artifact.json"))["pinned_sha"]
+        admission = upload.transition(old_upload, new_upload, base, head, pinned)
+        dump(evidence / "upload-u3-compare.json", {"base": base, "head": head, "pinned": pinned, "result": admission})
         maps = line_maps(base, head)
         release_changed = git("diff", "--name-only", base, head, "--", "bins", "crates", "Cargo.toml",
                               "Cargo.lock", "deploy/release", ".cargo", "docs/architecture/modules.toml",

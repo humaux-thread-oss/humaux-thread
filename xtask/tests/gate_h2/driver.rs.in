@@ -3519,8 +3519,11 @@ impl<'tcx> Calls<'_, 'tcx> {
     }
 }
 
+include!("upload_driver.rs.in");
+
 impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        self.upload_use(expr);
         let tcx = self.tcx;
         let typeck = tcx.typeck(self.typeck_root);
         let (def, span, kind) = match expr.kind {
@@ -3695,6 +3698,7 @@ impl Callbacks for Probe {
                 "humaux_adapters" | "humaux_gateway"
             ) {
                 calls.w2_observation(body);
+                if !self.w2_only { calls.upload_owner(body); }
             }
             if !self.w2_only {
                 calls.visit_body(body);

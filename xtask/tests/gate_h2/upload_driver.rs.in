@@ -1,0 +1,342 @@
+// New U3 endpoints have no old DENY to migrate. Keep their typed inventory
+// separate from ordinary callable verdicts and existing migration receipts.
+const UPLOAD_TABLE: &str = "humaux_gateway::bootstrap::RequestStoreFactories";
+const UPLOAD_READS: &str = "humaux_gateway::bootstrap::ContextRecallReadWiring";
+const UPLOAD_APP: &str = "humaux_gateway::mcp_application::GatewayMcpApplication";
+const UPLOAD_CONFIGURE: &str = "humaux_gateway::bootstrap::configure_artifact_upload";
+const UPLOAD_CONST: &str = "humaux_adapters::document_repo::DOCUMENT_UPLOAD_PORT_FACTORY";
+const UPLOAD_TARGET: &str = "humaux_adapters::document_repo::document_upload_port";
+
+impl<'tcx> Calls<'_, 'tcx> {
+    fn upload_record(&mut self, edge: &str, span: Span, target: DefId, label: Option<&str>) {
+        let tcx = self.tcx;
+        let owner = self.owner.to_def_id();
+        let owner_symbol = self
+            .registration_symbol(owner)
+            .unwrap_or_else(|| self.canonical_name(owner));
+        let symbol = self
+            .registration_symbol(target)
+            .unwrap_or_else(|| self.canonical_name(target));
+        let site = self.position(span);
+        writeln!(
+            self.output,
+            "upload-u3\t{edge}\t{owner_symbol}\t{}\t{site}\t{:?}\t{:?}",
+            label.unwrap_or(&symbol),
+            tcx.def_path_hash(owner),
+            tcx.def_path_hash(target)
+        )
+        .expect("write upload evidence");
+    }
+
+    fn upload_parameter(&self, n: usize) -> Option<rustc_hir::HirId> {
+        let param = self.tcx.hir_body_owned_by(self.owner).params.get(n)?;
+        match param.pat.kind {
+            rustc_hir::PatKind::Binding(_, id, _, None) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn upload_invocation(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        let tail = self.h3e_tail()?;
+        let ExprKind::Call(field, [pool, root]) = tail.kind else {
+            return None;
+        };
+        let (adt, id) = self.transaction_field(field, self.typeck_root)?;
+        let ExprKind::Field(stores, _) = field.kind else {
+            return None;
+        };
+        let ExprKind::Field(base, slot) = stores.kind else {
+            return None;
+        };
+        let ExprKind::Call(clone, [borrow]) = pool.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, from) = borrow.kind else {
+            return None;
+        };
+        let ExprKind::Field(pool_base, pool_slot) = from.kind else {
+            return None;
+        };
+        let receiver = self.upload_parameter(0)?;
+        (self.canonical_name(adt) == UPLOAD_TABLE
+            && self.tcx.item_name(id).as_str() == "document_upload"
+            && slot.name.as_str() == "request_stores"
+            && pool_slot.name.as_str() == "pool"
+            && self.h3e_local(base) == Some(receiver)
+            && self.h3e_local(pool_base) == Some(receiver)
+            && self.h3e_local(root) == Some(self.upload_parameter(1)?)
+            && self.canonical_name(self.w2_resolved(clone)?) == "core::clone::Clone::clone"
+            && !tail.span.from_expansion())
+        .then_some((field, id))
+    }
+
+    fn upload_configuration(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        let lookup = self.h3e_calls(&format!("{UPLOAD_READS}::document_upload_port"));
+        let [call] = lookup.as_slice() else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, getter, [root], _) = call.kind else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, receiver, [], _) = getter.kind else {
+            return None;
+        };
+        let app = self.upload_parameter(0)?;
+        if self.h3e_local(receiver) != Some(app)
+            || !self.w2_item(
+                self.called(getter, self.typeck_root)?,
+                UPLOAD_APP,
+                "context_recall_reads",
+                DefKind::AssocFn,
+            )
+        {
+            return None;
+        }
+        let (scope, index, local) = self.statement_after_try(call)?;
+        let sinks = self.h3e_calls(&format!("{UPLOAD_APP}::install_artifact_upload"));
+        let [sink] = sinks.as_slice() else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, dest, [port], _) = sink.kind else {
+            return None;
+        };
+        let (block, next) = self.h3e_position(sink)?;
+        let Node::Expr(then) = self.tcx.hir_node(self.tcx.parent_hir_id(block.hir_id)) else {
+            return None;
+        };
+        let Node::Expr(branch) = self.tcx.hir_node(self.tcx.parent_hir_id(then.hir_id)) else {
+            return None;
+        };
+        let ExprKind::If(condition, yes, None) = branch.kind else {
+            return None;
+        };
+        let ExprKind::Let(binding) = condition.kind else {
+            return None;
+        };
+        let rustc_hir::PatKind::TupleStruct(ref path, [payload], _) = binding.pat.kind else {
+            return None;
+        };
+        let ctor = self
+            .tcx
+            .typeck(self.typeck_root)
+            .qpath_res(path, binding.pat.hir_id)
+            .opt_def_id()?;
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, bound, _, None) =
+            payload.kind
+        else {
+            return None;
+        };
+        let local = local?;
+        (self.wrapper(ctor) && self.tcx.item_name(self.tcx.parent(ctor)).as_str() == "Some"
+            && self.h3e_local(binding.init) == Some(self.upload_parameter(1)?)
+            && self.h3e_local(root) == Some(bound) && yes.hir_id == then.hir_id
+            && scope == block.span && index == 0 && next == 1 && block.stmts.len() == 2
+            && matches!(block.stmts[next].kind, rustc_hir::StmtKind::Semi(val) if val.hir_id == sink.hir_id)
+            && self.h3e_local(dest) == Some(app) && self.h3e_local(port) == Some(local)
+            && self.local_uses(self.owner, local).len() == 1
+            && self.local_uses(self.owner, app).len() == 2
+            && !sink.span.from_expansion()).then_some((*sink, self.called(sink, self.typeck_root)?))
+    }
+
+    fn upload_startup(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        self.w2_composition_root()?;
+        let configure = self.h3e_calls(UPLOAD_CONFIGURE);
+        let [call] = configure.as_slice() else {
+            return None;
+        };
+        let ExprKind::Call(_, [borrow, root]) = call.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, rustc_hir::Mutability::Mut, app) = borrow.kind else {
+            return None;
+        };
+        let ExprKind::Field(_, key) = root.kind else {
+            return None;
+        };
+        if key.name.as_str() != "artifact_upload_root" {
+            return None;
+        }
+        let (scope, index, None) = self.statement_after_try(call)? else {
+            return None;
+        };
+        let (block, _) = self.h3e_position(call)?;
+        let local = self.h3e_local(app)?;
+        let rustc_hir::StmtKind::Let(arc) = block.stmts.get(index + 1)?.kind else {
+            return None;
+        };
+        let allocate = arc.init?;
+        let ExprKind::Call(_, [original]) = allocate.kind else {
+            return None;
+        };
+        (scope == block.span
+            && self.h3e_local(original) == Some(local)
+            && self.wrapper(self.called(allocate, self.typeck_root)?)
+            && self.w2_runtime_uses(block.expr?, local))
+        .then_some((*call, self.called(call, self.typeck_root)?))
+    }
+
+    fn upload_owner(&mut self, body: &'tcx rustc_hir::Body<'tcx>) {
+        let tcx = self.tcx;
+        let id = self.owner.to_def_id();
+        if self.canonical_name(id) == UPLOAD_CONST {
+            if let Some(target) = self.w2_resolved(body.value)
+                && self.canonical_name(target) == UPLOAD_TARGET
+            {
+                self.upload_record("adapter", body.value.span, target, None);
+            }
+            return;
+        }
+        if self.w2_item(id, UPLOAD_TABLE, "POSTGRES", DefKind::AssocConst) {
+            let adt = self.inherent_self(id).unwrap();
+            let has_field = tcx
+                .adt_def(adt)
+                .non_enum_variant()
+                .fields
+                .iter()
+                .any(|field| field.name.as_str() == "document_upload");
+            self.upload_record(
+                "inventory",
+                body.value.span,
+                adt,
+                Some(if has_field { "present" } else { "absent" }),
+            );
+            if let Some(field) = self.w2_field(body.value, UPLOAD_TABLE, "document_upload")
+                && let Some(target) = self.w2_resolved(field)
+                && self.canonical_name(target) == UPLOAD_CONST
+            {
+                self.upload_record("table", field.span, target, None);
+            }
+            return;
+        }
+        let result = if self.w2_item(id, UPLOAD_READS, "new", DefKind::AssocFn) {
+            self.h3e_tail()
+                .and_then(|tail| self.w2_field(tail, UPLOAD_READS, "request_stores"))
+                .and_then(|field| {
+                    let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, table) = field.kind else {
+                        return None;
+                    };
+                    let target = self.w2_resolved(table)?;
+                    self.w2_item(target, UPLOAD_TABLE, "POSTGRES", DefKind::AssocConst)
+                        .then_some(("receiver", field, target))
+                })
+        } else if self.w2_item(id, UPLOAD_READS, "document_upload_port", DefKind::AssocFn) {
+            self.upload_invocation()
+                .map(|(expr, field)| ("invoke", expr, field))
+        } else if self.canonical_name(id) == UPLOAD_CONFIGURE {
+            self.upload_configuration()
+                .map(|(expr, target)| ("configure", expr, target))
+        } else if self.w2_item(id, UPLOAD_APP, "install_artifact_upload", DefKind::AssocFn) {
+            (|| {
+                let ExprKind::Block(block, _) = body.value.kind else {
+                    return None;
+                };
+                let [stmt] = block.stmts else { return None };
+                let rustc_hir::StmtKind::Semi(assign) = stmt.kind else {
+                    return None;
+                };
+                let ExprKind::Assign(dest, some, _) = assign.kind else {
+                    return None;
+                };
+                let ExprKind::Field(receiver, name) = dest.kind else {
+                    return None;
+                };
+                let ExprKind::Call(_, [port]) = some.kind else {
+                    return None;
+                };
+                let ctor = self.called(some, self.typeck_root)?;
+                let (_, field) = self.transaction_field(dest, self.typeck_root)?;
+                (name.name.as_str() == "artifact_upload"
+                    && self.h3e_local(receiver) == Some(self.upload_parameter(0)?)
+                    && self.h3e_local(port) == Some(self.upload_parameter(1)?)
+                    && self.wrapper(ctor)
+                    && tcx.item_name(tcx.parent(ctor)).as_str() == "Some"
+                    && block.expr.is_none())
+                .then_some(("install", dest, field))
+            })()
+        } else if self.w2_item(id, UPLOAD_APP, "context_recall_reads", DefKind::AssocFn) {
+            (|| {
+                let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, field) = self.h3e_tail()?.kind
+                else {
+                    return None;
+                };
+                let ExprKind::Field(receiver, name) = field.kind else {
+                    return None;
+                };
+                let (_, target) = self.transaction_field(field, self.typeck_root)?;
+                (name.name.as_str() == "context_recall_reads"
+                    && self.h3e_local(receiver) == Some(self.upload_parameter(0)?))
+                .then_some(("getter", field, target))
+            })()
+        } else if self.w2_item(
+            id,
+            "humaux_gateway::bootstrap::GatewayBootstrap",
+            "build",
+            DefKind::AssocFn,
+        ) {
+            self.upload_startup()
+                .map(|(expr, target)| ("startup", expr, target))
+        } else {
+            None
+        };
+        if let Some((edge, expr, target)) = result {
+            self.upload_record(edge, expr.span, target, None);
+        }
+    }
+
+    fn upload_use(&mut self, expr: &'tcx Expr<'tcx>) {
+        if let ExprKind::Field(_, name) = expr.kind
+            && name.name.as_str() == "document_upload"
+            && let Some((adt, field)) = self.transaction_field(expr, self.typeck_root)
+            && self.canonical_name(adt) == UPLOAD_TABLE
+        {
+            self.upload_record("field-use", expr.span, field, None);
+        }
+        let target = match expr.kind {
+            ExprKind::Path(ref path) => self
+                .tcx
+                .typeck(self.typeck_root)
+                .qpath_res(path, expr.hir_id)
+                .opt_def_id(),
+            ExprKind::MethodCall(..) => self.called(expr, self.typeck_root),
+            _ => None,
+        };
+        let Some(target) = target else { return };
+        let tcx = self.tcx;
+        if tcx.crate_name(target.krate).as_str() != "humaux_gateway" {
+            return;
+        }
+        let edge = match tcx
+            .opt_item_name(target)
+            .map(|n| n.as_str().to_owned())
+            .as_deref()
+        {
+            Some("configure_artifact_upload")
+                if self.canonical_name(target) == UPLOAD_CONFIGURE =>
+            {
+                "configure-use"
+            }
+            Some("document_upload_port")
+                if self.w2_item(
+                    target,
+                    UPLOAD_READS,
+                    "document_upload_port",
+                    DefKind::AssocFn,
+                ) =>
+            {
+                "invoke-use"
+            }
+            Some("install_artifact_upload")
+                if self.w2_item(
+                    target,
+                    UPLOAD_APP,
+                    "install_artifact_upload",
+                    DefKind::AssocFn,
+                ) =>
+            {
+                "install-use"
+            }
+            _ => return,
+        };
+        self.upload_record(edge, expr.span, target, None);
+    }
+}

@@ -368,7 +368,7 @@ def extract(raw, roles, include_origin=False):
         unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
-            if record.startswith(("i888-position\t", "w2-binding\t")):
+            if record.startswith(("i888-position\t", "w2-binding\t", "upload-u3\t")):
                 continue
             if record.startswith("body\t"):
                 _, fingerprint, *body = record.split("\t")
@@ -2372,6 +2372,7 @@ def build_driver(work, rustc):
     driver = work / "h2-driver"
     source = work / "driver.rs"
     shutil.copyfile(HERE / "driver.rs.in", source)
+    shutil.copyfile(HERE / "upload_driver.rs.in", work / "upload_driver.rs.in")
     run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
          source, "-o", driver])
     return driver, sysroot
@@ -2534,6 +2535,9 @@ def main(evidence):
     w2_fixture(work, evidence, driver, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
+    uploads = {phase: upload.verify(*upload.collect(work / phase)) for phase in ("cold", "warm")}
+    assert uploads["cold"] == uploads["warm"], "U3 startup upload evidence drifted"
+    dump(evidence / "upload-u3.json", {"head": head, "phases": uploads})
     w2 = {phase: w2_bindings(driver, work / phase, production=True) for phase in ("cold", "warm")}
     assert w2["cold"] == w2["warm"], "W2 compiler binding evidence drifted"
     dump(evidence / "w2-bindings.json", w2)

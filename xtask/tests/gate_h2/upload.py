@@ -39,10 +39,11 @@ def verify(tags, profiles):
     assert len(tags.get("inventory", [])) == 1, "U3 missing or ambiguous release table inventory"
     inventory, = tags["inventory"]
     if inventory[1] == "absent":
-        assert not set(tags) - {"inventory", "adapter"}, "U3 endpoint present outside the release table"
-        return {"state": "absent", "profile": profiles["inventory"][0]}
+        assert not set(tags) - {"inventory", "adapter", "receiver"}, "U3 endpoint present outside the release table"
+        return {"state": "absent", "profile": profiles["inventory"][0], "inventory": inventory}
     assert inventory[1] == "present", "U3 invalid table inventory"
-    assert set(tags) == REQUIRED | {"inventory"}, "U3 incomplete factory, startup or port injection proof"
+    expected = REQUIRED | {"inventory"}
+    assert set(tags) == expected, f"U3 incomplete factory, startup or port injection proof: {sorted(expected ^ set(tags))}"
     assert all(len(rows) == 1 for rows in tags.values()), "U3 duplicate endpoint or runtime reuse"
     assert tags["table"][0][4] == tags["adapter"][0][3], "U3 table selected another adapter constant"
     assert tags["adapter"][0][1] == TARGET and tags["table"][0][1] == CONSTANT, "U3 wrong adapter endpoint"
@@ -90,3 +91,24 @@ def fixture(work, evidence, driver, sysroot):
         else:
             assert not mutation and report["state"] == "proved", f"U3 accepted {name}"
             (evidence / "upload-fixture-green.json").write_text(json.dumps(report, indent=2))
+
+def transition(old, new, base, head, pinned):
+    def phases(receipt, revision):
+        assert set(receipt) == {"head", "phases"} and receipt["head"] == revision, "U3 unexpected or stale endpoint receipt"
+        cold, warm = (receipt["phases"][phase] for phase in ("cold", "warm"))
+        assert set(receipt["phases"]) == {"cold", "warm"} and cold == warm, "U3 cold/warm receipt mismatch"
+        if cold["state"] == "proved":
+            assert cold["policy"] == POLICY and verify(cold["edges"], cold["profiles"]) == cold, "U3 invalid role or endpoint"
+        else:
+            assert cold["state"] == "absent" and set(cold) == {"state", "profile", "inventory"}, "U3 invalid absence proof"
+            assert len(cold["inventory"]) == 5 and cold["inventory"][1] == "absent", "U3 invalid absence inventory"
+        return cold
+
+    after = phases(new, head)
+    before = phases(old, base) if old is not None else None
+    if after["state"] == "proved":
+        assert base == pinned and before is not None, "U3 admission requires exact observed base"
+        assert (before.get("profile") or before["profiles"]["inventory"][0]) == after["profiles"]["inventory"][0], "U3 base profile mismatch"
+        return "preserved" if before["state"] == "proved" else "new-startup-endpoint"
+    assert before is None or before["state"] == "absent", "U3 admitted endpoint removed"
+    return "absent"

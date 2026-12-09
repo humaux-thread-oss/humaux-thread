@@ -35,12 +35,12 @@ pub mod bootstrap {
     impl McpWiring {
         fn new(pool: Arc<()>) -> Self { Self { context_recall_reads: ContextRecallReadWiring::new(pool) } }
     }
-    pub struct GatewayBootstrap { root: Option<PathBuf> }
+    pub struct GatewayBootstrap { artifact_upload_root: Option<PathBuf> }
     pub struct GatewayRuntime { adapter: humaux_protocol::mcp::McpAdapter }
     impl GatewayBootstrap {
         pub async fn build(self, pool: Arc<()>) -> Result<GatewayRuntime, ()> {
             let mut application = GatewayMcpApplication::new_wired((), (), McpWiring::new(Arc::clone(&pool)));
-            configure_artifact_upload(&mut application, self.root)?;
+            configure_artifact_upload(&mut application, self.artifact_upload_root)?;
             let application = Arc::new(application);
             Ok(GatewayRuntime { adapter: humaux_protocol::mcp::McpAdapter::new(application) })
         }
