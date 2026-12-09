@@ -29,7 +29,7 @@ def unpack(records):
     return tags, profiles
 
 
-def collect(raw):
+def collect(raw, original=None):
     def records():
         for receipt in sorted(raw.glob("*.tsv")):
             rows = []
@@ -42,23 +42,35 @@ def collect(raw):
                         assert unit is None, "U3 duplicate compiler unit"
                         unit = line.rstrip("\n").split("\t")[1:]
             assert unit and len(unit) == 5, "U3 missing compiler unit"
-            yield from ((unit, row) for row in rows)
+            for row in rows:
+                if original is not None:
+                    original.write("\t".join([*unit, "upload-u3", *row]) + "\n")
+                yield unit, row
     return unpack(records())
+
+
+def compiler_rows(stream, digest=None):
+    records = []
+    for line in stream:
+        if digest is not None:
+            digest.update(line)
+        if b"\tupload-u3\t" in line:
+            fields = line.rstrip(b"\n").decode().split("\t")
+            if fields[5] == "upload-u3":
+                records.append((fields[:5], fields[6:]))
+    return verify(*unpack(records))
 
 
 def sealed(open_file):
     digest = sha256()
-    records = []
     with open_file("driver-receipts.tsv") as stream:
-        for line in stream:
-            digest.update(line)
-            if b"\tupload-u3\t" in line:
-                fields = line.rstrip(b"\n").decode().split("\t")
-                if fields[5] == "upload-u3":
-                    records.append((fields[:5], fields[6:]))
+        observed = compiler_rows(stream, digest)
     with open_file("driver-receipts.sha256") as stream:
         assert digest.hexdigest() == stream.read().decode().strip(), "U3 driver seal mismatch"
-    return verify(*unpack(records))
+    for phase in ("cold", "warm"):
+        with open_file(f"upload-{phase}-driver.tsv") as stream:
+            assert compiler_rows(stream) == observed, f"U3 {phase} compiler rows differ from sealed driver"
+    return observed
 
 
 def verify(tags, profiles):
@@ -104,19 +116,21 @@ def fixture(work, evidence, driver, sysroot):
     pub struct ContextRecallReadWiring"""),
         "wrong-factory": ("Factory = document_upload_port;", "Factory = replacement;"),
         "runtime-reuse": ("pub fn configure_artifact_upload(", "pub fn reuse(app: &mut GatewayMcpApplication) { let _ = configure_artifact_upload(app, None); }\n    pub fn configure_artifact_upload("),
+        "changed-sink": ("self.artifact_upload = Some(port);", "let mut other = None; other = Some(port);"),
         "substituted-port": ("application.install_artifact_upload(port)", "application.install_artifact_upload(Arc::new(()))"),
         "second-field-call": ("pub(crate) fn document_upload_port(&self", "fn other(&self, root: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> { (self.request_stores.document_upload)(self.pool.clone(), root) }\n        pub(crate) fn document_upload_port(&self"),
     }
     command = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
                "--crate-type=rlib", "--emit=metadata", "-Awarnings"]
-    clean = absent = None
-    expected_errors = {"alternate-table": "duplicate endpoint", "wrong-factory": "incomplete factory", "runtime-reuse": "duplicate endpoint",
-                       "substituted-port": "incomplete factory", "second-field-call": "duplicate endpoint"}
+    receipts = {}
+    expected_errors = {
+        "alternate-table": "duplicate endpoint", "wrong-factory": "incomplete factory",
+        "runtime-reuse": "duplicate endpoint", "substituted-port": "incomplete factory",
+        "changed-sink": "incomplete factory", "second-field-call": "duplicate endpoint",
+    }
     for name, mutation in cases.items():
         path = work / "upload-fixture" / name
         path.mkdir(parents=True)
-        raw = path / "raw"
-        raw.mkdir()
         source = original
         if name == "absent":
             source = original[:original.index("#[cfg(not(any(adapter, protocol)))]")] + """
@@ -130,28 +144,29 @@ mod bootstrap {
             assert original.count(mutation[0]) == 1
             source = original.replace(*mutation)
         (path / "lib.rs").write_text(source)
-        for crate, flags in [("humaux_adapters", ["--cfg", "adapter"]),
-                             ("humaux_protocol", ["--cfg", "protocol"]),
-                             ("humaux_gateway", ["--extern", "humaux_adapters=libhumaux_adapters.rmeta",
-                                                  "--extern", "humaux_protocol=libhumaux_protocol.rmeta"])]:
-            subprocess.run([*command, "--crate-name", crate, *flags, "lib.rs"], cwd=path,
-                           env={**os.environ, "H2_RAW": str(raw)}, check=True)
-        try:
-            report = verify(*collect(raw))
-        except AssertionError as error:
-            if not mutation:
-                raise
-            assert expected_errors[name] in str(error), (name, error)
-            (evidence / f"upload-{name}-red.log").write_text(str(error) + "\n")
-        else:
-            assert not mutation, f"U3 accepted {name}"
-            if name == "absent":
-                assert report["state"] == "absent"
-                absent = report
+        phases = {}
+        for phase in (("cold",) if mutation else ("cold", "warm")):
+            raw = path / phase
+            raw.mkdir()
+            for crate, flags in [("humaux_adapters", ["--cfg", "adapter"]),
+                                 ("humaux_protocol", ["--cfg", "protocol"]),
+                                 ("humaux_gateway", ["--extern", "humaux_adapters=libhumaux_adapters.rmeta",
+                                                      "--extern", "humaux_protocol=libhumaux_protocol.rmeta"])]:
+                subprocess.run([*command, "--crate-name", crate, *flags, "lib.rs"], cwd=path,
+                               env={**os.environ, "H2_RAW": str(raw)}, check=True)
+            try:
+                with (evidence / f"upload-{name}-{phase}-driver.tsv").open("w") as witness:
+                    phases[phase] = verify(*collect(raw, witness))
+            except AssertionError as error:
+                if not mutation:
+                    raise
+                assert expected_errors[name] in str(error), (name, error)
+                (evidence / f"upload-{name}-red.log").write_text(str(error) + "\n")
             else:
-                assert report["state"] == "proved"
-                clean = report
-                (evidence / "upload-fixture-green.json").write_text(json.dumps(report, indent=2))
+                assert not mutation, f"U3 accepted {name}"
+                assert phases[phase]["state"] == ("absent" if name == "absent" else "proved")
+        if phases:
+            receipts[name] = {"head": sha256(source.encode()).hexdigest(), "phases": phases}
 
     wrong_role = {"file": "bins/gateway/src/bootstrap.rs", "item": "bootstrap::configure_artifact_upload",
                   "kind": "outbound-item"}
@@ -164,16 +179,17 @@ mod bootstrap {
         raise AssertionError("U3 accepted outbound role on the named startup item")
     catalog_role({"direction_wiring": [{**wrong_role, "kind": "wiring-item"}]})
 
-    def receipt(revision, observation):
-        return {"head": revision, "phases": {"cold": observation, "warm": observation}}
+    before, after = receipts["absent"], receipts["clean"]
+    absent, clean = before["phases"]["warm"], after["phases"]["warm"]
+    (evidence / "upload-fixture-green.json").write_text(json.dumps(clean, indent=2))
 
-    before, after = receipt("fixture-base", absent), receipt("fixture-head", clean)
     def compare(old, new, previous, current):
-        return transition(old, new, "fixture-base", "fixture-head", "fixture-base", previous, current)
+        return transition(old, new, before["head"], after["head"], before["head"], previous, current)
 
+    mislabeled = {phase: {**observation, "policy": {**POLICY, "kind": "outbound-item"}}
+                  for phase, observation in after["phases"].items()}
     for name, old, new, previous, reason in (
-        ("outbound-role", before, receipt("fixture-head", {**clean, "policy": {**POLICY, "kind": "outbound-item"}}),
-         absent, "invalid role"),
+        ("outbound-role", before, {**after, "phases": mislabeled}, absent, "invalid role"),
         ("fabricated-old", before, after, clean, "sealed compiler"),
         ("missing-old", None, after, None, "exact observed base"),
         ("divergent-phase", before, {**after, "phases": {"cold": clean, "warm": absent}}, absent, "cold/warm"),
