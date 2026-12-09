@@ -2528,6 +2528,8 @@ def main(evidence):
     run(["git", "diff", "--quiet", "HEAD", "--"])
     dump(evidence / "pin.json", {"head": head, "compiler": version, "matrix": matrix})
     driver, sysroot = build_driver(work, rustc)
+    import upload
+    upload.fixture(work, evidence, driver, sysroot)
     fixtures(work, evidence, driver, rustc, sysroot)
     w2_fixture(work, evidence, driver, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
