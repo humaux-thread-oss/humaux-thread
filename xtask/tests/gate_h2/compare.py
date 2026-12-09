@@ -39,7 +39,25 @@ def line_maps(base, head):
     return maps
 
 
-def census(rows, maps):
+# These full lock blobs bind the reviewed #217 archives, registry and dependency graph.
+SERDE_LOCKS = ("d4aa1d596ec2b84396bc09fce3456cff7c8362cf", "79616204d0bf973ca360148bf03920c38feb03c5")
+SERDE_REGISTRY = "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f"
+SERDE_TRAITS = {"serde::Serialize::serialize": ("ser", 265), "serde::Deserialize::deserialize": ("de", 561)}
+
+
+def declared_file(definition, version):
+    span = definition.get("span") or {}
+    file = span.get("file")
+    trait = SERDE_TRAITS.get(definition.get("path"))
+    if definition.get("crate") == "serde_core" and trait:
+        module, line = trait
+        expected = f"{SERDE_REGISTRY}/serde_core-{version}/src/{module}/mod.rs"
+        if (file, span.get("line"), span.get("column")) == (expected, line, 5):
+            return ("#217", module, line, 5)
+    return file
+
+
+def census(rows, maps, serde_version=None):
     positions = defaultdict(Counter)
     denies = Counter()
     allows = Counter()
@@ -52,8 +70,11 @@ def census(rows, maps):
         definitions = []
         for role in ("declared", "selected"):
             definition = row[role] or {}
-            definitions.append((definition.get("crate"), definition.get("path"),
-                                (definition.get("span") or {}).get("file")))
+            file_id = (definition.get("span") or {}).get("file")
+            if (serde_version and role == "declared" and verdict == "ALLOW"
+                    and reason == "same-file-role" and not row.get("registration")):
+                file_id = declared_file(definition, serde_version)
+            definitions.append((definition.get("crate"), definition.get("path"), file_id))
         identity = (file, row["owner"], profile, row["kind"], row["spelling"],
                     *definitions, row["source_role"], row["target_role"], reason)
         if verdict == "DENY":
@@ -168,9 +189,10 @@ def migrated_receipts(base_rows, head_rows, migrations):
         yield item, pair
 
 
-def delta(base_rows, head_rows, maps, migrations=()):
-    old, old_denies, old_allows = census(base_rows, maps)
-    new, new_denies, new_allows = census(head_rows, {})
+def delta(base_rows, head_rows, maps, migrations=(), locks=()):
+    versions = ("1.0.229", "1.0.230") if tuple(locks) == SERDE_LOCKS else (None, None)
+    old, old_denies, old_allows = census(base_rows, maps, versions[0])
+    new, new_denies, new_allows = census(head_rows, {}, versions[1])
     aligned = old.keys() & new.keys()
     changed = sorted(key for key in aligned if position_changed(old[key], new[key]))
     unexpected = sorted(key for key in old.keys() ^ new.keys() if key[0] not in maps)
@@ -218,7 +240,7 @@ def verify_delta(payload):
     migrations = migration_declarations(payload.get("declarations", {}))
     maps = {file: {int(old): new for old, new in lines.items()}
             for file, lines in payload.get("maps", {}).items()}
-    check(delta(payload["base"], payload["head"], maps, migrations))
+    check(delta(payload["base"], payload["head"], maps, migrations, payload.get("locks", ())))
 
 
 def migration_files(paths, read):
@@ -328,11 +350,12 @@ def compare(base_zip, evidence, base, head):
         release_changed = git("diff", "--name-only", base, head, "--", "bins", "crates", "Cargo.toml",
                               "Cargo.lock", "deploy/release", ".cargo", "docs/architecture/modules.toml",
                               "rust-toolchain.toml")
+        locks = [git("rev-parse", f"{rev}:Cargo.lock").strip() for rev in (base, head)]
         snapshots, admitted = {}, {}
         for phase in ("cold", "warm"):
             old_snapshot, old_rows = receipt(artifact.open, phase)
             new_snapshot, new_rows = receipt(lambda name: (evidence / name).open("rb"), phase)
-            report = delta(old_rows, new_rows, maps, migrations)
+            report = delta(old_rows, new_rows, maps, migrations, locks)
             report["registration_audit"] = registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report)
             dump(evidence / f"{phase}-main-delta.json", {"base": base, "head": head, **report})
             print(f"H2 {phase} registration audit: {json.dumps(report['registration_audit'])}", flush=True)
@@ -381,6 +404,28 @@ def controls(evidence):
         first_red(evidence, name, "verify-delta", clean, {**clean, "head": fault}, expected, __file__)
         check(delta(base, base, {}))
         print(f"RESTORED GREEN {name} EXIT=0", flush=True)
+
+    symbol = "serde::Deserialize::deserialize"
+
+    def serde_row(version):
+        location = {"file": f"{SERDE_REGISTRY}/serde_core-{version}/src/de/mod.rs", "line": 561, "column": 5}
+        return {**clean_allow, "declared": {"crate": "serde_core", "path": symbol, "span": location}}
+
+    before, after = serde_row("1.0.229"), serde_row("1.0.230")
+    clean = {"base": [before], "head": [after], "locks": SERDE_LOCKS}
+    declaration = after["declared"]
+    for name, fault in {
+        "dependency-lock": {"locks": [SERDE_LOCKS[0], "different-lock"]},
+        "declaration": {"head": [{**after, "declared": {**declaration, "path": symbol + "_other"}}]},
+        "definition-span": {"head": [{**after, "declared": {**declaration, "span": {**declaration["span"], "line": 562}}}]},
+        "selected": {"head": [{**after, "selected": other}]},
+        "direction": {"head": [{**after, "target_role": "outbound"}]},
+        "verdict": {"head": [{**after, "verdict": "DENY", "reason": "direct-layer-direction"}]},
+    }.items():
+        expected = "H2 DENY multiset changed" if name == "verdict" else "H2 new cross-file ALLOW"
+        first_red(evidence, f"serde-{name}", "verify-delta", clean, {**clean, **fault}, expected, __file__)
+        verify_delta(clean)
+        print(f"RESTORED GREEN serde-{name} EXIT=0", flush=True)
 
     migration = """[[migration]]
 card = "demo"
