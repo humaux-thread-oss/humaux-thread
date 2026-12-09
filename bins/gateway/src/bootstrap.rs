@@ -11,7 +11,7 @@
 //!   HUMAUX_GATEWAY_RATE_OPERATION_MAX_SUBJECTS, HUMAUX_GATEWAY_SESSION_LOCK_TIMEOUT_SECONDS, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY,
 //!   HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH,
 //!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY,
-//!   HUMAUX_GATEWAY_AUTH_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_BIND_ADDR,
+//!   HUMAUX_GATEWAY_AUTH_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_ARTIFACT_UPLOAD_ROOT, HUMAUX_GATEWAY_BIND_ADDR,
 //!   HUMAUX_GATEWAY_MCP_LEGACY_ENABLED,
 //!   HUMAUX_GATEWAY_CACHE_EMBED_QUERY_BYTES, HUMAUX_GATEWAY_CACHE_EMBED_QUERY_ENABLED,
 //!   HUMAUX_GATEWAY_CACHE_EMBED_QUERY_TTL_SECONDS, HUMAUX_GATEWAY_CACHE_PER_TENANT_BYTES,
@@ -57,7 +57,7 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::document_read, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::projection_execution, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, humaux-gateway, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::document_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::document_read, application::document_upload, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::projection_execution, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, humaux-gateway, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
@@ -203,6 +203,7 @@ const OAUTH_REGISTER_MAX_UNUSED_PER_IP: &str =
 const OAUTH_REGISTER_UNUSED_TTL: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_REGISTER_UNUSED_TTL_SECONDS";
 const OAUTH_RESOURCE_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_RESOURCE";
 const MCP_LEGACY_ENABLED_KEY: &str = "HUMAUX_GATEWAY_MCP_LEGACY_ENABLED";
+const ARTIFACT_UPLOAD_ROOT_KEY: &str = "HUMAUX_GATEWAY_ARTIFACT_UPLOAD_ROOT";
 const OAUTH_CODE_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_CODE_TTL_SECONDS";
 const OAUTH_ACCESS_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_ACCESS_TTL_SECONDS";
 const OAUTH_REFRESH_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_REFRESH_TTL_SECONDS";
@@ -338,6 +339,7 @@ impl std::error::Error for BootstrapError {}
 pub struct GatewayBootstrap {
     bind_addr: SocketAddr,
     http: McpHttpConfig,
+    artifact_upload_root: Option<std::path::PathBuf>,
     pg_dsn: String,
     deployment: String,
     session_lock_check: Duration,
@@ -661,10 +663,9 @@ impl GatewayBootstrap {
         provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
             .await
             .map_err(BootstrapError::static_oauth_client)?;
+        configure_artifact_upload(&mut application, self.artifact_upload_root)?;
         let application = Arc::new(application);
-        let http = self
-            .http
-            .with_host_startup(application.host_startup_handler());
+        let http = gateway_http(self.http, &application);
         Ok(GatewayRuntime {
             session_lock,
             session_lock_check: self.session_lock_check,
@@ -753,6 +754,7 @@ impl GatewayBootstrap {
         Ok(Self {
             bind_addr: parse_bind_addr(required(&effective, "HUMAUX_GATEWAY_BIND_ADDR")?)?,
             http,
+            artifact_upload_root: parse_artifact_upload_root(&effective, &admission)?,
             pg_dsn: required(&effective, "HUMAUX_GATEWAY_PG_DSN")?.to_owned(),
             deployment: required(&effective, DEPLOYMENT_KEY)?.to_owned(),
             session_lock_check: seconds(
@@ -790,6 +792,56 @@ impl GatewayBootstrap {
             enumeration_manifest_cap,
             effective_config: effective_config_rows(&registry, &raw, &effective),
         })
+    }
+}
+
+fn parse_artifact_upload_root(
+    effective: &BTreeMap<String, String>,
+    admission: &AdmissionSettings,
+) -> Result<Option<std::path::PathBuf>, BootstrapError> {
+    let configured = present(effective, ARTIFACT_UPLOAD_ROOT_KEY)?;
+    if configured.is_empty() {
+        return Ok(None);
+    }
+    let root = std::path::PathBuf::from(configured);
+    if !root.is_absolute()
+        || admission.max_request_body_bytes < humaux_application::document_upload::CHUNK_BYTES
+    {
+        return Err(BootstrapError::new(
+            ARTIFACT_UPLOAD_ROOT_KEY,
+            "requires an absolute temporary directory and a body limit of at least 65536 bytes",
+        ));
+    }
+    Ok(Some(root))
+}
+
+/// Bind the configured quarantine volume to the gateway before it starts serving.
+pub fn configure_artifact_upload(
+    application: &mut GatewayMcpApplication,
+    root: Option<std::path::PathBuf>,
+) -> Result<(), BootstrapError> {
+    if let Some(root) = root {
+        let port = application
+            .context_recall_reads()
+            .document_upload_port(root)
+            .map_err(|_| {
+                BootstrapError::new(
+                    ARTIFACT_UPLOAD_ROOT_KEY,
+                    "must be an existing temporary directory",
+                )
+            })?;
+        application.install_artifact_upload(port);
+    }
+    Ok(())
+}
+
+fn gateway_http(http: McpHttpConfig, application: &Arc<GatewayMcpApplication>) -> McpHttpConfig {
+    let http = http.with_host_startup(application.host_startup_handler());
+    match application.artifact_upload_router() {
+        None => http,
+        Some(router) => {
+            http.with_artifact_upload(router, humaux_application::document_upload::CHUNK_BYTES)
+        }
     }
 }
 
@@ -2112,6 +2164,7 @@ pub fn registry() -> Vec<ConfigEntry> {
     ));
     entries.extend([
         entry_with_default(MCP_LEGACY_ENABLED_KEY, "bool", false, "false"),
+        entry_with_default(ARTIFACT_UPLOAD_ROOT_KEY, "string", false, ""),
         entry_with_default(CREDENTIAL_BATCH_TOUCH_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_BYTES_KEY, "u64", false, "8388608"),
@@ -3003,6 +3056,7 @@ struct RequestStoreFactories {
     subject: humaux_adapters::subject_repo::SubjectStoreFactory,
     binding: humaux_adapters::context_repo::BindingStoreFactory,
     grep: humaux_adapters::grep_repo::GrepStoreFactory,
+    document_upload: humaux_adapters::DocumentUploadPortFactory,
 }
 
 impl RequestStoreFactories {
@@ -3013,6 +3067,7 @@ impl RequestStoreFactories {
         subject: humaux_adapters::subject_repo::SUBJECT_STORE_FACTORY,
         binding: humaux_adapters::context_repo::BINDING_STORE_FACTORY,
         grep: humaux_adapters::grep_repo::GREP_STORE_FACTORY,
+        document_upload: humaux_adapters::DOCUMENT_UPLOAD_PORT_FACTORY,
     };
 }
 
@@ -3054,6 +3109,13 @@ impl ContextRecallReadWiring {
         &self,
     ) -> &dyn humaux_application::document_read::DocumentVersionReadPort {
         self.pool.as_ref()
+    }
+
+    pub(crate) fn document_upload_port(
+        &self,
+        root: std::path::PathBuf,
+    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
+        (self.request_stores.document_upload)(Arc::clone(&self.pool), root)
     }
 
     pub fn candidate_decisions(
