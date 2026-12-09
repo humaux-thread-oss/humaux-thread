@@ -1,4 +1,5 @@
 """Exact ADR-0139 U3 proof for the release gateway's document upload factory."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,33 +14,58 @@ CONFIGURE = "humaux_gateway::bootstrap::configure_artifact_upload"
 POLICY = {"kind": "wiring-item", "item": CONFIGURE, "field": TABLE + "::document_upload",
           "target": TARGET, "sink": APP + "::artifact_upload"}
 REQUIRED = {"adapter", "table", "receiver", "invoke", "configure", "install", "getter", "startup",
-            "field-use", "configure-use", "invoke-use", "install-use"}
+            "field-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application"}
+
+
+def unpack(records):
+    tags, profiles = {}, {}
+    for unit, row in records:
+        source, crate, features, target, _ = unit
+        assert source and crate and target, "U3 incomplete compiler unit"
+        edge, owner, symbol, site, owner_id, target_id, owner_site, definition = row
+        assert all((owner, symbol, site, owner_id, target_id)) and site != "-", "U3 incomplete native evidence"
+        tags.setdefault(edge, []).append([owner, symbol, site, owner_id, target_id, owner_site, definition])
+        profiles.setdefault(edge, []).append([crate, features, target])
+    return tags, profiles
 
 
 def collect(raw):
-    tags = {}
-    profiles = {}
-    for receipt in sorted(raw.glob("*.tsv")):
-        with receipt.open() as stream:
+    def records():
+        for receipt in sorted(raw.glob("*.tsv")):
             rows = []
-            for line in stream:
-                if line.startswith("upload-u3\t"):
-                    rows.append(line.rstrip("\n").split("\t")[1:])
-                elif line.startswith("unit\t"):
-                    _, _, crate, features, target, _ = line.rstrip("\n").split("\t")
-            if rows:
-                profile = [crate, features, target]
-                for edge, owner, symbol, path, owner_id, target_id in rows:
-                    tags.setdefault(edge, []).append([owner, symbol, path, owner_id, target_id])
-                    profiles.setdefault(edge, []).append(profile)
-    return tags, profiles
+            unit = None
+            with receipt.open() as stream:
+                for line in stream:
+                    if line.startswith("upload-u3\t"):
+                        rows.append(line.rstrip("\n").split("\t")[1:])
+                    elif line.startswith("unit\t"):
+                        assert unit is None, "U3 duplicate compiler unit"
+                        unit = line.rstrip("\n").split("\t")[1:]
+            assert unit and len(unit) == 5, "U3 missing compiler unit"
+            yield from ((unit, row) for row in rows)
+    return unpack(records())
+
+
+def sealed(open_file):
+    digest = sha256()
+    records = []
+    with open_file("driver-receipts.tsv") as stream:
+        for line in stream:
+            digest.update(line)
+            if b"\tupload-u3\t" in line:
+                fields = line.rstrip(b"\n").decode().split("\t")
+                if fields[5] == "upload-u3":
+                    records.append((fields[:5], fields[6:]))
+    with open_file("driver-receipts.sha256") as stream:
+        assert digest.hexdigest() == stream.read().decode().strip(), "U3 driver seal mismatch"
+    return verify(*unpack(records))
 
 
 def verify(tags, profiles):
     assert len(tags.get("inventory", [])) == 1, "U3 missing or ambiguous release table inventory"
     inventory, = tags["inventory"]
     if inventory[1] == "absent":
-        assert not set(tags) - {"inventory", "adapter", "receiver"}, "U3 endpoint present outside the release table"
+        assert not set(tags) - {"inventory", "adapter", "signature", "receiver", "table-literal", "wiring"}, "U3 endpoint present outside the release table"
         return {"state": "absent", "profile": profiles["inventory"][0], "inventory": inventory}
     assert inventory[1] == "present", "U3 invalid table inventory"
     expected = REQUIRED | {"inventory"}
@@ -49,16 +75,32 @@ def verify(tags, profiles):
     assert tags["adapter"][0][1] == TARGET and tags["table"][0][1] == CONSTANT, "U3 wrong adapter endpoint"
     for used, definition in (("configure-use", "configure"), ("invoke-use", "invoke"), ("install-use", "install")):
         assert tags[used][0][4] == tags[definition][0][3], "U3 selected another callable"
-    for edge in REQUIRED - {"adapter"}:
+    assert tags["facade"][0][1] == "humaux_adapters::DOCUMENT_UPLOAD_PORT_FACTORY", "U3 changed re-export chain"
+    assert tags["signature"][0][1].startswith("fn("), "U3 missing compiler function pointer signature"
+    assert tags["invoke"][0][3:] == tags["field-use"][0][3:], "U3 field selection mismatch"
+    assert tags["table-literal"][0][3:] == inventory[3:], "U3 another table initializer"
+    assert tags["wiring"][0][4] == tags["receiver"][0][3], "U3 wrong application wiring"
+    assert tags["receiver"][0][4] == inventory[3], "U3 wrong receiver table"
+    for edge in REQUIRED - {"adapter", "signature"}:
         assert profiles[edge] == profiles["inventory"], "U3 mixed gateway profiles"
     assert profiles["adapter"][0][2] == profiles["inventory"][0][2], "U3 mixed adapter target"
     return {"state": "proved", "policy": POLICY, "profiles": profiles, "edges": tags}
+
+
+def catalog_role(catalog):
+    for item in catalog.get("direction_wiring", []):
+        if item["file"] == "bins/gateway/src/bootstrap.rs" and item["item"] == "bootstrap::configure_artifact_upload":
+            assert item["kind"] == POLICY["kind"], "U3 upload assembly must be a wiring-item"
 
 
 def fixture(work, evidence, driver, sysroot):
     original = (Path(__file__).parent / "fixture/upload.rs.in").read_text()
     cases = {
         "clean": None,
+        "absent": None,
+        "alternate-table": ("    pub struct ContextRecallReadWiring", """    const OTHER: RequestStoreFactories =
+        RequestStoreFactories { document_upload: humaux_adapters::document_repo::replacement };
+    pub struct ContextRecallReadWiring"""),
         "wrong-factory": ("Factory = document_upload_port;", "Factory = replacement;"),
         "runtime-reuse": ("pub fn configure_artifact_upload(", "pub fn reuse(app: &mut GatewayMcpApplication) { let _ = configure_artifact_upload(app, None); }\n    pub fn configure_artifact_upload("),
         "substituted-port": ("application.install_artifact_upload(port)", "application.install_artifact_upload(Arc::new(()))"),
@@ -66,12 +108,23 @@ def fixture(work, evidence, driver, sysroot):
     }
     command = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
                "--crate-type=rlib", "--emit=metadata", "-Awarnings"]
+    clean = absent = None
+    expected_errors = {"alternate-table": "duplicate endpoint", "wrong-factory": "incomplete factory", "runtime-reuse": "duplicate endpoint",
+                       "substituted-port": "incomplete factory", "second-field-call": "duplicate endpoint"}
     for name, mutation in cases.items():
         path = work / "upload-fixture" / name
         path.mkdir(parents=True)
         raw = path / "raw"
         raw.mkdir()
         source = original
+        if name == "absent":
+            source = original[:original.index("#[cfg(not(any(adapter, protocol)))]")] + """
+#[cfg(not(any(adapter, protocol)))]
+mod bootstrap {
+    struct RequestStoreFactories {}
+    impl RequestStoreFactories { const POSTGRES: Self = Self {}; }
+}
+"""
         if mutation:
             assert original.count(mutation[0]) == 1
             source = original.replace(*mutation)
@@ -87,12 +140,55 @@ def fixture(work, evidence, driver, sysroot):
         except AssertionError as error:
             if not mutation:
                 raise
+            assert expected_errors[name] in str(error), (name, error)
             (evidence / f"upload-{name}-red.log").write_text(str(error) + "\n")
         else:
-            assert not mutation and report["state"] == "proved", f"U3 accepted {name}"
-            (evidence / "upload-fixture-green.json").write_text(json.dumps(report, indent=2))
+            assert not mutation, f"U3 accepted {name}"
+            if name == "absent":
+                assert report["state"] == "absent"
+                absent = report
+            else:
+                assert report["state"] == "proved"
+                clean = report
+                (evidence / "upload-fixture-green.json").write_text(json.dumps(report, indent=2))
 
-def transition(old, new, base, head, pinned):
+    wrong_role = {"file": "bins/gateway/src/bootstrap.rs", "item": "bootstrap::configure_artifact_upload",
+                  "kind": "outbound-item"}
+    try:
+        catalog_role({"direction_wiring": [wrong_role]})
+    except AssertionError as error:
+        assert "must be a wiring-item" in str(error)
+        (evidence / "upload-catalog-role-red.log").write_text(str(error) + "\n")
+    else:
+        raise AssertionError("U3 accepted outbound role on the named startup item")
+    catalog_role({"direction_wiring": [{**wrong_role, "kind": "wiring-item"}]})
+
+    def receipt(revision, observation):
+        return {"head": revision, "phases": {"cold": observation, "warm": observation}}
+
+    before, after = receipt("fixture-base", absent), receipt("fixture-head", clean)
+    def compare(old, new, previous, current):
+        return transition(old, new, "fixture-base", "fixture-head", "fixture-base", previous, current)
+
+    for name, old, new, previous, reason in (
+        ("outbound-role", before, receipt("fixture-head", {**clean, "policy": {**POLICY, "kind": "outbound-item"}}),
+         absent, "invalid role"),
+        ("fabricated-old", before, after, clean, "sealed compiler"),
+        ("missing-old", None, after, None, "exact observed base"),
+        ("divergent-phase", before, {**after, "phases": {"cold": clean, "warm": absent}}, absent, "cold/warm"),
+    ):
+        try:
+            compare(old, new, previous, clean)
+        except AssertionError as error:
+            assert reason in str(error), (name, error)
+            (evidence / f"upload-{name}-red.log").write_text(str(error) + "\n")
+        else:
+            raise AssertionError(f"U3 accepted {name}")
+    assert compare(before, after, absent, clean) == "new-startup-endpoint"
+    (evidence / "upload-transition-green.json").write_text(json.dumps({"base": before, "head": after}, indent=2))
+
+
+def transition(old, new, base, head, pinned, old_witness, new_witness):
     def phases(receipt, revision):
         assert set(receipt) == {"head", "phases"} and receipt["head"] == revision, "U3 unexpected or stale endpoint receipt"
         cold, warm = (receipt["phases"][phase] for phase in ("cold", "warm"))
@@ -101,14 +197,18 @@ def transition(old, new, base, head, pinned):
             assert cold["policy"] == POLICY and verify(cold["edges"], cold["profiles"]) == cold, "U3 invalid role or endpoint"
         else:
             assert cold["state"] == "absent" and set(cold) == {"state", "profile", "inventory"}, "U3 invalid absence proof"
-            assert len(cold["inventory"]) == 5 and cold["inventory"][1] == "absent", "U3 invalid absence inventory"
+            assert len(cold["inventory"]) == 7 and cold["inventory"][1] == "absent", "U3 invalid absence inventory"
         return cold
 
     after = phases(new, head)
     before = phases(old, base) if old is not None else None
+    assert before == old_witness and after == new_witness, "U3 comparison differs from sealed compiler observations"
     if after["state"] == "proved":
         assert base == pinned and before is not None, "U3 admission requires exact observed base"
         assert (before.get("profile") or before["profiles"]["inventory"][0]) == after["profiles"]["inventory"][0], "U3 base profile mismatch"
-        return "preserved" if before["state"] == "proved" else "new-startup-endpoint"
+        if before["state"] == "proved":
+            assert before["edges"]["signature"][0][1] == after["edges"]["signature"][0][1], "U3 admitted signature changed"
+            return "preserved"
+        return "new-startup-endpoint"
     assert before is None or before["state"] == "absent", "U3 admitted endpoint removed"
     return "absent"

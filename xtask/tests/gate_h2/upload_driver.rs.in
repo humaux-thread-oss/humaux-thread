@@ -18,9 +18,11 @@ impl<'tcx> Calls<'_, 'tcx> {
             .registration_symbol(target)
             .unwrap_or_else(|| self.canonical_name(target));
         let site = self.position(span);
+        let owner_site = self.position(tcx.def_span(owner));
+        let definition = self.position(tcx.def_span(target));
         writeln!(
             self.output,
-            "upload-u3\t{edge}\t{owner_symbol}\t{}\t{site}\t{:?}\t{:?}",
+            "upload-u3\t{edge}\t{owner_symbol}\t{}\t{site}\t{:?}\t{:?}\t{owner_site}\t{definition}",
             label.unwrap_or(&symbol),
             tcx.def_path_hash(owner),
             tcx.def_path_hash(target)
@@ -126,6 +128,15 @@ impl<'tcx> Calls<'_, 'tcx> {
         else {
             return None;
         };
+        let ExprKind::Block(top, _) = self.tcx.hir_body_owned_by(self.owner).value.kind else {
+            return None;
+        };
+        let [stmt] = top.stmts else { return None };
+        if !matches!(stmt.kind, rustc_hir::StmtKind::Expr(value) | rustc_hir::StmtKind::Semi(value)
+                     if value.hir_id == branch.hir_id)
+        {
+            return None;
+        }
         let local = local?;
         (self.wrapper(ctor) && self.tcx.item_name(self.tcx.parent(ctor)).as_str() == "Some"
             && self.h3e_local(binding.init) == Some(self.upload_parameter(1)?)
@@ -153,7 +164,13 @@ impl<'tcx> Calls<'_, 'tcx> {
         let ExprKind::Field(_, key) = root.kind else {
             return None;
         };
-        if key.name.as_str() != "artifact_upload_root" {
+        if key.name.as_str() != "artifact_upload_root"
+            || self
+                .transaction_field(root, self.typeck_root)
+                .is_none_or(|(adt, _)| {
+                    self.canonical_name(adt) != "humaux_gateway::bootstrap::GatewayBootstrap"
+                })
+        {
             return None;
         }
         let (scope, index, None) = self.statement_after_try(call)? else {
@@ -175,6 +192,70 @@ impl<'tcx> Calls<'_, 'tcx> {
         .then_some((*call, self.called(call, self.typeck_root)?))
     }
 
+    fn upload_wiring(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        let field = self.w2_field(
+            self.h3e_tail()?,
+            "humaux_gateway::bootstrap::McpWiring",
+            "context_recall_reads",
+        )?;
+        let ExprKind::Call(_, [pool]) = field.kind else {
+            return None;
+        };
+        let ctor = self.called(field, self.typeck_root)?;
+        let ExprKind::Call(clone, [borrow]) = pool.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, input) = borrow.kind else {
+            return None;
+        };
+        (self.w2_item(ctor, UPLOAD_READS, "new", DefKind::AssocFn)
+            && self.canonical_name(self.w2_resolved(clone)?) == "core::clone::Clone::clone"
+            && self.h3e_local(input) == Some(self.upload_parameter(0)?))
+        .then_some((field, ctor))
+    }
+
+    fn upload_application(
+        &self,
+        body: &'tcx rustc_hir::Body<'tcx>,
+    ) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        let ExprKind::Block(block, _) = body.value.kind else {
+            return None;
+        };
+        let [stmt] = block.stmts else { return None };
+        let rustc_hir::StmtKind::Let(binding) = stmt.kind else {
+            return None;
+        };
+        let rustc_hir::PatKind::Struct(_, fields, _) = binding.pat.kind else {
+            return None;
+        };
+        let pat = fields
+            .iter()
+            .find(|field| field.ident.name.as_str() == "context_recall_reads")?
+            .pat;
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, local, _, None) = pat.kind
+        else {
+            return None;
+        };
+        let tail = block.expr?;
+        let field = self.w2_field(tail, UPLOAD_APP, "context_recall_reads")?;
+        let initial = self.w2_field(tail, UPLOAD_APP, "artifact_upload")?;
+        let none = self.w2_resolved(initial)?;
+        let adt = self
+            .tcx
+            .typeck(self.typeck_root)
+            .pat_ty(binding.pat)
+            .ty_adt_def()?
+            .did();
+        (self.canonical_name(adt) == "humaux_gateway::bootstrap::McpWiring"
+            && self.h3e_local(binding.init?) == Some(self.upload_parameter(2)?)
+            && self.h3e_local(field) == Some(local)
+            && self.tcx.item_name(none).as_str() == "None"
+            && self
+                .tcx
+                .is_diagnostic_item(sym::Option, self.tcx.parent(self.tcx.parent(none))))
+        .then_some((field, adt))
+    }
+
     fn upload_owner(&mut self, body: &'tcx rustc_hir::Body<'tcx>) {
         let tcx = self.tcx;
         let id = self.owner.to_def_id();
@@ -183,6 +264,12 @@ impl<'tcx> Calls<'_, 'tcx> {
                 && self.canonical_name(target) == UPLOAD_TARGET
             {
                 self.upload_record("adapter", body.value.span, target, None);
+                let signature = tcx
+                    .type_of(id)
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .to_string();
+                self.upload_record("signature", body.value.span, target, Some(&signature));
             }
             return;
         }
@@ -205,6 +292,15 @@ impl<'tcx> Calls<'_, 'tcx> {
                 && self.canonical_name(target) == UPLOAD_CONST
             {
                 self.upload_record("table", field.span, target, None);
+                if let ExprKind::Path(ref path) = field.kind {
+                    let mut route = Vec::new();
+                    self.reference_path(path, &mut route);
+                    for (reexport, name, kind) in route {
+                        if kind == "export" {
+                            self.upload_record("facade", field.span, reexport, Some(&name));
+                        }
+                    }
+                }
             }
             return;
         }
@@ -225,6 +321,17 @@ impl<'tcx> Calls<'_, 'tcx> {
         } else if self.canonical_name(id) == UPLOAD_CONFIGURE {
             self.upload_configuration()
                 .map(|(expr, target)| ("configure", expr, target))
+        } else if self.w2_item(
+            id,
+            "humaux_gateway::bootstrap::McpWiring",
+            "new",
+            DefKind::AssocFn,
+        ) {
+            self.upload_wiring()
+                .map(|(expr, target)| ("wiring", expr, target))
+        } else if self.w2_item(id, UPLOAD_APP, "new_wired", DefKind::AssocFn) {
+            self.upload_application(body)
+                .map(|(expr, target)| ("application", expr, target))
         } else if self.w2_item(id, UPLOAD_APP, "install_artifact_upload", DefKind::AssocFn) {
             (|| {
                 let ExprKind::Block(block, _) = body.value.kind else {
@@ -284,6 +391,12 @@ impl<'tcx> Calls<'_, 'tcx> {
     }
 
     fn upload_use(&mut self, expr: &'tcx Expr<'tcx>) {
+        if let ExprKind::Struct(..) = expr.kind
+            && let Some(adt) = self.tcx.typeck(self.typeck_root).expr_ty(expr).ty_adt_def()
+            && self.canonical_name(adt.did()) == UPLOAD_TABLE
+        {
+            self.upload_record("table-literal", expr.span, adt.did(), None);
+        }
         if let ExprKind::Field(_, name) = expr.kind
             && name.name.as_str() == "document_upload"
             && let Some((adt, field)) = self.transaction_field(expr, self.typeck_root)

@@ -33,7 +33,7 @@ pub mod bootstrap {
     }
     pub struct McpWiring { pub(crate) context_recall_reads: ContextRecallReadWiring }
     impl McpWiring {
-        fn new(pool: Arc<()>) -> Self { Self { context_recall_reads: ContextRecallReadWiring::new(pool) } }
+        fn new(pool: Arc<()>) -> Self { Self { context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&pool)) } }
     }
     pub struct GatewayBootstrap { artifact_upload_root: Option<PathBuf> }
     pub struct GatewayRuntime { adapter: humaux_protocol::mcp::McpAdapter }

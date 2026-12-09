@@ -3522,6 +3522,15 @@ impl<'tcx> Calls<'_, 'tcx> {
 include!("upload_driver.rs.in");
 
 impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
+    fn visit_pat(&mut self, pat: &'tcx rustc_hir::Pat<'tcx>) {
+        if matches!(pat.kind, rustc_hir::PatKind::Struct(..))
+            && let Some(adt) = self.tcx.typeck(self.typeck_root).pat_ty(pat).peel_refs().ty_adt_def()
+            && self.canonical_name(adt.did()) == UPLOAD_TABLE {
+            self.upload_record("table-pattern", pat.span, adt.did(), None);
+        }
+        intravisit::walk_pat(self, pat);
+    }
+
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         self.upload_use(expr);
         let tcx = self.tcx;
