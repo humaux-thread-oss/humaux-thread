@@ -57,7 +57,10 @@ pub(super) fn dispatch(
     limits: &Limits,
 ) -> Result<(), u8> {
     let envelope = envelope.ok_or(WAITING)?;
-    let budget = limits::scanner_budget(envelope).map_err(|_| WAITING)?;
+    let budget = limits::scanner_budget(envelope).map_err(|e| {
+        eprintln!("OUTER_BUDGET {e}");
+        WAITING
+    })?;
     if startup_probe {
         let sample = ["gh", "p_", "RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl"].concat();
         let (result, pid) = run(sample, envelope, &budget, limits).map_err(|_| WAITING)?;
@@ -92,7 +95,10 @@ fn run(
     budget: &limits::ScannerBudget,
     limits: &Limits,
 ) -> Result<(ScanReply, u32), u8> {
-    let stdin = sealed_input(unit.as_bytes()).map_err(|_| WAITING)?;
+    let stdin = sealed_input(unit.as_bytes()).map_err(|e| {
+        eprintln!("INPUT_SEAL {e}");
+        WAITING
+    })?;
     // dep: subprocess(current_exe) — install isolation in a fresh child before executing the scanner.
     let mut command = Command::new(env::current_exe().map_err(|_| WAITING)?);
     command
@@ -122,6 +128,9 @@ fn run(
         let logs = scope.spawn(move || bounded(stderr, LOG_BYTES));
         let status = wait_for(&mut child, start, limits.wall)?;
         if status.code() == Some(i32::from(WAITING)) {
+            if let Some(logs) = logs.join().ok().flatten() {
+                eprintln!("CHILD WAITING: {}", String::from_utf8_lossy(&logs));
+            }
             return Err(WAITING);
         }
         if matches!(status.signal(), Some(libc::SIGXCPU | libc::SIGXFSZ)) {
@@ -129,6 +138,11 @@ fn run(
         }
         let output = output.join().ok().flatten();
         let logs = logs.join().ok().flatten();
+        eprintln!(
+            "SCAN STATUS {status} stdout bytes={:?} stderr={}",
+            output.as_ref().map(Vec::len),
+            String::from_utf8_lossy(logs.as_deref().unwrap_or(&[]))
+        );
         let result = status
             .code()
             .zip(output)
@@ -181,14 +195,23 @@ pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
         if env::vars_os().next().is_some() {
             return None;
         }
-        probe::close_descriptors(3).ok()?;
-        let budget = limits::scanner_budget(Path::new(&envelope)).ok()?;
+        probe::close_descriptors(3)
+            .inspect_err(|e| eprintln!("CLOSE {e}"))
+            .ok()?;
+        let budget = limits::scanner_budget(Path::new(&envelope))
+            .inspect_err(|e| eprintln!("INNER_BUDGET {e}"))
+            .ok()?;
         if limits[0] != budget.address_bytes {
             return None;
         }
-        let scanner = locked_executable().ok()?;
-        probe::isolate_scanner(scanner.as_raw_fd(), limits).ok()?;
+        let scanner = locked_executable()
+            .inspect_err(|e| eprintln!("BINARY {e}"))
+            .ok()?;
+        probe::isolate_scanner(scanner.as_raw_fd(), limits)
+            .inspect_err(|e| eprintln!("ISOLATION {e}"))
+            .ok()?;
         if !probe::controls(false) {
+            eprintln!("CONTROLS");
             return None;
         }
         writeln!(
@@ -230,6 +253,7 @@ pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
                 libc::AT_EMPTY_PATH,
             );
         }
+        eprintln!("EXEC {}", io::Error::last_os_error());
         None
     }
     let _ = exec(&mut args);
@@ -242,6 +266,12 @@ fn locked_executable() -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(SCANNER)?;
     let meta = scanner.metadata()?;
+    eprintln!(
+        "BINARY_METADATA uid={} mode={:#o} bytes={}",
+        meta.uid(),
+        meta.mode(),
+        meta.len()
+    );
     if !meta.is_file()
         || meta.uid() != 0
         || meta.mode() & 0o7222 != 0
