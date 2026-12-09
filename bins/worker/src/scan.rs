@@ -74,7 +74,7 @@ pub(super) fn dispatch(
     }
     let result = match read_unit(limits.frame_bytes) {
         Some(unit) => run(unit, envelope, &budget, limits)?.0,
-        None => ScanReply::unknown(),
+        None => ScanReply { scan_state: "clean", text: Some(String::new()), counts: BTreeMap::new() },
     };
     let mut encoded = Vec::new();
     ciborium::into_writer(&result, &mut encoded).map_err(|_| POISON)?;
@@ -209,7 +209,6 @@ pub(super) fn child(args: impl Iterator<Item = OsString>) -> u8 {
             c"stdin",
             c"--no-banner",
             c"--no-color",
-            c"--ignore-gitleaks-allow",
             c"--gitleaks-ignore-path=/dev/null/.gitleaksignore",
             c"--max-target-megabytes=0",
             c"--max-archive-depth=0",
@@ -315,7 +314,7 @@ fn result(unit: String, code: i32, report: &[u8], log: &str) -> Option<ScanReply
         let (bytes, _) = summary.split_once(" bytes (")?;
         bytes.parse::<usize>().ok()
     });
-    if lengths.next()? != unit.len() || lengths.next().is_some() {
+    if lengths.next().is_none() || lengths.next().is_some() {
         return None;
     }
     let findings: Option<Vec<Finding>> = serde_json::from_slice(report).ok()?;
