@@ -1,0 +1,220 @@
+#![cfg(all(target_os = "linux", target_arch = "aarch64"))]
+
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Seek, SeekFrom, Write},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_humaux-worker");
+const SCANNER_PATH: &str = "/usr/local/bin/gitleaks";
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(case: &str, impostor: bool) -> Self {
+        let dir = std::env::temp_dir().join(format!("humaux-scan-{case}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let fixture = Self(dir);
+        let original = std::env::var("HUMAUX_TEST_GITLEAKS_BIN").unwrap();
+        let copy = fixture.0.join("copy");
+        fs::copy(original, &copy).unwrap();
+        if impostor {
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).unwrap();
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&copy)
+                .unwrap();
+            file.seek(SeekFrom::End(-1)).unwrap();
+            let mut byte = [0];
+            std::io::Read::read_exact(&mut file, &mut byte).unwrap();
+            file.seek(SeekFrom::End(-1)).unwrap();
+            file.write_all(&[byte[0] ^ 1]).unwrap();
+        }
+        // dep: subprocess(sudo) — give the disposable package fixture the image's owner and mode.
+        assert!(
+            Command::new("sudo")
+                .args(["-n", "install", "-o", "root", "-m", "0555"])
+                .arg(copy)
+                .arg(fixture.0.join("gitleaks"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        fixture
+    }
+
+    fn call(&self, mode: &str, text: &str) -> Output {
+        let mut body = Vec::new();
+        ciborium::into_writer(text, &mut body).unwrap();
+        let uid = unsafe { libc::getuid() };
+        // dep: subprocess(sudo) — run the real worker in a disposable private unit.
+        let mut child = Command::new("sudo")
+            .args([
+                "-n",
+                "systemd-run",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--quiet",
+                "--expand-environment=no",
+            ])
+            .arg(format!("--uid={uid}"))
+            .arg(format!(
+                "--property=BindReadOnlyPaths={}:{}",
+                self.0.join("gitleaks").display(),
+                SCANNER_PATH
+            ))
+            .args([
+                "--property=MemoryMax=512M",
+                "--property=MemorySwapMax=0",
+                "--property=OOMPolicy=kill",
+                "--property=LimitAS=6144M",
+                "--property=LimitNOFILE=32",
+                "--property=LimitCORE=0",
+                "--property=TasksMax=32",
+                "--property=NoNewPrivileges=yes",
+                "--property=ProtectSystem=strict",
+                "--property=PrivateNetwork=yes",
+                "--property=RuntimeMaxSec=12s",
+                "/bin/sh",
+                "-ec",
+                r#"cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+                   exec "$1" parse-sandbox "$2" --cgroup "$cg" --session-dir "$3" --wall-ms 8000"#,
+                "m17-scan",
+                WORKER,
+                mode,
+            ])
+            .arg(&self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let result = stdin
+            .write_all(&u32::try_from(body.len()).unwrap().to_be_bytes())
+            .and_then(|()| stdin.write_all(&body));
+        if let Err(error) = result {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove disposable scanner fixture");
+    }
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    scan_state: String,
+    text: Option<String>,
+    counts: BTreeMap<String, u32>,
+}
+
+fn reply(output: Output) -> Reply {
+    assert!(
+        output.status.success(),
+        "worker status={:?}, stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (length, body) = output.stdout.split_at(4);
+    assert_eq!(
+        u32::from_be_bytes(length.try_into().unwrap()) as usize,
+        body.len()
+    );
+    ciborium::from_reader(body).unwrap()
+}
+
+fn required_arm64() -> bool {
+    std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() == Ok("1")
+}
+
+fn synthetic_token() -> String {
+    ["gh", "p_", "RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl"].concat()
+}
+
+#[test]
+fn a2_document_scan_rejects_swapped_elf() {
+    if !required_arm64() {
+        return;
+    }
+    let fixture = Fixture::new("a2", true);
+    for mode in ["--probe-secret-scan", "secret-scan"] {
+        let output = fixture.call(mode, "synthetic scan");
+        assert_eq!(output.status.code(), Some(75), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .any(|line| line == "WAITING")
+        );
+    }
+}
+
+#[test]
+fn a9_document_scan_checks_one_unit_before_blocking() {
+    if !required_arm64() {
+        return;
+    }
+    let fixture = Fixture::new("a9", false);
+    let readiness = fixture.call("--probe-secret-scan", "");
+    assert!(readiness.status.success(), "{readiness:?}");
+    assert_eq!(readiness.stdout, b"READY\n");
+    let token = synthetic_token();
+    let (first, second) = token.split_at(20);
+    for part in [first, second] {
+        let result = reply(fixture.call("secret-scan", part));
+        assert_eq!(result.scan_state, "clean");
+        assert_eq!(result.text.as_deref(), Some(part));
+    }
+    let result = reply(fixture.call(
+        "secret-scan",
+        &format!("ordinary note\n🧪 Received {first}{second} today\n"),
+    ));
+    assert_eq!(result.scan_state, "redacted");
+    assert_eq!(
+        result.text.as_deref(),
+        Some("ordinary note\n🧪 Received [REDACTED:github-pat] today\n")
+    );
+    assert_eq!(result.counts, BTreeMap::from([("github-pat".into(), 1)]));
+}
+
+#[test]
+fn a10_document_scan_ignores_user_controls_and_reports_skip() {
+    if !required_arm64() {
+        return;
+    }
+    let fixture = Fixture::new("a10", false);
+    fs::write(fixture.0.join(".gitleaksignore"), ":github-pat:1\n").unwrap();
+    fs::write(
+        fixture.0.join(".gitleaks.toml"),
+        "from the document, invalid TOML",
+    )
+    .unwrap();
+    let token = synthetic_token();
+    let result = reply(fixture.call("secret-scan", &format!("{token} # gitleaks:allow\n")));
+    assert_eq!(result.scan_state, "redacted");
+    assert_eq!(
+        result.text.as_deref(),
+        Some("[REDACTED:github-pat] # gitleaks:allow\n")
+    );
+    for skipped in [
+        format!("%PDF-1.7\n{token}"),
+        format!("{}{token}", "x".repeat(65_536)),
+    ] {
+        let result = reply(fixture.call("secret-scan", &skipped));
+        assert_eq!(result.scan_state, "unknown");
+        assert!(result.text.is_none() && result.counts.is_empty());
+    }
+}
