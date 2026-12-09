@@ -1,5 +1,5 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, SANDBOX_SYNTHETIC]; modules=[]
+//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
@@ -32,6 +32,170 @@ fn assert_waiting(output: Output) {
     assert_eq!(output.status.code(), Some(75));
     assert_eq!(output.stderr, b"WAITING\n");
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn m17_scanner_budget_without_membership_is_waiting() {
+    let mode = "--probe-scanner-budget";
+    assert_waiting(worker(mode).output().unwrap());
+    assert_waiting(worker(mode).args(["--cgroup", "/"]).output().unwrap());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn disposable_worker_group(
+    unit: &str,
+    memory: &str,
+    swap: &str,
+    address: &str,
+    delegated: bool,
+) -> Command {
+    let uid = unsafe { libc::getuid() };
+    // dep: subprocess(sudo) — native CI creates a disposable, resource-bounded systemd service.
+    let mut command = Command::new("sudo");
+    command
+        .args([
+            "-n",
+            "systemd-run",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--expand-environment=no",
+        ])
+        .arg(format!("--unit=humaux-m17-{unit}-{}", std::process::id()))
+        .arg(format!("--uid={uid}"))
+        .arg(format!("--property=MemoryMax={memory}"))
+        .arg(format!("--property=MemorySwapMax={swap}"))
+        .arg(format!("--property=LimitAS={address}"));
+    if delegated {
+        command.args([
+            "--property=Delegate=memory",
+            "--property=DelegateSubgroup=member",
+        ]);
+    }
+    command.args([
+        "--property=OOMPolicy=kill",
+        "--property=LimitCORE=0",
+        "--property=LimitCPU=8",
+        "--property=LimitFSIZE=64M",
+        "--property=LimitNOFILE=32",
+        "--property=TasksMax=32",
+        "--property=NoNewPrivileges=yes",
+        "--property=PrivateNetwork=yes",
+        "--property=RestrictAddressFamilies=AF_UNIX",
+        "--property=ProtectSystem=strict",
+        "--property=RuntimeMaxSec=12s",
+        "/usr/bin/env",
+        "-i",
+        "/bin/sh",
+        "-ec",
+    ]);
+    command
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_native_locked_scanner_budget_controls() {
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    let scanner = std::env::var("HUMAUX_TEST_GITLEAKS_BIN").unwrap();
+    let digest = std::env::var("HUMAUX_TEST_GITLEAKS_SHA256").unwrap();
+    let lock = include_str!("../../../release.lock");
+    assert_eq!(lock.lines().nth(1).unwrap(), format!("{digest}  gitleaks"));
+    let worker = env!("CARGO_BIN_EXE_humaux-worker");
+    let fake = ["gh", "p_", "RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl"].concat();
+    for (case, input, exit) in [
+        ("clean", b"synthetic budget smoke\n".as_slice(), 0),
+        ("hit", fake.as_bytes(), 23),
+    ] {
+        let mut command = disposable_worker_group(case, "512M", "0", "6144M", false);
+        command.args([
+            r#"
+                cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+                budget=$("$1" parse-sandbox --probe-scanner-budget --cgroup "$cg")
+                test "$budget" = "SCANNER_BUDGET_READY memory_max=536870912 memory_swap_max=0 address_space=6442450944"
+                test "$(ulimit -S -v)" = 6291456
+                test "$(ulimit -H -v)" = 6291456
+                printf 'scanner PID %s on %s admitted with %s\n' "$$" "$(/usr/bin/uname -r)" "$budget"
+                exec "$2" stdin --no-banner --ignore-gitleaks-allow --redact --exit-code=23
+            "#,
+            "m17-native", worker, &scanner,
+        ]);
+        let output = parse(command, input);
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        let receipt = String::from_utf8_lossy(&output.stdout);
+        let admission = receipt
+            .lines()
+            .find(|line| line.starts_with("scanner PID "))
+            .unwrap();
+        let pid: u32 = admission
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(pid > 0, "{admission}");
+        println!("m17 {case} {admission} exit={exit}");
+    }
+    let probe = r#"
+        cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+        exec "$1" parse-sandbox --probe-scanner-budget --cgroup "$cg"
+    "#;
+    for (case, swap, address) in [("swap", "1M", "6144M"), ("inherited-as", "0", "512M")] {
+        let output = disposable_worker_group(case, "512M", swap, address, false)
+            .args([probe, "m17-native", worker])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(75), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .any(|line| line == "WAITING")
+        );
+    }
+
+    let output = disposable_worker_group("oom", "48M", "0", "6144M", false)
+        .arg("exec /usr/bin/awk 'BEGIN { for (i=0; i<3000000; i++) a[i]=i; exit 41 }'")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("oom-kill"),
+        "{output:?}"
+    );
+    println!("m17 48 MiB disposable group reported oom-kill");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_native_scanner_budget_inherits_a_tighter_parent() {
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    let output = disposable_worker_group("ancestor", "256M", "0", "6144M", true)
+        .args([
+            r#"
+                member=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+                envelope=$(/usr/bin/dirname "$member")
+                test "$(/usr/bin/basename "$member")" = member
+                test ! -e "$member/memory.max"
+                test ! -e "$member/memory.swap.max"
+                test "$(/usr/bin/cat "$envelope/memory.max")" = 268435456
+                test "$(/usr/bin/cat "$envelope/memory.swap.max")" = 0
+                if /usr/bin/grep -qw memory "$envelope/cgroup.subtree_control"; then exit 1; fi
+                printf 'member=%s inherits parent memory.max=268435456 memory.swap.max=0\n' "$member" >&2
+                exec "$1" parse-sandbox --probe-scanner-budget --cgroup "$envelope"
+            "#,
+            "m17-native",
+            env!("CARGO_BIN_EXE_humaux-worker"),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"SCANNER_BUDGET_READY memory_max=268435456 memory_swap_max=0 address_space=6442450944\n"
+    );
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

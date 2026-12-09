@@ -34,6 +34,37 @@ silent plain subprocess (note :147-149).
 
 Over a limit → `private.artifact_poison`, no retry until the processor version changes (note :149).
 
+#### Locked document scanner resource profile (M17-16)
+
+The worker and all sandbox work on the node share an effective 512 MiB cgroup v2 memory envelope. Use the existing
+worker group or a delegated child within that envelope. The service manager establishes the envelope before starting
+the worker. The scanner inherits verified membership before exec, with no window for scanner startup allocations
+outside the envelope. The per-node sandbox concurrency limit in §67.2 applies to scans, parsers and retries together.
+No request receives a separate 512 MiB budget.
+
+The worker requires visible cgroup v2 membership within its server-owned envelope and accounts for the smallest
+`memory.max` and `memory.swap.max` along the visible ancestry. The envelope has an effective finite memory limit
+at or below 512 MiB, zero effective swap, zero charged swap and `memory.oom.group=1`. A tighter ancestor can
+limit the effective budget further. A child without memory controller files inherits only when its parent's
+`cgroup.subtree_control` confirms that the controller was not enabled for the child. The deployment must verify
+inherited limits, memory controller delegation if
+using a child group, and group OOM behavior on its reference host. A scanner result without complete output or with
+a resource failure remains unknown. Record confirmed resource overruns through C-M17-3, and let the supervising
+caller handle worker loss if the group is OOM-killed.
+
+The locked ARM64 ELF in `release.lock` uses a 6 GiB `RLIMIT_AS`. Native ARM64 clean and finding scans measured up to
+5,445,804 KiB of virtual address space in a 512 MiB cgroup v2 test envelope, with zero swap. Both 4 GiB and 5 GiB
+failed before scanning. The separate address limit covers the startup reservations of Go and the Wasm regex runtime.
+The group's memory controller caps charged memory. Ordinary parsers retain their configured `RLIMIT_AS` and policy.
+The scanner keeps D-A network and file isolation, CPU, file, fd and core limits, frame and output bounds, and
+wall-clock supervision. The scanner launch must fit under both inherited address limits. Missing resource proof
+returns `WAITING`.
+[Native ARM64 measurement](https://github.com/humaux-thread-oss/humaux-thread/actions/runs/48406330423/job/148669507583)
+
+`humaux-worker parse-sandbox --probe-scanner-budget --cgroup <worker-envelope>` checks the ARM64 worker's
+resource prerequisites and reports the effective memory and scanner address limits. This resource probe is one
+input to scanner readiness. The scanner's own startup probe and ADR-0118 acceptance gates still apply.
+
 `ponytail:` seccompiler 0.5.0 is stale (2025-03); the fallback is a hand-built BPF via `libc` `prctl` (note :150).
 
 ### D-B (D11) Limits come from config (§78.1), with start values from the research findings

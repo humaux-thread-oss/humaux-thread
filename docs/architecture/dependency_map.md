@@ -16772,6 +16772,9 @@ executed by:
 ### `subprocess(sleep)`
 - `testkit::reaped`
 
+### `subprocess(sudo)`
+- `worker::tests::sandbox`
+
 ### `subprocess(sysctl)`
 - `xtask::load`
 

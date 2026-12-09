@@ -6561,6 +6561,7 @@ modules:
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
+- `worker::tests::sandbox`
 - `xtask::e2e_onboard`
 - `xtask::serial_lane`
 
@@ -6593,6 +6594,7 @@ modules:
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
+- `worker::tests::sandbox`
 - `xtask::e2e_onboard`
 
 ### `HUMAUX_TEST_GITLEAKS_VERSION`
