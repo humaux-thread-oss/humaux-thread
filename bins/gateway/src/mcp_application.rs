@@ -505,7 +505,7 @@ impl GatewayMcpApplication {
     }
 
     pub fn enable_artifact_upload(&mut self, root: std::path::PathBuf) -> std::io::Result<()> {
-        self.artifact_upload = Some((self.artifact_upload_factory)(root)?);
+        self.artifact_upload = Some(self.artifact_upload_factory.create(root)?);
         Ok(())
     }
 

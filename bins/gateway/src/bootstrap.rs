@@ -2667,14 +2667,16 @@ pub fn passwordless_login_port(
     ))
 }
 
-pub(crate) type ArtifactUploadFactory = Box<
-    dyn Fn(
-            std::path::PathBuf,
-        )
-            -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>>
-        + Send
-        + Sync,
->;
+pub(crate) struct ArtifactUploadFactory(Arc<RuntimeDbPool>);
+
+impl ArtifactUploadFactory {
+    pub(crate) fn create(
+        &self,
+        root: std::path::PathBuf,
+    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
+        humaux_adapters::document_upload_port(Arc::clone(&self.0), root)
+    }
+}
 
 pub(crate) struct McpWiring {
     pub(crate) remember_store: RememberStoreFactory,
@@ -2692,10 +2694,7 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            artifact_upload_factory: {
-                let pool = Arc::clone(&runtime_pool);
-                Box::new(move |root| humaux_adapters::document_upload_port(Arc::clone(&pool), root))
-            },
+            artifact_upload_factory: ArtifactUploadFactory(Arc::clone(&runtime_pool)),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
