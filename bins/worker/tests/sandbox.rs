@@ -34,6 +34,39 @@ fn assert_waiting(output: Output) {
     assert!(output.stdout.is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn m17_16_pinned_gitleaks_starts_under_current_sandbox_address_limit() {
+    use std::os::unix::process::CommandExt;
+
+    let path = std::env::var_os("HUMAUX_TEST_GITLEAKS_BIN").unwrap();
+    let sha = std::env::var("HUMAUX_TEST_GITLEAKS_SHA256").unwrap();
+    let control = Command::new(&path).arg("version").env_clear().output().unwrap();
+    assert!(control.status.success(), "pinned scanner control failed");
+    assert_eq!(control.stdout, b"8.30.1\n");
+    let mut command = Command::new(path);
+    command.arg("version").env_clear();
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 512 * 1024 * 1024,
+                rlim_max: 512 * 1024 * 1024,
+            };
+            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let capped = command.output().unwrap();
+    assert!(
+        capped.status.success(),
+        "scanner_sha={sha}, control=0, address_limit=536870912, capped={}, startup={}",
+        capped.status,
+        String::from_utf8_lossy(&capped.stderr).lines().next().unwrap_or("")
+    );
+}
+
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
