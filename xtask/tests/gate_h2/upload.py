@@ -14,7 +14,7 @@ CONFIGURE = "humaux_gateway::bootstrap::configure_artifact_upload"
 POLICY = {"kind": "wiring-item", "item": CONFIGURE, "field": TABLE + "::document_upload",
           "target": TARGET, "sink": APP + "::artifact_upload"}
 REQUIRED = {"adapter", "table", "receiver", "invoke", "configure", "install", "getter", "startup",
-            "field-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application"}
+            "field-use", "configure-use", "invoke-use", "install-use", "table-literal", "signature", "facade", "wiring", "application", "concrete-port"}
 
 
 def unpack(records):
@@ -65,7 +65,7 @@ def verify(tags, profiles):
     assert len(tags.get("inventory", [])) == 1, "U3 missing or ambiguous release table inventory"
     inventory, = tags["inventory"]
     if inventory[1] == "absent":
-        assert not set(tags) - {"inventory", "adapter", "signature", "receiver", "table-literal", "wiring"}, "U3 endpoint present outside the release table"
+        assert not set(tags) - {"inventory", "adapter", "signature", "receiver", "table-literal", "wiring", "concrete-port"}, "U3 endpoint present outside the release table"
         return {"state": "absent", "profile": profiles["inventory"][0], "inventory": inventory}
     assert inventory[1] == "present", "U3 invalid table inventory"
     expected = REQUIRED | {"inventory"}
@@ -80,8 +80,9 @@ def verify(tags, profiles):
     assert tags["invoke"][0][3:] == tags["field-use"][0][3:], "U3 field selection mismatch"
     assert tags["table-literal"][0][3:] == inventory[3:], "U3 another table initializer"
     assert tags["wiring"][0][4] == tags["receiver"][0][3], "U3 wrong application wiring"
+    assert tags["adapter"][0][4] == tags["concrete-port"][0][3], "U3 wrong concrete port constructor"
     assert tags["receiver"][0][4] == inventory[3], "U3 wrong receiver table"
-    for edge in REQUIRED - {"adapter", "signature"}:
+    for edge in REQUIRED - {"adapter", "signature", "concrete-port"}:
         assert profiles[edge] == profiles["inventory"], "U3 mixed gateway profiles"
     assert profiles["adapter"][0][2] == profiles["inventory"][0][2], "U3 mixed adapter target"
     return {"state": "proved", "policy": POLICY, "profiles": profiles, "edges": tags}
@@ -104,7 +105,7 @@ def fixture(work, evidence, driver, sysroot):
         "wrong-factory": ("Factory = document_upload_port;", "Factory = replacement;"),
         "runtime-reuse": ("pub fn configure_artifact_upload(", "pub fn reuse(app: &mut GatewayMcpApplication) { let _ = configure_artifact_upload(app, None); }\n    pub fn configure_artifact_upload("),
         "substituted-port": ("application.install_artifact_upload(port)", "application.install_artifact_upload(Arc::new(()))"),
-        "second-field-call": ("pub(crate) fn document_upload_port(&self", "fn other(&self, root: PathBuf) -> io::Result<Arc<()>> { (self.request_stores.document_upload)(self.pool.clone(), root) }\n        pub(crate) fn document_upload_port(&self"),
+        "second-field-call": ("pub(crate) fn document_upload_port(&self", "fn other(&self, root: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> { (self.request_stores.document_upload)(self.pool.clone(), root) }\n        pub(crate) fn document_upload_port(&self"),
     }
     command = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
                "--crate-type=rlib", "--emit=metadata", "-Awarnings"]

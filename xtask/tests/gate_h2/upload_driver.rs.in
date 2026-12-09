@@ -256,9 +256,46 @@ impl<'tcx> Calls<'_, 'tcx> {
         .then_some((field, adt))
     }
 
+    fn upload_concrete(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        let tail = self.h3e_tail()?;
+        let ExprKind::Call(_, [allocated]) = tail.kind else {
+            return None;
+        };
+        let ok = self.called(tail, self.typeck_root)?;
+        let ExprKind::Call(_, [port]) = allocated.kind else {
+            return None;
+        };
+        let new = self.called(allocated, self.typeck_root)?;
+        let ty = self
+            .tcx
+            .typeck(self.typeck_root)
+            .expr_ty(port)
+            .ty_adt_def()?
+            .did();
+        let pool = self.w2_field(
+            port,
+            "humaux_adapters::document_repo::PostgresDocumentUpload",
+            "pool",
+        )?;
+        (self.wrapper(ok)
+            && self.tcx.item_name(self.tcx.parent(ok)).as_str() == "Ok"
+            && self
+                .inherent_self(new)
+                .is_some_and(|adt| self.tcx.is_diagnostic_item(sym::Arc, adt))
+            && self.wrapper(new)
+            && self.h3e_local(pool) == Some(self.upload_parameter(0)?))
+        .then_some((port, ty))
+    }
+
     fn upload_owner(&mut self, body: &'tcx rustc_hir::Body<'tcx>) {
         let tcx = self.tcx;
         let id = self.owner.to_def_id();
+        if self.canonical_name(id) == UPLOAD_TARGET {
+            if let Some((port, concrete)) = self.upload_concrete() {
+                self.upload_record("concrete-port", port.span, concrete, None);
+            }
+            return;
+        }
         if self.canonical_name(id) == UPLOAD_CONST {
             if let Some(target) = self.w2_resolved(body.value)
                 && self.canonical_name(target) == UPLOAD_TARGET
