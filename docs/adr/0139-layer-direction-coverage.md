@@ -60,6 +60,8 @@ U2 覆盖 `bins/*` 可达的生产 Rust 源码。检查直接调用表达式中�
 2. 报告按规范源文件和规范目标聚合，保留全部行号、具名调用位置、Cargo target/feature 与角色判定。许可按每个调用点判定。同一报告键里有一个调用点越界即报违规，同文件另一处装配不能抵消。重复诊断保留归属来源并合并同一处新增债务。
 3. U3 的接线登记只放行已经证明的构造、初始化和注入。混合位置的登记键绑定文件、具名实现或函数及允许目标。裸 repo 调用、运行期闭包和执行调用不继承外层接线授权。已明确登记的出站端口实现按出站协作规则判断，保留事务、版别与 CONTEXT 限制。
 
+H2 比较 #217 前后冷、暖工件时，以旧、新 `Cargo.lock` 全文的 Git blob 对绑定 crates.io 来源、归档校验和及依赖图。对 `same-file-role` 的未登记 ALLOW，仅当 rustc 声明来自这两个 `serde_core` 归档的同一 trait 方法时，允许路径中的包版本从 1.0.229 变为 1.0.230。`Serialize::serialize` 位于 `src/ser/mod.rs:265:5`，`Deserialize::deserialize` 位于 `src/de/mod.rs:561:5`。原始行保留两个版本的路径，逐项比较调用方、角色、选中定义、判定和次数。其他锁文件组合按原始定义文件比较。准入回执须分别记录草稿 PR 的生产与比较步骤，以及合并后 resolver 首次实际选中的 main SHA、run 和 artifact。
+
 H3D 为 gateway 的语义召回装配补充编译器证据。它从实际 Tokio 进程入口的无参 `serve` 分支追踪静态调用，跨 bin 和 lib 时用 rustc 的定义哈希对接。沿途每个装配函数只允许一个引用，异步调用须直接 `await`，`GatewayBootstrap::build` 须在同一语句块内早于监听。配置前置语句和 `Result` 早退保留原有顺序。三处构造分别核对实际类型化端口与消费参数，embedding 允许同一实例另外供 readiness 使用。H2 仍要求逐处精确登记。H3D 不新增生产登记。运行期按请求装配、函数值间接调用以及其他二进制的模式分派不在本次证据范围。
 
 H3E 为 `retrieval-worker` 和 `private-worker` 补充字面 CLI 模式的启动证据。仅从真实 Tokio 入口出发，核对参数来自进程、参数个数为一、模式由字面量匹配、异步启动调用直接等待。retrieval-worker 的 `--serve-rpc` 在守卫绑定前装配 readiness 与 rerank，由绑定后交给服务的 router 消费两个类型化应用端口。private-worker 的 RPC 与 Distill 两条启动路径共享 bootstrap；RPC 由 `--serve-rpc` 选择，Distill 由 `--distill-once` 或 `--distill-serve` 选择。编译器跨 bin/lib 核对所有引用及共享配置和 DNS resolver 的去向，直到实际提交给 RPC 或 Distill。动态模式、模式分支外装配和请求期构造不在此证据范围。H2 逐处精确登记要求继续适用。
