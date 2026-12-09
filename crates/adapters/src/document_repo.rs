@@ -405,6 +405,11 @@ pub fn document_upload_port(
     }))
 }
 
+pub type DocumentUploadPortFactory =
+    fn(Arc<RuntimeDbPool>, PathBuf) -> std::io::Result<Arc<dyn DocumentUploadPort>>;
+
+pub const DOCUMENT_UPLOAD_PORT_FACTORY: DocumentUploadPortFactory = document_upload_port;
+
 struct PostgresDocumentUpload {
     pool: Arc<RuntimeDbPool>,
     store: FsObjectStore,

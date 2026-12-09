@@ -822,8 +822,8 @@ pub fn configure_artifact_upload(
 ) -> Result<(), BootstrapError> {
     if let Some(root) = root {
         let port = application
-            .document_upload_factory()
-            .create(root)
+            .context_recall_reads()
+            .document_upload_port(root)
             .map_err(|_| {
                 BootstrapError::new(
                     ARTIFACT_UPLOAD_ROOT_KEY,
@@ -2672,25 +2672,12 @@ pub fn passwordless_login_port(
     ))
 }
 
-#[derive(Clone)]
-pub(crate) struct DocumentUploadFactory(Arc<RuntimeDbPool>);
-
-impl DocumentUploadFactory {
-    pub(crate) fn create(
-        &self,
-        root: std::path::PathBuf,
-    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
-        humaux_adapters::document_upload_port(Arc::clone(&self.0), root)
-    }
-}
-
 pub(crate) struct McpWiring {
     pub(crate) remember_store: RememberStoreFactory,
     pub(crate) note_store: NoteStoreFactory,
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
-    pub(crate) document_upload: DocumentUploadFactory,
 }
 
 impl McpWiring {
@@ -2700,7 +2687,6 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            document_upload: DocumentUploadFactory(Arc::clone(&runtime_pool)),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
@@ -3070,6 +3056,7 @@ struct RequestStoreFactories {
     subject: humaux_adapters::subject_repo::SubjectStoreFactory,
     binding: humaux_adapters::context_repo::BindingStoreFactory,
     grep: humaux_adapters::grep_repo::GrepStoreFactory,
+    document_upload: humaux_adapters::DocumentUploadPortFactory,
 }
 
 impl RequestStoreFactories {
@@ -3080,6 +3067,7 @@ impl RequestStoreFactories {
         subject: humaux_adapters::subject_repo::SUBJECT_STORE_FACTORY,
         binding: humaux_adapters::context_repo::BINDING_STORE_FACTORY,
         grep: humaux_adapters::grep_repo::GREP_STORE_FACTORY,
+        document_upload: humaux_adapters::DOCUMENT_UPLOAD_PORT_FACTORY,
     };
 }
 
@@ -3121,6 +3109,13 @@ impl ContextRecallReadWiring {
         &self,
     ) -> &dyn humaux_application::document_read::DocumentVersionReadPort {
         self.pool.as_ref()
+    }
+
+    pub(crate) fn document_upload_port(
+        &self,
+        root: std::path::PathBuf,
+    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
+        (self.request_stores.document_upload)(Arc::clone(&self.pool), root)
     }
 
     pub fn candidate_decisions(
