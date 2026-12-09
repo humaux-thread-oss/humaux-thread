@@ -90,7 +90,21 @@ fn effective_memory(group: &Path, root: &Path) -> io::Result<(u64, u64)> {
     let mut swap = u64::MAX;
     for ancestor in group.ancestors().take_while(|path| *path != root) {
         require_cgroup_v2(ancestor)?;
-        memory = memory.min(read_cgroup_limit(ancestor, "memory.max")?);
+        match read_cgroup_limit(ancestor, "memory.max") {
+            Ok(limit) => memory = memory.min(limit),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let parent = ancestor.parent().ok_or_else(unproved_budget)?;
+                let controllers = fs::read_to_string(parent.join("cgroup.subtree_control"))?;
+                if controllers
+                    .split_whitespace()
+                    .any(|controller| controller == "memory")
+                {
+                    return Err(error);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
         swap = swap.min(read_cgroup_limit(ancestor, "memory.swap.max")?);
     }
     Ok((memory, swap))

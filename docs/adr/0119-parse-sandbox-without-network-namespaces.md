@@ -45,7 +45,9 @@ No request receives a separate 512 MiB budget.
 The worker requires visible cgroup v2 membership within its server-owned envelope and accounts for the smallest
 `memory.max` and `memory.swap.max` along the visible ancestry. The envelope has an effective finite memory limit
 at or below 512 MiB, zero effective swap, zero charged swap and `memory.oom.group=1`. A tighter ancestor can
-limit the effective budget further. The deployment must verify inherited limits, memory controller delegation if
+limit the effective budget further. A child without memory controller files inherits only when its parent's
+`cgroup.subtree_control` confirms that the controller was not enabled for the child. The deployment must verify
+inherited limits, memory controller delegation if
 using a child group, and group OOM behavior on its reference host. A scanner result without complete output or with
 a resource failure remains unknown. Record confirmed resource overruns through C-M17-3, and let the supervising
 caller handle worker loss if the group is OOM-killed.

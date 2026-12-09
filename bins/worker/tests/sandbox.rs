@@ -161,14 +161,15 @@ fn m17_native_scanner_budget_inherits_a_tighter_parent() {
         .args([
             r#"
                 member=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
-                printf 'member=%s memory.max=%s swap.max=%s parent.subtree_control=%s\n' \
-                    "$member" "$(/usr/bin/cat "$member/memory.max" 2>/dev/null || printf absent)" \
-                    "$(/usr/bin/cat "$member/memory.swap.max" 2>/dev/null || printf absent)" \
-                    "$(/usr/bin/cat "${member%/*}/cgroup.subtree_control")" >&2
-                test "${member##*/}" = member
-                test "$(/usr/bin/cat "$member/memory.max")" = max
-                test "$(/usr/bin/cat "$member/memory.swap.max")" = max
-                exec "$1" parse-sandbox --probe-scanner-budget --cgroup "${member%/*}"
+                envelope=$(/usr/bin/dirname "$member")
+                test "$(/usr/bin/basename "$member")" = member
+                test ! -e "$member/memory.max"
+                test ! -e "$member/memory.swap.max"
+                test "$(/usr/bin/cat "$envelope/memory.max")" = 268435456
+                test "$(/usr/bin/cat "$envelope/memory.swap.max")" = 0
+                if /usr/bin/grep -qw memory "$envelope/cgroup.subtree_control"; then exit 1; fi
+                printf 'member=%s inherits parent memory.max=268435456 memory.swap.max=0\n' "$member" >&2
+                exec "$1" parse-sandbox --probe-scanner-budget --cgroup "$envelope"
             "#,
             "m17-native",
             env!("CARGO_BIN_EXE_humaux-worker"),
