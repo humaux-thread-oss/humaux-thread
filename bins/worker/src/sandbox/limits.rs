@@ -22,7 +22,7 @@ pub(super) struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            address_space: WORKER_MEMORY_BYTES,
+            address_space: 512 * 1024 * 1024,
             cpu_seconds: 60,
             file_bytes: u64::from(super::frame::MAX_FRAME),
             open_files: 32,

@@ -107,14 +107,21 @@ fn m17_native_locked_scanner_budget_controls() {
                 cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
                 budget=$("$1" parse-sandbox --probe-scanner-budget --cgroup "$cg")
                 test "$budget" = "SCANNER_BUDGET_READY memory_max=536870912 memory_swap_max=0 address_space=6442450944"
-                printf 'scanner PID %s admitted with %s\n' "$$" "$budget"
+                test "$(ulimit -S -v)" = 6291456
+                test "$(ulimit -H -v)" = 6291456
+                printf 'scanner PID %s on %s admitted with %s\n' "$$" "$(/usr/bin/uname -r)" "$budget"
                 exec "$2" stdin --no-banner --ignore-gitleaks-allow --redact --exit-code=23
             "#,
             "m17-native", worker, &scanner,
         ]);
         let output = parse(command, input);
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("SCANNER_BUDGET_READY"));
+        let receipt = String::from_utf8_lossy(&output.stdout);
+        let admission = receipt
+            .lines()
+            .find(|line| line.starts_with("scanner PID "))
+            .unwrap();
+        println!("m17 {case} {admission} exit={exit}");
     }
     let probe = r#"
         cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
@@ -154,6 +161,10 @@ fn m17_native_scanner_budget_inherits_a_tighter_parent() {
         .args([
             r#"
                 member=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+                printf 'member=%s memory.max=%s swap.max=%s parent.subtree_control=%s\n' \
+                    "$member" "$(/usr/bin/cat "$member/memory.max" 2>/dev/null || printf absent)" \
+                    "$(/usr/bin/cat "$member/memory.swap.max" 2>/dev/null || printf absent)" \
+                    "$(/usr/bin/cat "${member%/*}/cgroup.subtree_control")" >&2
                 test "${member##*/}" = member
                 test "$(/usr/bin/cat "$member/memory.max")" = max
                 test "$(/usr/bin/cat "$member/memory.swap.max")" = max
