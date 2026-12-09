@@ -28,6 +28,7 @@ RUN set -eu; head -n 1 release.lock | sha256sum -c -; tar -xzf gitleaks_*_linux_
 
 # Standalone M17 package, built with bin/humaux-worker and release.lock in the build context.
 FROM runtime AS document-worker
+COPY synthetic-unlisted-tool /usr/local/bin/synthetic-unlisted-tool
 COPY --chmod=0555 bin/humaux-worker /usr/local/bin/humaux-worker
 COPY --from=document-scan-fetch --chmod=0555 /m17-scan/gitleaks /usr/local/bin/gitleaks
 COPY release.lock /usr/share/humaux/release.lock
