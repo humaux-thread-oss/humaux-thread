@@ -1,6 +1,6 @@
 //! `worker::scan` — Fixed Gitleaks processor for one complete C-M17-3 text unit.
 //! Depends-on: crates=[ciborium, libc, serde, serde_json, sha2]; services=[subprocess(current_exe), subprocess(gitleaks)]; env=[]; modules=[worker::sandbox, worker::sandbox::probe]
-//! Called-by: [worker::main, worker::sandbox]
+//! Called-by: [worker::sandbox]
 //! Invariants: [file identity is verified before isolated exec; incomplete scans never return text]
 //! Spec: ADR-0118 D-A/B/C; ADR-0119 D-A
 

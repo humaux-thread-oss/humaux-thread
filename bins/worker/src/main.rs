@@ -1,5 +1,5 @@
 //! `worker::main` — `humaux-worker` 进程入口（最小必要进程集见 §4.2；admin 探针契约见 §4.4）。
-//! Depends-on: crates=[]; services=[]; env=[]; modules=[worker::sandbox, worker::scan]
+//! Depends-on: crates=[]; services=[]; env=[]; modules=[worker::sandbox]
 //! Called-by: [process(humaux-worker)]
 //! Invariants: []
 //! Spec: Baseline §4; §4.2; §4.4; §67.2
