@@ -9081,6 +9081,7 @@ experience_lookup.lookup
 context.assemble
 memory.get
 artifact.get
+artifact.create_upload
 memory.enumerate
 memory.grep
 continuity.get
@@ -9108,13 +9109,13 @@ coordinate.task_fail
 ```
 <!-- humaux:wired-operation-keys:end -->
 
-**declared-only（合约里有，这个交付点没有实现）**：Tool 6 `artifact` 除 `get` 外的操作，整个 Tool 7 `code`，
+**declared-only（合约里有，这个交付点没有实现）**：Tool 6 `artifact` 的 `status`、`list`、`search`，整个 Tool 7 `code`，
 Tool 8 `coordinate` 里除 `task_submit` / `task_claim` / `task_heartbeat` / `task_complete` / `task_fail`
 五个已接线 key（ADR-0078 Q10）以外的其余 8 个，加上 `remember` 的三个批次 action。调用它们的应答是
 `DEPENDENCY_UNAVAILABLE`（`bins/gateway/src/mcp_application.rs::reject_unsupported`，走
 `invoke` 的 `_ =>` 兜底臂），这是诚实的 fail closed，不是 bug。**见证**：
 `bins/gateway/tests/mcp_gateway.rs::assert_authenticated_transport_negatives` 对 `remember.begin_batch`
-钉住 `code = DEPENDENCY_UNAVAILABLE`、durable 计数不变、拒绝被审计；其余 23 个 declared-only key 走同一条
+钉住 `code = DEPENDENCY_UNAVAILABLE`、durable 计数不变、拒绝被审计；其余 22 个 declared-only key 走同一条
 `_ =>` 臂但**没有逐一见证**（同臂同码，不再逐个写测试）。两点限定：① `reject_unsupported` 里的作用域 /
 授权拒绝先于 `DEPENDENCY_UNAVAILABLE` 发生，先被拒的调用拿到的是那条拒绝码，不是 `DEPENDENCY_UNAVAILABLE`；
 ② 「一律」因此只对通过了前置检查的调用成立。同一臂也覆盖
@@ -9122,14 +9123,13 @@ Tool 8 `coordinate` 里除 `task_submit` / `task_claim` / `task_heartbeat` / `ta
 `recall.rs` 的 guard，不在这里）。
 
 同样由 *tool surface truth* 臂对表：**闸断言的是集合相等**（合约面 key 集合 = 已接线集合 ∪ 下面这个 declared-only
-集合，不重不漏）；当前交付点有 31 个已接线 key 和 24 个 declared-only key。
+集合，不重不漏）；当前交付点有 32 个已接线 key 和 23 个 declared-only key。
 
 <!-- humaux:declared-only-operation-keys:begin -->
 ```text
 remember.put_batch
 remember.begin_batch
 remember.batch_status
-artifact.create_upload
 artifact.status
 artifact.list
 artifact.search
@@ -9152,6 +9152,9 @@ coordinate.canvas_get
 coordinate.canvas_update
 ```
 <!-- humaux:declared-only-operation-keys:end -->
+
+M17-6 · 配置隔离临时卷后，`artifact.create_upload` 返回 `session_id`、`upload_path`、`chunk_size_bytes` 和固定的 `deadline_at`。默认关闭上传。客户端以同一资源的 Bearer 凭据向 `upload_path` 下的 `chunks/{index}` 发二进制 PUT。索引从 0 开始，除末块外按返回的分块大小写入，同号同字节可重试。向 `commit` POST JSON `{"sha256":"<64 hex digits>"}`，服务端按块顺序计量并重新计算摘要。缺块保留 PENDING 供续传，字节或媒体校验失败进入 REJECTED。接受回执只含会话 ID、状态和期限。当前接入严格 UTF-8 文本、Markdown 和静态 PNG。图像不得共享。契约见 ADR-0115 D-A/D-E/D-F。
+
 
 同一条纪律的第二处落点：`SUPPORTED_OPERATION_KEYS` 在 card 22 之前是一个**没有任何读者**的
 常量（只被三处字符串 pin 比对过长度），于是它自己先漂了 —— `memory.correct` /

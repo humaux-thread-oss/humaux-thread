@@ -1,6 +1,6 @@
 //! `application::document_upload` — The admitted document upload port.
 //! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[]; env=[]; modules=[domain::error, domain::identity]
-//! Called-by: [adapters::document_repo, gateway::bootstrap, gateway::mcp_application, tests]
+//! Called-by: [adapters::document_repo, gateway::artifact, gateway::bootstrap, gateway::mcp_application, tests]
 //! Invariants: [the supplied scope identifies the caller; committing a complete upload checks the server's digest]
 //! Spec: ADR-0115 D-A/D-E/D-F; Baseline §28; §29
 

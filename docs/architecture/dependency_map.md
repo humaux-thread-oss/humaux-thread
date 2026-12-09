@@ -2752,6 +2752,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `gateway::admission`
 - service `HTTP(loopback)`
 
+#### `gateway::artifact`
+
 #### `gateway::auth`
 
 #### `gateway::auth_pages`
@@ -10483,6 +10485,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
@@ -11971,6 +11974,7 @@ executed by:
 ### `private.document_nodes`
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
@@ -14269,9 +14273,11 @@ executed by:
 ### `private.upload_sessions`
 read by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::recall_provenance`
 - process(humaux-gateway): `adapters::document_repo`
 
 written by:
+- (no process): `gateway::tests::recall_provenance`
 - process(humaux-gateway): `adapters::document_repo`
 
 executed by:
@@ -20368,6 +20374,7 @@ modules naming it:
 why: use-case layer (ports + orchestration) this package wires
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
@@ -20434,6 +20441,7 @@ why: domain ids, errors and value types shared across layers
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
@@ -20475,6 +20483,7 @@ modules naming it:
 why: MCP/HTTP edge protocol types and middleware
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -20610,6 +20619,7 @@ why: HTTP/UDS server framework
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
 - `gateway::bootstrap`
@@ -20639,6 +20649,7 @@ modules naming it:
 why: derive (de)serialization for wire/DTO types
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20654,6 +20665,7 @@ modules naming it:
 why: JSON payloads and envelopes
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::billing_webhook`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20710,6 +20722,7 @@ modules naming it:
 why: hex encoding of digests and tokens
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::bootstrap`
 - `gateway::guard`
 - `gateway::mcp_application`
@@ -20724,6 +20737,7 @@ modules naming it:
 why: timestamps (OffsetDateTime, RFC3339)
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -20781,6 +20795,7 @@ modules naming it:
 why: UUID ids (v7) and parsing
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20920,6 +20935,7 @@ modules naming it:
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
