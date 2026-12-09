@@ -53,7 +53,14 @@ fn disposable_worker_group(
     // dep: subprocess(sudo) — native CI creates a disposable, resource-bounded systemd service.
     let mut command = Command::new("sudo");
     command
-        .args(["-n", "systemd-run", "--wait", "--pipe", "--collect"])
+        .args([
+            "-n",
+            "systemd-run",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--expand-environment=no",
+        ])
         .arg(format!("--unit=humaux-m17-{unit}-{}", std::process::id()))
         .arg(format!("--uid={uid}"))
         .arg(format!("--property=MemoryMax={memory}"))
@@ -121,6 +128,13 @@ fn m17_native_locked_scanner_budget_controls() {
             .lines()
             .find(|line| line.starts_with("scanner PID "))
             .unwrap();
+        let pid: u32 = admission
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(pid > 0, "{admission}");
         println!("m17 {case} {admission} exit={exit}");
     }
     let probe = r#"
@@ -149,6 +163,7 @@ fn m17_native_locked_scanner_budget_controls() {
         String::from_utf8_lossy(&output.stderr).contains("oom-kill"),
         "{output:?}"
     );
+    println!("m17 48 MiB disposable group reported oom-kill");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
