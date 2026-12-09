@@ -1,3 +1,9 @@
+//! `worker::tests::scan` — Document scanner gates through the packaged worker entry point.
+//! Depends-on: crates=[ciborium, libc, serde]; services=[subprocess(sudo)]; env=[CARGO_BIN_EXE_humaux-worker, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN]; modules=[]
+//! Called-by: [cargo-test]
+//! Invariants: [disposable non-production cgroup; synthetic inputs]
+//! Spec: ADR-0118 A-2/A-9/A-10
+
 #![cfg(all(target_os = "linux", target_arch = "aarch64"))]
 
 use serde::Deserialize;
@@ -170,7 +176,18 @@ fn a9_document_scan_checks_one_unit_before_blocking() {
     let fixture = Fixture::new("a9", false);
     let readiness = fixture.call("--probe-secret-scan", "");
     assert!(readiness.status.success(), "{readiness:?}");
-    assert_eq!(readiness.stdout, b"READY\n");
+    let receipt = std::str::from_utf8(&readiness.stdout).unwrap();
+    let (pid, limits) = receipt
+        .strip_prefix("READY pid=")
+        .unwrap()
+        .split_once(' ')
+        .unwrap();
+    assert!(pid.parse::<u32>().unwrap() > 0);
+    assert_eq!(
+        limits,
+        "memory_max=536870912 memory_swap_max=0 address_space=6442450944\n"
+    );
+    println!("worker scan startup {receipt}");
     let token = synthetic_token();
     let (first, second) = token.split_at(20);
     for part in [first, second] {

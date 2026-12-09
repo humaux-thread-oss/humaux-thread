@@ -1,6 +1,6 @@
 //! `worker::sandbox::limits` — Configured processing budgets and lowered Linux resource limits.
 //! Depends-on: crates=[libc]; services=[]; env=[]; modules=[worker::sandbox::frame, worker::sandbox::probe]
-//! Called-by: [worker::sandbox, worker::sandbox::probe]
+//! Called-by: [worker::sandbox, worker::sandbox::probe, worker::scan]
 //! Invariants: [never raises inherited limits; core size is zero]
 //! Spec: Baseline §4.3; ADR-0119
 

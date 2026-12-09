@@ -1,6 +1,6 @@
 //! `worker::sandbox` — Per-request exec, framed exchange and startup availability for parse-sandbox.
 //! Depends-on: crates=[libc]; services=[subprocess(current_exe)]; env=[];
-//!   modules=[worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe]
+//!   modules=[worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe, worker::scan]
 //! Called-by: [worker::main]
 //! Invariants: [no processing before sandbox installation; failed setup is WAITING]
 //! Spec: Baseline §4.3; ADR-0119
@@ -9,6 +9,11 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 const WAITING: u8 = 75;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+const POISON: u8 = 65;
 
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> ExitCode {
     #[cfg(all(
@@ -43,12 +48,19 @@ mod limits;
 ))]
 mod probe;
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "../scan.rs"]
+mod scan;
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+use linux::wait_for;
+
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod linux {
-    use super::{ExitCode, OsString, WAITING, frame, limits, limits::Limits, probe};
+    use super::{ExitCode, OsString, POISON, WAITING, frame, limits, limits::Limits, probe};
     use std::{
         env,
         ffi::OsStr,
@@ -56,12 +68,10 @@ mod linux {
         io::Write,
         os::fd::AsRawFd,
         path::PathBuf,
-        process::{Command, Stdio},
+        process::{Child, Command, ExitStatus, Stdio},
         thread,
         time::{Duration, Instant},
     };
-
-    const POISON: u8 = 65;
 
     struct Settings {
         limits: Limits,
@@ -76,6 +86,11 @@ mod linux {
         if mode == "--child" || mode == "--child-scratch" {
             return ExitCode::from(child(mode == "--child-scratch", args));
         }
+        #[cfg(target_arch = "aarch64")]
+        if mode == "--scanner-child" {
+            return ExitCode::from(super::scan::child(args));
+        }
+        let scanner = mode == "secret-scan" || mode == "--probe-secret-scan";
         let mut settings = Settings {
             limits: Limits::default(),
             session: None,
@@ -93,6 +108,7 @@ mod linux {
                 Some("--cgroup") if settings.cgroup.is_none() => {
                     settings.cgroup = Some(value.into())
                 }
+                Some("--address-space-bytes") if scanner => return report(64),
                 _ if settings.limits.set(&flag, &value).is_some() => (),
                 _ => return report(64),
             }
@@ -118,6 +134,19 @@ mod linux {
                 }
                 _ => report(WAITING),
             };
+        }
+        if scanner {
+            #[cfg(target_arch = "aarch64")]
+            return match super::scan::dispatch(
+                mode == "--probe-secret-scan",
+                settings.cgroup.as_deref(),
+                &settings.limits,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => report(code),
+            };
+            #[cfg(not(target_arch = "aarch64"))]
+            return report(WAITING);
         }
         // No document processor is registered until its route lands.
         if mode != "probe" {
@@ -239,24 +268,30 @@ mod linux {
                 frame::write(stdin, input, cap)?;
                 frame::read(stdout, cap)
             });
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) if start.elapsed() < limits.wall => {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(POISON);
-                    }
-                }
-            };
+            let status = wait_for(&mut child, start, limits.wall)?;
             match status.code() {
                 Some(0) => exchange.join().map_err(|_| POISON)?.map_err(|_| POISON),
                 Some(code) if code == i32::from(WAITING) => Err(WAITING),
                 _ => Err(POISON),
             }
         })
+    }
+
+    pub(super) fn wait_for(
+        child: &mut Child,
+        start: Instant,
+        wall: Duration,
+    ) -> Result<ExitStatus, u8> {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) if start.elapsed() < wall => thread::sleep(Duration::from_millis(5)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(POISON);
+                }
+            }
+        }
     }
 }
