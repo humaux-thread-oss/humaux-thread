@@ -1,6 +1,6 @@
 //! `gateway::guard` — §83: one business admission path for every canonical MCP operation.
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-protocol, humaux-telemetry, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::signed_token, application::bearer, application::read_quota, application::independent_audit, application::lifecycle_execution, application::remember, application::supersede, domain::affect, domain::audit, domain::confirm, domain::error, domain::identity, domain::ids, domain::selection, domain::subject, gateway::auth, gateway::bootstrap, gateway::limiter, gateway::route_cache, protocol::edge, protocol::mcp, protocol::mcp_catalog, telemetry::admission, telemetry::cache, telemetry::metrics]
-//! Called-by: [gateway::admission, gateway::auth_pages, gateway::billing_webhook, gateway::bootstrap, gateway::main, gateway::mcp_application, gateway::memory, gateway::oauth_http, gateway::recall, gateway::status, tests]
+//! Called-by: [gateway::admission, gateway::auth_pages, gateway::billing_webhook, gateway::bootstrap, gateway::main, gateway::mcp_application, gateway::memory, gateway::oauth_http, gateway::recall, gateway::status, tests, gateway::artifact]
 //! Invariants: [no path mints and accepts in one call; transport owns HTTP validation only; this layer is the sole place that authenticates, authorizes and admits a request, so an operation that bypasses it is a bug, not a variant path]
 //! Spec: Baseline §83; §52.1; ADR-0018; ADR-0028; ADR-0030; ADR-0054; ADR-0065 D-D; ADR-0125
 //!
@@ -958,18 +958,19 @@ impl GatewayGuard {
             // admission. The contract's `meter_kind` is the charge: a task op may be zeroControl
             // (heartbeat, §33), every other write is ordinary1.
             let key = operation.operation_key();
-            let admissible = if CONTINUITY_PUBLISH_KEYS.contains(&key) {
-                operation.meter_kind() == MeterKind::Ordinary
-            } else if COORDINATE_TASK_KEYS.contains(&key) {
-                matches!(
-                    operation.meter_kind(),
-                    MeterKind::Ordinary | MeterKind::Zero
-                )
-            } else {
-                (SubjectWriteOp::parse_operation_key(key).is_some()
-                    || AffectWriteOp::parse_operation_key(key).is_some())
-                    && operation.meter_kind() == MeterKind::Ordinary
-            };
+            let admissible =
+                if CONTINUITY_PUBLISH_KEYS.contains(&key) || key == "artifact.create_upload" {
+                    operation.meter_kind() == MeterKind::Ordinary
+                } else if COORDINATE_TASK_KEYS.contains(&key) {
+                    matches!(
+                        operation.meter_kind(),
+                        MeterKind::Ordinary | MeterKind::Zero
+                    )
+                } else {
+                    (SubjectWriteOp::parse_operation_key(key).is_some()
+                        || AffectWriteOp::parse_operation_key(key).is_some())
+                        && operation.meter_kind() == MeterKind::Ordinary
+                };
             if !admissible {
                 return self
                     .denied(
@@ -986,6 +987,57 @@ impl GatewayGuard {
         .await;
         self.record_request(operation, &result);
         result
+    }
+
+    pub(crate) async fn run_artifact_transfer<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        workspace: WorkspaceId,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizationScope) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let network = self.network(context);
+        let credential = self.authenticate(context, &network).await?;
+        let scope =
+            Self::authorize_bearer(&credential, "artifact:manage", Some(workspace), context)?;
+        let operation = "artifact.create_upload";
+        let result = match self
+            .check_artifact_transfer_policy(context, &network, &scope)
+            .await
+        {
+            Ok(()) => tokio::time::timeout(self.settings.handler_timeout, handler(scope.clone()))
+                .await
+                .unwrap_or(Err(ErrorCode::DependencyUnavailable)),
+            Err(code) => Err(code),
+        };
+        self.audit(
+            context,
+            &network,
+            Some(&scope),
+            McpAuditAction::McpRequestFinished,
+            operation,
+            result.as_ref().err().copied(),
+        )
+        .await?;
+        result
+    }
+
+    async fn check_artifact_transfer_policy(
+        &self,
+        context: &McpHttpContext,
+        network: &ClientNetworkIdentity,
+        scope: &AuthorizationScope,
+    ) -> Result<(), ErrorCode> {
+        if !self.network_allowed(network, Some(scope)) {
+            return Err(ErrorCode::Forbidden);
+        }
+        self.postauth_rate(context, scope, "artifact.create_upload")?;
+        let facts = self.ports.quota.policy_facts(scope).await?;
+        read_quota::quota_policy(&facts, read_quota::BMO_ENTITLEMENT)?;
+        Ok(())
     }
 
     /// Continuity keeps the raw optional workspace only as a database result filter. The

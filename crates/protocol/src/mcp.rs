@@ -1,7 +1,7 @@
 //! `protocol::mcp` — Native MCP codec and shared stateless HTTP/application boundary.
 //! Depends-on: crates=[async-trait, axum, humaux-domain, rmcp, serde, serde_json, uuid]; services=[]; env=[];
 //!   modules=[domain::error, protocol::error_map, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile]
-//! Called-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile, tests, xtask::contract_impact]
+//! Called-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile, tests, xtask::contract_impact, gateway::artifact]
 //! Invariants: [Retry-After is restricted to limiter capacity refusals (§67.2; ADR-0100)]
 //! Spec: Baseline §33, §67.2; ADR-0100, ADR-0125 D1
 //!
