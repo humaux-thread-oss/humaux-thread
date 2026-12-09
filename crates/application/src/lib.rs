@@ -21,6 +21,7 @@ pub mod correct;
 pub mod curation;
 pub mod distill;
 pub mod document_read;
+pub mod document_upload;
 pub mod entitlement;
 pub mod forget;
 pub mod independent_audit;
