@@ -821,12 +821,15 @@ pub fn configure_artifact_upload(
     root: Option<std::path::PathBuf>,
 ) -> Result<(), BootstrapError> {
     if let Some(root) = root {
-        let port = (application.artifact_upload_port_factory())(root).map_err(|_| {
-            BootstrapError::new(
-                ARTIFACT_UPLOAD_ROOT_KEY,
-                "must be an existing temporary directory",
-            )
-        })?;
+        let port = application
+            .document_upload_factory()
+            .create(root)
+            .map_err(|_| {
+                BootstrapError::new(
+                    ARTIFACT_UPLOAD_ROOT_KEY,
+                    "must be an existing temporary directory",
+                )
+            })?;
         application.install_artifact_upload(port);
     }
     Ok(())
@@ -2669,11 +2672,17 @@ pub fn passwordless_login_port(
     ))
 }
 
-pub(crate) type ArtifactUploadFactory = Box<
-    dyn Fn(std::path::PathBuf) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>>
-        + Send
-        + Sync,
->;
+#[derive(Clone)]
+pub(crate) struct DocumentUploadFactory(Arc<RuntimeDbPool>);
+
+impl DocumentUploadFactory {
+    pub(crate) fn create(
+        &self,
+        root: std::path::PathBuf,
+    ) -> std::io::Result<Arc<dyn humaux_application::document_upload::DocumentUploadPort>> {
+        humaux_adapters::document_upload_port(Arc::clone(&self.0), root)
+    }
+}
 
 pub(crate) struct McpWiring {
     pub(crate) remember_store: RememberStoreFactory,
@@ -2681,7 +2690,7 @@ pub(crate) struct McpWiring {
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
-    pub(crate) artifact_upload_factory: ArtifactUploadFactory,
+    pub(crate) document_upload: DocumentUploadFactory,
 }
 
 impl McpWiring {
@@ -2691,10 +2700,7 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            artifact_upload_factory: {
-                let pool = Arc::clone(&runtime_pool);
-                Box::new(move |root| humaux_adapters::document_upload_port(Arc::clone(&pool), root))
-            },
+            document_upload: DocumentUploadFactory(Arc::clone(&runtime_pool)),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
