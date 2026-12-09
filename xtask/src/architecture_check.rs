@@ -2599,6 +2599,140 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
 
 const RELEASE_MATRIX: &str = "deploy/release/matrix.toml";
 
+fn document_worker_externals(root: &Path) -> Verdict {
+    let result = (|| {
+        let lock = fs::read_to_string(root.join("release.lock"))
+            .map_err(|error| format!("release.lock: {error}"))?;
+        let dockerfile = fs::read_to_string(root.join("deploy/images/humaux/Dockerfile"))
+            .map_err(|error| format!("deploy/images/humaux/Dockerfile: {error}"))?;
+        check_document_worker_externals(&lock, &dockerfile)
+    })();
+    match result {
+        Ok(()) => Verdict::Pass,
+        Err(error) => Verdict::Fail(vec![error]),
+    }
+}
+
+fn document_scanner_archive(lock: &str) -> Result<String, String> {
+    let lock_lines: Vec<_> = lock.lines().collect();
+    let [archive, binary] = lock_lines.as_slice() else {
+        return Err("release.lock: expected archive and binary SHA-256".into());
+    };
+    let artifact = |line: &str| {
+        line.split_once("  ").and_then(|(digest, name)| {
+            (digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            .then(|| name.to_owned())
+        })
+    };
+    let archive = artifact(archive).ok_or("release.lock: invalid archive SHA-256")?;
+    let version = archive
+        .strip_prefix("gitleaks_")
+        .and_then(|name| name.strip_suffix("_linux_arm64.tar.gz"))
+        .filter(|version| {
+            let parts: Vec<_> = version.split('.').collect();
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .ok_or("release.lock: expected a versioned aarch64 Gitleaks archive")?;
+    if artifact(binary).as_deref() != Some("gitleaks") {
+        return Err("release.lock: expected the extracted Gitleaks SHA-256".into());
+    }
+    Ok(format!(
+        "https://github.com/gitleaks/gitleaks/releases/download/v{version}/{archive}"
+    ))
+}
+
+fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), String> {
+    let source = format!("ADD {} .", document_scanner_archive(lock)?);
+    let instructions: Vec<_> = dockerfile
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let stage = |name: &str| {
+        let mut declarations = instructions.iter().enumerate().filter_map(|(index, line)| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            match words.as_slice() {
+                [from, base, alias, stage]
+                    if from.eq_ignore_ascii_case("from")
+                        && alias.eq_ignore_ascii_case("as")
+                        && stage.eq_ignore_ascii_case(name) =>
+                {
+                    Some((index, *base))
+                }
+                _ => None,
+            }
+        });
+        let missing = || format!("Dockerfile: expected one standalone {name} stage");
+        let (start, base) = declarations.next().ok_or_else(missing)?;
+        if declarations.next().is_some() || start > 0 && instructions[start - 1].ends_with('\\') {
+            return Err(missing());
+        }
+        let body = &instructions[start + 1..];
+        let end = body
+            .iter()
+            .position(|line| docker_from(line))
+            .unwrap_or(body.len());
+        Ok((base, &body[..end]))
+    };
+    let (base, body) = stage("runtime")?;
+    if !body.is_empty() || !release_image_pin(base, "gcr.io/distroless/cc-debian13:nonroot@sha256:")
+    {
+        return Err("Dockerfile: document-worker runtime base or contents drifted".into());
+    }
+    let (base, body) = stage("gitleaks")?;
+    let pinned_scanner_toolchain = base.split_once('@').is_some_and(|(image, _)| {
+        image.starts_with("zricethezav/gitleaks:v")
+            && release_image_pin(base, &format!("{image}@sha256:"))
+    });
+    if !body.is_empty() || !pinned_scanner_toolchain {
+        return Err(
+            "Dockerfile: document-scan-fetch base must be a pinned, unmodified image".into(),
+        );
+    }
+    let (base, body) = stage("document-scan-fetch")?;
+    if base != "gitleaks"
+        || body
+            != [
+                "WORKDIR /m17-scan",
+                "COPY release.lock .",
+                source.as_str(),
+                "RUN set -eu; head -n 1 release.lock | sha256sum -c -; tar -xzf gitleaks_*_linux_arm64.tar.gz gitleaks; sha256sum -c release.lock",
+            ]
+    {
+        return Err(
+            "Dockerfile: document-scan-fetch must verify the locked archive and binary".into(),
+        );
+    }
+    let (base, body) = stage("document-worker")?;
+    if base != "runtime"
+        || body
+            != [
+                "COPY --chmod=0555 bin/humaux-worker /usr/local/bin/humaux-worker",
+                "COPY --from=document-scan-fetch --chmod=0555 /m17-scan/gitleaks /usr/local/bin/gitleaks",
+                "COPY release.lock /usr/share/humaux/release.lock",
+                "USER 65532:65532",
+                r#"ENTRYPOINT ["/usr/local/bin/humaux-worker"]"#,
+            ]
+    {
+        return Err(
+            "Dockerfile: document-worker contains an unlisted instruction or artifact".into(),
+        );
+    }
+    Ok(())
+}
+
+fn docker_from(line: &str) -> bool {
+    line.split_whitespace()
+        .next()
+        .is_some_and(|instruction| instruction.eq_ignore_ascii_case("FROM"))
+}
+
 struct ReleaseMatrix {
     target: String,
     feature_args: Vec<String>,
@@ -2761,7 +2895,6 @@ fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), Strin
     Ok(())
 }
 
-#[cfg(test)]
 fn release_image_pin(image: &str, family: &str) -> bool {
     image.strip_prefix(family).is_some_and(|digest| {
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -20832,6 +20965,10 @@ pub fn run(args: &[String]) -> i32 {
             no_python_in_system(&root),
         ),
         (
+            "M17-16 A-1 (document-worker image uses only the locked scanner and worker binary)",
+            document_worker_externals(&root),
+        ),
+        (
             "ADR-0084 D-B / T-CI-4 (the rerank image's rerank/ORT ADD pins equal .github/actions/rerank-parity/action.yml; a missing file, stage or pin is not_applicable naming it)",
             rerank_pin_parity(&root),
         ),
@@ -20865,6 +21002,28 @@ pub fn run(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn m17_a1_document_worker_rejects_unlisted_runtime_artifacts() {
+        let root = super::workspace_root();
+        let lock = std::fs::read_to_string(root.join("release.lock")).unwrap();
+        let dockerfile =
+            std::fs::read_to_string(root.join("deploy/images/humaux/Dockerfile")).unwrap();
+        assert!(super::check_document_worker_externals(&lock, &dockerfile).is_ok());
+        for artifact in ["unlisted-tool", "unlisted.py"] {
+            let mutated = dockerfile.replacen(
+                "FROM runtime AS document-worker",
+                &format!(
+                    "FROM runtime AS document-worker\nCOPY {artifact} /usr/local/bin/{artifact}"
+                ),
+                1,
+            );
+            assert_eq!(
+                super::check_document_worker_externals(&lock, &mutated).unwrap_err(),
+                "Dockerfile: document-worker contains an unlisted instruction or artifact"
+            );
+        }
+    }
+
     #[test]
     fn p2_test_structure_red_green() {
         use super::*;

@@ -238,6 +238,7 @@ modules:
 - `retrieval-provider::tests::contract_tests`
 - `retrieval::tests::planner_predicate_eval`
 - `retrieval::tests::rerank_provenance_constructor`
+- `worker::tests::sandbox`
 - `xtask::architecture_check`
 - `xtask::benchset_declaration`
 - `xtask::card_version`
@@ -5414,6 +5415,7 @@ processes:
 
 modules:
 - `humaux-testkit`
+- `worker::tests::sandbox`
 - `xtask::architecture_check`
 
 ### `HUMAUX_REQUIRE_MINIMAX`
