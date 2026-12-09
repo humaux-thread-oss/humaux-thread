@@ -1,0 +1,78 @@
+#![allow(dead_code)]
+#[cfg(adapter)]
+pub mod document_repo {
+    use std::{io, path::PathBuf, sync::Arc};
+    pub trait DocumentUploadPort {}
+    pub struct PostgresDocumentUpload { pool: Arc<()> }
+    impl DocumentUploadPort for PostgresDocumentUpload {}
+    impl DocumentUploadPort for () {}
+    pub type Factory = fn(Arc<()>, PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>>;
+    pub const DOCUMENT_UPLOAD_PORT_FACTORY: Factory = document_upload_port;
+    pub fn document_upload_port(pool: Arc<()>, _: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> { Ok(Arc::new(PostgresDocumentUpload { pool })) }
+    pub fn replacement(pool: Arc<()>, _: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> { Ok(pool) }
+}
+#[cfg(adapter)]
+pub use document_repo::DOCUMENT_UPLOAD_PORT_FACTORY;
+#[cfg(protocol)]
+pub mod mcp {
+    pub struct McpAdapter;
+    impl McpAdapter { pub fn new<T>(_: std::sync::Arc<T>) -> Self { Self } }
+}
+#[cfg(not(any(adapter, protocol)))]
+pub mod bootstrap {
+    use crate::mcp_application::GatewayMcpApplication;
+    use std::{io, path::PathBuf, sync::Arc};
+    use humaux_adapters::document_repo::DocumentUploadPort;
+    struct RequestStoreFactories { document_upload: humaux_adapters::document_repo::Factory }
+    impl RequestStoreFactories {
+        const POSTGRES: Self = Self { document_upload: humaux_adapters::DOCUMENT_UPLOAD_PORT_FACTORY };
+    }
+    pub struct ContextRecallReadWiring { pool: Arc<()>, request_stores: &'static RequestStoreFactories }
+    impl ContextRecallReadWiring {
+        fn new(pool: Arc<()>) -> Self {
+            Self { pool, request_stores: &RequestStoreFactories::POSTGRES }
+        }
+        pub(crate) fn document_upload_port(&self, root: PathBuf) -> io::Result<Arc<dyn DocumentUploadPort>> {
+            (self.request_stores.document_upload)(Arc::clone(&self.pool), root)
+        }
+    }
+    pub struct McpWiring { pub(crate) context_recall_reads: ContextRecallReadWiring }
+    impl McpWiring {
+        fn new(pool: Arc<()>) -> Self { Self { context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&pool)) } }
+    }
+    pub struct GatewayBootstrap { artifact_upload_root: Option<PathBuf> }
+    pub struct GatewayRuntime { adapter: humaux_protocol::mcp::McpAdapter }
+    impl GatewayBootstrap {
+        pub async fn build(self, pool: Arc<()>) -> Result<GatewayRuntime, ()> {
+            let mut application = GatewayMcpApplication::new_wired((), (), McpWiring::new(Arc::clone(&pool)));
+            configure_artifact_upload(&mut application, self.artifact_upload_root)?;
+            let application = Arc::new(application);
+            Ok(GatewayRuntime { adapter: humaux_protocol::mcp::McpAdapter::new(application) })
+        }
+    }
+    pub fn configure_artifact_upload(application: &mut GatewayMcpApplication, root: Option<PathBuf>) -> Result<(), ()> {
+        if let Some(root) = root {
+            let port = application.context_recall_reads().document_upload_port(root).map_err(|_| ())?;
+            application.install_artifact_upload(port);
+        }
+        Ok(())
+    }
+}
+#[cfg(not(any(adapter, protocol)))]
+pub mod mcp_application {
+    use crate::bootstrap::{ContextRecallReadWiring, McpWiring};
+    use humaux_adapters::document_repo::DocumentUploadPort;
+    use std::sync::Arc;
+    pub struct GatewayMcpApplication {
+        context_recall_reads: ContextRecallReadWiring,
+        artifact_upload: Option<Arc<dyn DocumentUploadPort>>,
+    }
+    impl GatewayMcpApplication {
+        pub(crate) fn new_wired(_: (), _: (), wiring: McpWiring) -> Self {
+            let McpWiring { context_recall_reads } = wiring;
+            Self { context_recall_reads, artifact_upload: None }
+        }
+        pub(crate) fn context_recall_reads(&self) -> &ContextRecallReadWiring { &self.context_recall_reads }
+        pub(crate) fn install_artifact_upload(&mut self, port: Arc<dyn DocumentUploadPort>) { self.artifact_upload = Some(port); }
+    }
+}
