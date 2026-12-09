@@ -1,0 +1,129 @@
+{
+  "active_adr_evidence": {
+    "bundles": {
+      "H3C focused app ports and composition": {
+        "status": "pass"
+      },
+      "H3C production PG 085\u2013088": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "H3D gateway serve composition": {
+        "status": "pass"
+      },
+      "H3E worker serve and distill composition": {
+        "status": "pass"
+      },
+      "H4 enforcement": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "H4 selected policy implementation": {
+        "status": "pass"
+      },
+      "U2 inbound and outbound callable roles": {
+        "status": "pass"
+      },
+      "U3 precise composition and outbound registrations": {
+        "status": "pass"
+      },
+      "W2 injected reader and publisher": {
+        "status": "pass"
+      },
+      "full application and port directions": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "full direction matrix for kernel and domain": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "full projection and retrieval directions": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "full protocol directions": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "full technical support directions": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      },
+      "remaining inbound, outbound and composition paths": {
+        "state": "HOLD",
+        "status": "not_applicable"
+      }
+    },
+    "status": "pass"
+  },
+  "cohorts": {
+    "H": {
+      "ALLOW": 428,
+      "DENY": 20,
+      "H": 6096,
+      "H:facade-or-cross-file-role-review": 533,
+      "H:no-callable-span-match": 614,
+      "H:transaction-binding": 2,
+      "H:uncertified-syn-attribute": 1691,
+      "H:uncertified-syn-macro": 3068,
+      "H:uncertified-syn-macro-token": 179,
+      "H:unmapped-role": 9,
+      "decided": 448
+    },
+    "unmatched": {
+      "ALLOW": 49,
+      "DENY": 16,
+      "H": 373,
+      "H:facade-or-cross-file-role-review": 7,
+      "H:no-callable-span-match": 51,
+      "H:uncertified-syn-import": 117,
+      "H:uncertified-syn-path": 34,
+      "H:uncertified-syn-reexport": 1,
+      "H:uncertified-syn-type": 163,
+      "decided": 65
+    }
+  },
+  "h3c": {
+    "checks": "warm-h3c-checks.json",
+    "evidence_only": true,
+    "positions": 20,
+    "production_pg_085_088": "HOLD"
+  },
+  "h3d": {
+    "checks": "warm-h3d-checks.json",
+    "positions": 3,
+    "registrations_added": 0
+  },
+  "h3e": {
+    "checks": "warm-h3e-checks.json",
+    "fixture": "h3e-fixture-green.json",
+    "positions": 4,
+    "registration_fixture": "h3e-registration-green.json"
+  },
+  "i888": {
+    "after": 110258,
+    "before": 124833,
+    "enforce": "HOLD",
+    "evidence": "i888-rust.json",
+    "new_allow": 0
+  },
+  "observer": {
+    "H": 6544,
+    "H-diagnostics": 6545,
+    "historical-projection": 543,
+    "matched": 65,
+    "positions": 7046,
+    "registration-errors": 20,
+    "unmatched": 438
+  },
+  "registrations": {
+    "exact-match": 27
+  },
+  "scope": "Callable identities, compiler re-export receipts, exact U3 calls and focused H3C evidence.",
+  "timing_seconds": {
+    "cold": 58.19,
+    "warm": 31.604
+  },
+  "warm_budget": "PASS"
+}

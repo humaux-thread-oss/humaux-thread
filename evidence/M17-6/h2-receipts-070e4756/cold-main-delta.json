@@ -1,0 +1,230 @@
+{
+  "added_cross_file_allow": 6,
+  "aligned_positions": 81344,
+  "base": "8de12987c421828f6d16b769da606f3700ca537a",
+  "changed_verdict_positions": 0,
+  "deny_added": 1,
+  "deny_removed": 0,
+  "examples": {
+    "added_cross_file_allow": [
+      [
+        [
+          "declared",
+          "crates/retrieval/src/envelope.rs",
+          "envelope::_::<impl serde::Serialize for envelope::ProjectionReading>::serialize",
+          [
+            "crates/retrieval/src/lib.rs",
+            "humaux_retrieval",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "ProjectionBlock",
+          [
+            "serde_core",
+            "serde::Serialize::serialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/ser/mod.rs"
+          ],
+          [
+            "humaux_retrieval",
+            "envelope::_::<impl serde::Serialize for envelope::ProjectionBlock>::serialize",
+            "crates/retrieval/src/envelope.rs"
+          ],
+          "retrieval",
+          "retrieval",
+          "same-file-role"
+        ],
+        1
+      ],
+      [
+        [
+          "declared",
+          "crates/retrieval/src/envelope.rs",
+          "envelope::_::<impl serde::Serialize for envelope::ProjectionReading>::serialize",
+          [
+            "crates/retrieval/src/lib.rs",
+            "humaux_retrieval",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "FrontierBlock",
+          [
+            "serde_core",
+            "serde::Serialize::serialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/ser/mod.rs"
+          ],
+          [
+            "humaux_retrieval",
+            "envelope::_::<impl serde::Serialize for envelope::FrontierBlock>::serialize",
+            "crates/retrieval/src/envelope.rs"
+          ],
+          "retrieval",
+          "retrieval",
+          "same-file-role"
+        ],
+        1
+      ],
+      [
+        [
+          "declared",
+          "crates/application/src/continuity.rs",
+          "continuity::_::<impl serde::Serialize for continuity::ContinuityFacetWire>::serialize",
+          [
+            "crates/application/src/lib.rs",
+            "humaux_application",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "CurrentSourceFacetWire",
+          [
+            "serde_core",
+            "serde::Serialize::serialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/ser/mod.rs"
+          ],
+          [
+            "humaux_application",
+            "continuity::_::<impl serde::Serialize for continuity::CurrentSourceFacetWire>::serialize",
+            "crates/application/src/continuity.rs"
+          ],
+          "application",
+          "application",
+          "same-file-role"
+        ],
+        1
+      ],
+      [
+        [
+          "declared",
+          "crates/application/src/continuity.rs",
+          "continuity::_::<impl serde::Serialize for continuity::ContinuityFacetWire>::serialize",
+          [
+            "crates/application/src/lib.rs",
+            "humaux_application",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "NonCurrentSourceFacetWire",
+          [
+            "serde_core",
+            "serde::Serialize::serialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/ser/mod.rs"
+          ],
+          [
+            "humaux_application",
+            "continuity::_::<impl serde::Serialize for continuity::NonCurrentSourceFacetWire>::serialize",
+            "crates/application/src/continuity.rs"
+          ],
+          "application",
+          "application",
+          "same-file-role"
+        ],
+        1
+      ],
+      [
+        [
+          "declared",
+          "crates/application/src/continuity.rs",
+          "continuity::_::<impl serde::Serialize for continuity::ContinuityFacetWire>::serialize",
+          [
+            "crates/application/src/lib.rs",
+            "humaux_application",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "DerivedFacetWire",
+          [
+            "serde_core",
+            "serde::Serialize::serialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/ser/mod.rs"
+          ],
+          [
+            "humaux_application",
+            "continuity::_::<impl serde::Serialize for continuity::DerivedFacetWire>::serialize",
+            "crates/application/src/continuity.rs"
+          ],
+          "application",
+          "application",
+          "same-file-role"
+        ],
+        1
+      ],
+      [
+        [
+          "declared",
+          "crates/application/src/coordination.rs",
+          "coordination::_::<impl serde::Deserialize<'de> for coordination::CustomerBindingPreview>::deserialize",
+          [
+            "crates/application/src/lib.rs",
+            "humaux_application",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "CustomerBindingReceipt",
+          [
+            "serde_core",
+            "serde::Deserialize::deserialize",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.230/src/de/mod.rs"
+          ],
+          [
+            "humaux_application",
+            "coordination::_::<impl serde::Deserialize<'de> for coordination::CustomerBindingReceipt>::deserialize",
+            "crates/application/src/coordination.rs"
+          ],
+          "application",
+          "application",
+          "same-file-role"
+        ],
+        1
+      ]
+    ],
+    "changed_verdict_positions": [],
+    "deny_added": [
+      [
+        [
+          "bins/gateway/src/bootstrap.rs",
+          "bootstrap::DocumentUploadFactory::create",
+          [
+            "bins/gateway/src/lib.rs",
+            "humaux_gateway",
+            "",
+            "aarch64-unknown-linux-gnu"
+          ],
+          "call",
+          "humaux_adapters::document_upload_port",
+          [
+            "humaux_adapters",
+            "humaux_adapters::document_upload_port",
+            "crates/adapters/src/document_repo.rs"
+          ],
+          [
+            "humaux_adapters",
+            "humaux_adapters::document_upload_port",
+            "crates/adapters/src/document_repo.rs"
+          ],
+          "inbound",
+          "outbound",
+          "facade-layer-direction"
+        ],
+        1
+      ]
+    ],
+    "deny_removed": [],
+    "unexpected_positions_in_unchanged_files": []
+  },
+  "head": "070e4756f9abfb742d97a603aff53d4148cfd515",
+  "migrations": [],
+  "registration_audit": {
+    "reason": "H2 new cross-file ALLOW. Preserve pinned main registrations and verify the exact migration through xtask/tests/gate_h2/migrations.d/<card>.toml and native H2 compare.",
+    "status": "fail"
+  },
+  "rows": [
+    102372,
+    102966
+  ],
+  "unexpected_positions_in_unchanged_files": 0
+}
