@@ -2613,7 +2613,7 @@ fn document_worker_externals(root: &Path) -> Verdict {
     }
 }
 
-fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), String> {
+fn document_scanner_archive(lock: &str) -> Result<String, String> {
     let lock_lines: Vec<_> = lock.lines().collect();
     let [archive, binary] = lock_lines.as_slice() else {
         return Err("release.lock: expected archive and binary SHA-256".into());
@@ -2642,7 +2642,13 @@ fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), S
     if artifact(binary).as_deref() != Some("gitleaks") {
         return Err("release.lock: expected the extracted Gitleaks SHA-256".into());
     }
+    Ok(format!(
+        "https://github.com/gitleaks/gitleaks/releases/download/v{version}/{archive}"
+    ))
+}
 
+fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), String> {
+    let source = format!("ADD {} .", document_scanner_archive(lock)?);
     let instructions: Vec<_> = dockerfile
         .lines()
         .map(str::trim)
@@ -2690,9 +2696,6 @@ fn check_document_worker_externals(lock: &str, dockerfile: &str) -> Result<(), S
         );
     }
     let (base, body) = stage("document-scan-fetch")?;
-    let source = format!(
-        "ADD https://github.com/gitleaks/gitleaks/releases/download/v{version}/{archive} ."
-    );
     if base != "gitleaks"
         || body
             != [
