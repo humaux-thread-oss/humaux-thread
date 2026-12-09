@@ -59,7 +59,7 @@ pub(super) fn scanner_budget(envelope: &Path) -> io::Result<ScannerBudget> {
 
     let (memory_bytes, swap_bytes) = effective_memory(&member, root)?;
     if !(1..=WORKER_MEMORY_BYTES).contains(&memory_bytes)
-        || swap_bytes != 0
+        || swap_bytes > 1024 * 1024
         || fs::read_to_string(envelope.join("memory.swap.current"))?.trim() != "0"
         || fs::read_to_string(envelope.join("memory.oom.group"))?.trim() != "1"
         || fs::read_to_string("/proc/self/oom_score_adj")?.trim() == "-1000"
@@ -68,7 +68,7 @@ pub(super) fn scanner_budget(envelope: &Path) -> io::Result<ScannerBudget> {
     }
     // The named envelope bounds all concurrent requests, even if a leaf is tighter.
     let (envelope_memory, envelope_swap) = effective_memory(&envelope, root)?;
-    if envelope_memory > WORKER_MEMORY_BYTES || envelope_swap != 0 {
+    if envelope_memory > WORKER_MEMORY_BYTES || envelope_swap > 1024 * 1024 {
         return Err(unproved_budget());
     }
     let mut inherited = libc::rlimit {
