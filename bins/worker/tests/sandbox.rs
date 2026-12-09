@@ -7,6 +7,80 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_locked_arm64_scanner_va_measurement() {
+    let scanner = std::env::var("HUMAUX_TEST_GITLEAKS_BIN").unwrap();
+    let sha = std::env::var("HUMAUX_TEST_GITLEAKS_SHA256").unwrap();
+    let lock = include_str!("../../../release.lock");
+    assert_eq!(lock.lines().nth(1).unwrap(), format!("{sha}  gitleaks"));
+    let uid = unsafe { libc::getuid() };
+    let mut positive = false;
+    for mib in [768, 1024, 1280, 1536] {
+        let unit = format!("humaux-m17-va-{}-{mib}", std::process::id());
+        let mut child = Command::new("sudo")
+            .args([
+                "-n", "systemd-run", "--wait", "--pipe", "--collect",
+                "--property=MemoryMax=512M", "--property=MemorySwapMax=0",
+                "--property=OOMPolicy=kill", "--property=LimitCORE=0",
+                "--property=LimitCPU=8", "--property=LimitFSIZE=64M",
+                "--property=LimitNOFILE=32", "--property=TasksMax=32",
+                "--property=NoNewPrivileges=yes", "--property=PrivateNetwork=yes",
+                "--property=RestrictAddressFamilies=AF_UNIX", "--property=ProtectSystem=strict",
+                "--property=RuntimeMaxSec=12s",
+            ])
+            .arg(format!("--unit={unit}"))
+            .arg(format!("--uid={uid}"))
+            .arg(format!("--property=LimitAS={mib}M"))
+            .args([
+                "/usr/bin/env", "-i", "/bin/sh", "-ec",
+                r#"
+                cg=$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+                test -n "$cg"
+                dir=/sys/fs/cgroup$cg
+                mem=$(/usr/bin/cat "$dir/memory.max")
+                swap=$(/usr/bin/cat "$dir/memory.swap.max")
+                oom=$(/usr/bin/cat "$dir/memory.oom.group")
+                test "$mem:$swap:$oom" = 536870912:0:1
+                printf 'M17 native pre-exec memory.max=%s memory.swap.max=%s oom.group=%s va_kib=%s\n' "$mem" "$swap" "$oom" "$(ulimit -v)"
+                exec "$1" stdin --no-banner --ignore-gitleaks-allow --redact
+                "#,
+                "m17-native", &scanner,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"m17 synthetic clean text\n")
+            .unwrap();
+        let observed = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&observed.stdout);
+        let err = String::from_utf8_lossy(&observed.stderr);
+        println!(
+            "scanner_sha={sha} va_mib={mib} exit={}; {} {}",
+            observed.status,
+            out.trim(),
+            err.lines()
+                .find(|line| line.contains("fatal error"))
+                .unwrap_or("")
+        );
+        assert!(out.contains("M17 native pre-exec"), "{err}");
+        if observed.status.success() {
+            positive = true;
+            break;
+        }
+        assert!(err.contains("fatal error:"), "{err}");
+    }
+    assert!(
+        positive,
+        "locked scanner never completed within measured VA range"
+    );
+}
+
 fn worker(mode: &str) -> Command {
     // dep: subprocess(humaux-worker) — run the exact test binary entry point.
     let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-worker"));
