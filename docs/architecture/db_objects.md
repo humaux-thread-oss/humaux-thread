@@ -9198,6 +9198,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
@@ -12558,6 +12559,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
@@ -16806,9 +16808,11 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::recall_provenance`
 - process(humaux-gateway): `adapters::document_repo`
 
 written by:
+- (no process): `gateway::tests::recall_provenance`
 - process(humaux-gateway): `adapters::document_repo`
 
 executed by:
