@@ -33,6 +33,8 @@ const FINDING: i32 = 23;
 const UNIT_BYTES: u32 = 64 * 1024;
 const REPORT_BYTES: u64 = 1024 * 1024;
 const LOG_BYTES: u64 = 16 * 1024;
+const INPUT_SEALS: i32 =
+    libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
 
 #[derive(Serialize)]
 struct ScanReply {
@@ -160,8 +162,7 @@ fn sealed_input(bytes: &[u8]) -> io::Result<File> {
     let mut file = unsafe { File::from_raw_fd(fd as _) };
     file.write_all(bytes)?;
     file.rewind()?;
-    let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
-    probe::checked(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } as _)?;
+    probe::checked(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, INPUT_SEALS) } as _)?;
     Ok(file)
 }
 
@@ -182,6 +183,9 @@ pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
             return None;
         }
         probe::close_descriptors(3).ok()?;
+        if !input_is_sealed() {
+            return None;
+        }
         let budget = limits::scanner_budget(Path::new(&envelope)).ok()?;
         if limits[0] != budget.address_bytes {
             return None;
@@ -234,6 +238,20 @@ pub(super) fn child(mut args: impl Iterator<Item = OsString>) -> u8 {
     }
     let _ = exec(&mut args);
     WAITING
+}
+
+fn input_is_sealed() -> bool {
+    let fd = io::stdin().as_raw_fd();
+    let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
+    let required = INPUT_SEALS | libc::F_SEAL_EXEC;
+    if seals < 0 || seals & required != required {
+        return false;
+    }
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    (0..=i64::from(UNIT_BYTES)).contains(&unsafe { stat.assume_init() }.st_size)
 }
 
 fn locked_executable() -> io::Result<File> {

@@ -99,6 +99,7 @@ impl Fixture {
                 "--expand-environment=no",
             ])
             .arg(format!("--uid={uid}"))
+            .arg("--property=TemporaryFileSystem=/usr/local/bin")
             .arg(format!(
                 "--property=BindReadOnlyPaths={}:{}",
                 self.0.join("gitleaks").display(),

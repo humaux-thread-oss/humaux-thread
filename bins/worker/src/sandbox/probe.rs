@@ -76,7 +76,10 @@ fn landlock(scratch: bool, executable: Option<i32>) -> io::Result<()> {
         add(root.as_raw_fd(), 0x01fe | (1 << 13) | (1 << 14))?;
     }
     if let Some(fd) = executable {
-        add(fd, 1)?;
+        // Linux opens the executable for read as well as execute (ADR-0119).
+        const EXECUTE: u64 = 1 << 0;
+        const READ_FILE: u64 = 1 << 2;
+        add(fd, EXECUTE | READ_FILE)?;
     }
     checked(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0) })?;
     Ok(())
