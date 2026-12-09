@@ -254,7 +254,18 @@ fn locked_executable() -> io::Result<File> {
         .find_map(|line| line.strip_suffix("  gitleaks"))
         .ok_or(io::ErrorKind::InvalidData)?;
     let mut digest = Sha256::new();
-    io::copy(&mut scanner, &mut digest)?;
+    let mut buffer = [0; 16 * 1024];
+    let mut input = (&mut scanner).take(meta.len() + 1);
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if input.limit() != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let actual: String = digest
         .finalize()
         .iter()

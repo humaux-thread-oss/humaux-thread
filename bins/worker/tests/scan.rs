@@ -59,6 +59,34 @@ impl Fixture {
         let mut body = Vec::new();
         ciborium::into_writer(text, &mut body).unwrap();
         let uid = unsafe { libc::getuid() };
+        let service = if mode == "--probe-secret-scan" {
+            r#"cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+               exec 3<&0
+               "$1" parse-sandbox "$2" --cgroup "$cg" --session-dir "$3" --wall-ms 8000 <&3 &
+               worker=$!
+               exec 3<&-
+               i=0
+               while test "$i" -lt 400 && kill -0 "$worker" 2>/dev/null; do
+                   for pid in $(cat "/proc/$worker/task/$worker/children" 2>/dev/null); do
+                       if test "$(readlink "/proc/$pid/exe" 2>/dev/null)" = /usr/local/bin/gitleaks; then
+                           member=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) || continue
+                           bytes=$(sed -n 's/^Max address space *\([0-9]*\) *\([0-9]*\) bytes *$/\1 \2/p' "/proc/$pid/limits" 2>/dev/null) || continue
+                           test "/sys/fs/cgroup$member" = "$cg"
+                           test "$bytes" = "6442450944 6442450944"
+                           printf 'OBSERVED_GITLEAKS pid=%s memory=%s swap=%s\n' "$pid" "$(cat "$cg/memory.max")" "$(cat "$cg/memory.swap.max")" >&2
+                           wait "$worker"
+                           exit
+                       fi
+                   done
+                   i=$((i + 1))
+                   sleep 0.005
+               done
+               wait "$worker"
+               exit 70"#
+        } else {
+            r#"cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
+               exec "$1" parse-sandbox "$2" --cgroup "$cg" --session-dir "$3" --wall-ms 8000"#
+        };
         // dep: subprocess(sudo) — run the real worker in a disposable private unit.
         let mut child = Command::new("sudo")
             .args([
@@ -90,8 +118,7 @@ impl Fixture {
                 "--property=RuntimeMaxSec=12s",
                 "/bin/sh",
                 "-ec",
-                r#"cg=/sys/fs/cgroup$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup)
-                   exec "$1" parse-sandbox "$2" --cgroup "$cg" --session-dir "$3" --wall-ms 8000"#,
+                service,
                 "m17-scan",
                 WORKER,
                 mode,
@@ -187,7 +214,14 @@ fn a9_document_scan_checks_one_unit_before_blocking() {
         limits,
         "memory_max=536870912 memory_swap_max=0 address_space=6442450944\n"
     );
-    println!("worker scan startup {receipt}");
+    let observation = format!("OBSERVED_GITLEAKS pid={pid} memory=536870912 swap=0");
+    assert!(
+        String::from_utf8_lossy(&readiness.stderr)
+            .lines()
+            .any(|line| line == observation),
+        "{readiness:?}"
+    );
+    println!("worker scan startup {receipt}{observation}");
     let token = synthetic_token();
     let (first, second) = token.split_at(20);
     for part in [first, second] {
