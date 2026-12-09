@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::artifact, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -129,7 +129,7 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 31] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 32] = [
     "remember.put",
     "memory.note_put",
     "recall.search",
@@ -137,6 +137,7 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 31] = [
     "context.assemble",
     "memory.get",
     "artifact.get",
+    "artifact.create_upload",
     "memory.enumerate",
     "memory.grep",
     "continuity.get",
@@ -463,7 +464,13 @@ pub(crate) fn gateway_http(
     http: McpHttpConfig,
     application: &Arc<GatewayMcpApplication>,
 ) -> McpHttpConfig {
-    http.with_host_startup(application.host_startup_handler())
+    let http = http.with_host_startup(application.host_startup_handler());
+    match application.artifact_upload_router() {
+        None => http,
+        Some(router) => {
+            http.with_artifact_upload(router, humaux_application::document_upload::CHUNK_BYTES)
+        }
+    }
 }
 
 impl GatewayMcpApplication {
@@ -513,6 +520,12 @@ impl GatewayMcpApplication {
 
     pub(crate) fn install_artifact_upload(&mut self, port: Arc<dyn DocumentUploadPort>) {
         self.artifact_upload = Some(port);
+    }
+
+    pub fn artifact_upload_router(&self) -> Option<axum::Router> {
+        self.artifact_upload.as_ref().map(|upload| {
+            crate::artifact::transfer_router(Arc::clone(upload), Arc::clone(&self.guard))
+        })
     }
 
     /// §50 / ADR-0094 D-D: installs the boot-validated list publication budget.
@@ -1713,6 +1726,41 @@ impl GatewayMcpApplication {
                         return Err(ErrorCode::CannotEstablishCompleteness);
                     }
                     Ok(result)
+                },
+            )
+            .await
+    }
+
+    async fn artifact_create_upload(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let requested_workspace = workspace(value)?;
+        let Some(upload) = &self.artifact_upload else {
+            return self
+                .reject_unsupported(context, operation, requested_workspace)
+                .await;
+        };
+        self.guard
+            .run_local_write(
+                context,
+                operation,
+                requested_workspace,
+                raw_arguments,
+                |request| async move {
+                    let workspace = request.workspace_id().ok_or(ErrorCode::Forbidden)?;
+                    let result = crate::artifact::create(
+                        upload.as_ref(),
+                        request.authorization(),
+                        workspace,
+                        value,
+                    )
+                    .await?;
+                    self.catalog.validate_output(ToolName::Artifact, &result)?;
+                    output(result)
                 },
             )
             .await
@@ -3354,6 +3402,10 @@ impl McpApplication for GatewayMcpApplication {
             }
             "artifact.get" => {
                 self.artifact_get(context, &operation, &raw_arguments, &value)
+                    .await
+            }
+            "artifact.create_upload" => {
+                self.artifact_create_upload(context, &operation, &raw_arguments, &value)
                     .await
             }
             "memory.enumerate" => {

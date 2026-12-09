@@ -5,6 +5,7 @@
 //! Spec: none
 
 pub mod admission;
+mod artifact;
 pub mod auth;
 pub mod auth_pages;
 /// §71.3: raw-body verification and inbox ingress.

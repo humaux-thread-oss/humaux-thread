@@ -9198,6 +9198,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
@@ -12521,9 +12522,9 @@ foreign keys (outgoing):
 - fk: tenant_id, receipt_evidence_id, observation_id -> private.observations (NOT NULL)
 
 read by:
-- (no process): `adapters::document_repo`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12557,10 +12558,11 @@ foreign keys (outgoing):
 - fk: tenant_id, extraction_id -> private.document_extractions (NOT NULL)
 
 read by:
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::document_storage`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12673,9 +12675,9 @@ foreign keys (outgoing):
 - fk: tenant_id, receipt_evidence_id -> private.evidence_objects (NOT NULL)
 
 read by:
-- (no process): `adapters::document_repo`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -13235,7 +13237,6 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -13279,6 +13280,7 @@ read by:
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -16805,11 +16807,13 @@ foreign keys (outgoing):
 - fk: tenant_id, visibility_workspace_id -> control.workspaces (NULL)
 
 read by:
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::recall_provenance`
+- process(humaux-gateway): `adapters::document_repo`
 
 written by:
-- (no process): `adapters::document_repo`
+- (no process): `gateway::tests::recall_provenance`
+- process(humaux-gateway): `adapters::document_repo`
 
 executed by:
 

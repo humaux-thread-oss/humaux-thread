@@ -2191,6 +2191,15 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
 
+#### `adapters::document_repo`
+- reads `private.document_extractions`
+- reads `private.document_nodes`
+- reads `private.document_versions`
+- reads `private.evidence_objects`
+- reads `private.upload_sessions`
+- writes `private.upload_sessions`
+- service `PostgreSQL(role_gateway)`
+
 #### `adapters::email`
 
 #### `adapters::email::outbox`
@@ -2316,6 +2325,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.read_mcp_chooser_decisions`
 - executes `control.write_mcp_chooser_settings`
 - service `PostgreSQL(any)`
+
+#### `adapters::object_store`
+
+#### `adapters::object_store::fs`
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
@@ -2582,6 +2595,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::document_read`
 
+#### `application::document_upload`
+
 #### `application::forget`
 
 #### `application::health`
@@ -2737,6 +2752,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `gateway::admission`
 - service `HTTP(loopback)`
 
+#### `gateway::artifact`
+
 #### `gateway::auth`
 
 #### `gateway::auth_pages`
@@ -2753,6 +2770,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH`
 - env `HUMAUX_GATEWAY_ALLOWED_HOSTS`
 - env `HUMAUX_GATEWAY_ALLOWED_ORIGINS`
+- env `HUMAUX_GATEWAY_ARTIFACT_UPLOAD_ROOT`
 - env `HUMAUX_GATEWAY_AUTH_HMAC_KEY`
 - env `HUMAUX_GATEWAY_AUTH_HMAC_KEY_PREVIOUS`
 - env `HUMAUX_GATEWAY_AUTH_LOGIN_CODE_MAX_ATTEMPTS`
@@ -10467,6 +10485,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
@@ -11938,9 +11957,9 @@ executed by:
 
 ### `private.document_extractions`
 read by:
-- (no process): `adapters::document_repo`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -11954,10 +11973,11 @@ executed by:
 
 ### `private.document_nodes`
 read by:
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::document_storage`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -11992,9 +12012,9 @@ executed by:
 
 ### `private.document_versions`
 read by:
-- (no process): `adapters::document_repo`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12258,7 +12278,6 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -12302,6 +12321,7 @@ read by:
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -14252,11 +14272,13 @@ executed by:
 
 ### `private.upload_sessions`
 read by:
-- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::recall_provenance`
+- process(humaux-gateway): `adapters::document_repo`
 
 written by:
-- (no process): `adapters::document_repo`
+- (no process): `gateway::tests::recall_provenance`
+- process(humaux-gateway): `adapters::document_repo`
 
 executed by:
 
@@ -20352,6 +20374,7 @@ modules naming it:
 why: use-case layer (ports + orchestration) this package wires
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
@@ -20418,6 +20441,7 @@ why: domain ids, errors and value types shared across layers
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
@@ -20459,6 +20483,7 @@ modules naming it:
 why: MCP/HTTP edge protocol types and middleware
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -20594,6 +20619,7 @@ why: HTTP/UDS server framework
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::billing_webhook`
 - `gateway::bootstrap`
@@ -20623,6 +20649,7 @@ modules naming it:
 why: derive (de)serialization for wire/DTO types
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20638,6 +20665,7 @@ modules naming it:
 why: JSON payloads and envelopes
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::billing_webhook`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20694,6 +20722,7 @@ modules naming it:
 why: hex encoding of digests and tokens
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::bootstrap`
 - `gateway::guard`
 - `gateway::mcp_application`
@@ -20708,6 +20737,7 @@ modules naming it:
 why: timestamps (OffsetDateTime, RFC3339)
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -20765,6 +20795,7 @@ modules naming it:
 why: UUID ids (v7) and parsing
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
@@ -20904,6 +20935,7 @@ modules naming it:
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
@@ -24453,9 +24485,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4726` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4731` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4736` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4788` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4793` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4798` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
