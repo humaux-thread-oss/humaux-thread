@@ -175,7 +175,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::distill_repo`
 - reads `control.memberships`
-- reads `control.memory_automation_policies`
 - reads `ops.jobs`
 - reads `ops.outbox`
 - reads `private.events`
@@ -2178,7 +2177,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::distill_repo`
 - reads `control.memberships`
-- reads `control.memory_automation_policies`
 - reads `ops.jobs`
 - reads `ops.outbox`
 - reads `private.events`
@@ -3227,7 +3225,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::distill_repo`
 - reads `control.memberships`
-- reads `control.memory_automation_policies`
 - reads `ops.jobs`
 - reads `ops.outbox`
 - reads `private.events`
@@ -4778,7 +4775,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::distill_repo`
 - reads `control.memberships`
-- reads `control.memory_automation_policies`
 - reads `ops.jobs`
 - reads `ops.outbox`
 - reads `private.events`
@@ -5748,7 +5744,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::distill_repo`
 - reads `control.memberships`
-- reads `control.memory_automation_policies`
 - reads `ops.jobs`
 - reads `ops.outbox`
 - reads `private.events`
@@ -7680,15 +7675,10 @@ executed by:
 ### `control.memory_automation_policies`
 read by:
 - process(cargo-xtask): `adapters::consolidate_repo`
-- process(cargo-xtask): `adapters::distill_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
-- process(humaux-gateway): `adapters::distill_repo`
 - process(humaux-maintenance): `adapters::consolidate_repo`
-- process(humaux-maintenance): `adapters::distill_repo`
 - process(humaux-private-worker): `adapters::consolidate_repo`
-- process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::consolidate_repo`
-- process(humaux-retrieval-worker): `adapters::distill_repo`
 
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
