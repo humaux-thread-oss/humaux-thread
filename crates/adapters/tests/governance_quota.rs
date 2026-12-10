@@ -16,7 +16,7 @@ use humaux_adapters::{
     memory_governance_repo::{
         self as governance, ArchiveRequest, ArchiveResult, CorrectRequest, LifecycleQuota,
         RestoreRequest, RestoreResult, SupersedeRequest,
-        governance_meter::GOVERNANCE_LIFECYCLE_METER,
+        governance_meter::detached_governance_meter_for_mutation,
     },
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo::{self, ReserveResult},
@@ -457,8 +457,8 @@ fn assert_governance_lease_case(
     let fingerprint = governance_ops::fingerprint();
     let finished_audit = governance_ops::audit(auth, op, request_id, false);
     let execute = |handle: &Handle, id, audit| {
-        let quota =
-            LifecycleQuota::metered(commercial_write_quota(), GOVERNANCE_LIFECYCLE_METER, 11);
+        let detached = detached_governance_meter_for_mutation(&handle.runtime);
+        let quota = LifecycleQuota::metered(commercial_write_quota(), &detached, 11);
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
             quota,

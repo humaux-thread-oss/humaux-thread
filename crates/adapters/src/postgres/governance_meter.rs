@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use crate::postgres::RuntimeDbPool;
+
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
 
 use super::{LifecycleLease, LifecycleMeter, LifecycleOperation};
@@ -14,12 +16,16 @@ use crate::{
     quota_reservation_port::QuotaTransaction,
 };
 
-pub const GOVERNANCE_LIFECYCLE_METER: &dyn LifecycleMeter = &CommercialLifecycleMeter;
+pub const GOVERNANCE_LIFECYCLE_METER: &dyn LifecycleMeter = &CommercialLifecycleMeter(None);
 
-struct CommercialLifecycleMeter;
+pub fn detached_governance_meter_for_mutation(pool: &RuntimeDbPool) -> impl LifecycleMeter + '_ {
+    CommercialLifecycleMeter(Some(pool))
+}
+
+struct CommercialLifecycleMeter<'a>(Option<&'a RuntimeDbPool>);
 
 #[async_trait::async_trait]
-impl LifecycleMeter for CommercialLifecycleMeter {
+impl LifecycleMeter for CommercialLifecycleMeter<'_> {
     async fn spend(
         &self,
         txn: &mut QuotaTransaction<'_>,
@@ -36,9 +42,16 @@ impl LifecycleMeter for CommercialLifecycleMeter {
             fingerprint: operation.fingerprint,
             authorization_epoch: operation.authorization_epoch,
         };
-        Ok(meter::spend_candidate_in_txn(txn, auth, identity, ttl)
-            .await?
-            .map(|charge| Box::new(charge) as Box<dyn LifecycleLease>))
+        let charge = if let Some(pool) = self.0 {
+            let mut detached = pool.pool().begin().await.map_err(crate::quota_repo::db_error)?;
+            crate::confirm_token_repo::set_authorization_local(&mut detached, auth).await?;
+            let charge = meter::spend_candidate_in_txn(&mut detached, auth, identity, ttl).await?;
+            detached.commit().await.map_err(crate::quota_repo::db_error)?;
+            charge
+        } else {
+            meter::spend_candidate_in_txn(txn, auth, identity, ttl).await?
+        };
+        Ok(charge.map(|charge| Box::new(charge) as Box<dyn LifecycleLease>))
     }
 }
 
