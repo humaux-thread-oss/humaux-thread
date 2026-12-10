@@ -1,9 +1,15 @@
-//! Depends-on: crates=[humaux-testkit, postgres, uuid]; services=[PostgreSQL(owner) r=[control.quota_windows, ops.usage_journal] w=[control.tenants, control.quota_windows, control.plans, control.plan_versions, control.entitlement_snapshots], PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease], PostgreSQL(role_maintenance) x=[control.seal_quota_lease, control.settle_quota_lease, control.reap_quota_leases]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::tests::support::throwaway_db, humaux-testkit]
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[control.quota_leases, control.quota_windows, ops.usage_journal] w=[control.tenants, control.quota_leases, control.quota_windows, control.plans, control.plan_versions, control.entitlement_snapshots], PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease], PostgreSQL(role_maintenance) x=[control.seal_quota_lease, control.settle_quota_lease, control.reap_quota_leases]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::meter, adapters::postgres, adapters::tests::support::throwaway_db, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Spec: G-M04-2..7
 
+use humaux_adapters::{meter, postgres::RuntimeDbPool};
+use humaux_domain::{
+    identity::{AuthorizationScope, BoundedSet, PrincipalId},
+    ids::TenantId,
+};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, GenericClient, NoTls, error::SqlState};
+use sqlx::{Connection, PgConnection};
 use std::{sync::Barrier, thread};
 use uuid::Uuid;
 
@@ -249,6 +255,15 @@ fn closed_and_wrong_window_spends_cannot_charge() {
                     &[&ledger.tenant, &lease],
                 )
                 .unwrap();
+            let latest_fence = gateway.query_one(
+            "SELECT event_id FROM control.spend_quota_lease($1,$2,$3,2,date_trunc('day',now())-interval '1 day',0,$4,'memory.create',$5,0,$6)",
+            &[&ledger.tenant, &lease, &ledger.boot, &Uuid::new_v4(), &ledger.principal, &"a".repeat(64)],
+        );
+            assert_eq!(
+                latest_fence.unwrap_err().code(),
+                Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+                "G-M04-3: even the new fence cannot admit a spend on a sealed lease"
+            );
             let closed = ledger.spend(&mut gateway, lease, 0, Uuid::new_v4());
             assert_eq!(
                 closed.unwrap_err().code(),
@@ -327,6 +342,170 @@ fn retries_rollbacks_and_gapped_settlement_preserve_counts() {
                 .get(0);
             assert_eq!(reaped, 1);
             assert_eq!(ledger.window(), (0, 1, 1));
+        },
+    );
+}
+#[test]
+fn adapter_business_rollback_discards_journal() {
+    run_db_fixture::<Fixture, _>(
+        "adapter_business_rollback_discards_journal",
+        |mut ledger| {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                let auth = AuthorizationScope::new(
+                    TenantId(ledger.tenant),
+                    PrincipalId(ledger.principal),
+                    None,
+                    BoundedSet::new([]).unwrap(),
+                );
+                let dsn = ledger.db.dsn();
+                let separator = if dsn.contains('?') { '&' } else { '?' };
+                let gateway_dsn = format!("{dsn}{separator}options=-c%20role%3Drole_gateway");
+                let pool = RuntimeDbPool::connect(&gateway_dsn).await.unwrap();
+                let lease = meter::claim(
+                    &pool,
+                    &auth,
+                    Uuid::new_v4(),
+                    ledger.boot,
+                    ledger.plan_version,
+                    std::time::Duration::from_secs(60),
+                )
+                .await
+                .unwrap();
+                let mut conn = PgConnection::connect(&gateway_dsn).await.unwrap();
+                sqlx::query("CREATE TEMP TABLE m04_business_effect (result text)")
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                let mut business = conn.begin().await.unwrap();
+                sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+                    .bind(ledger.tenant.to_string())
+                    .execute(&mut *business)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO m04_business_effect VALUES ('synthetic')")
+                    .execute(&mut *business)
+                    .await
+                    .unwrap();
+                let result = meter::spend_in_txn(
+                    &mut business,
+                    &auth,
+                    &lease.slot(0).unwrap(),
+                    meter::OperationIdentity {
+                        id: Uuid::new_v4(),
+                        name: "memory.create",
+                        fingerprint: &"a".repeat(64),
+                        authorization_epoch: 0,
+                    },
+                    meter::ChargeClass::Ordinary,
+                )
+                .await
+                .unwrap();
+                assert!(matches!(result, meter::SpendResult::Inserted(_)));
+                business.rollback().await.unwrap();
+                let business_rows: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM m04_business_effect")
+                        .fetch_one(&mut conn)
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    business_rows, 0,
+                    "the synthetic business effect rolled back"
+                );
+            });
+            assert_eq!(
+                ledger.window(),
+                (4, 0, 0),
+                "G-M04-6: adapter journal shares the business rollback"
+            );
+        },
+    );
+}
+
+#[test]
+fn seal_waits_for_an_in_flight_spend_before_settling() {
+    run_db_fixture::<Fixture, _>(
+        "seal_waits_for_an_in_flight_spend_before_settling",
+        |mut ledger| {
+            let lease = Uuid::new_v4();
+            let mut gateway = ledger.role("role_gateway");
+            let mut maintenance = ledger.role("role_maintenance");
+            ledger.claim(&mut gateway, lease);
+            let mut pending = gateway.transaction().unwrap();
+            assert!(
+                ledger
+                    .spend(&mut pending, lease, 0, Uuid::new_v4())
+                    .unwrap()
+                    .1
+            );
+            let mut seal = maintenance.transaction().unwrap();
+            seal.batch_execute("SET LOCAL lock_timeout='100ms'")
+                .unwrap();
+            let attempted = seal.query_one(
+                "SELECT control.seal_quota_lease($1,$2)",
+                &[&ledger.tenant, &lease],
+            );
+            assert_eq!(
+                attempted.unwrap_err().code(),
+                Some(&SqlState::LOCK_NOT_AVAILABLE)
+            );
+            seal.rollback().unwrap();
+            pending.commit().unwrap();
+            maintenance
+                .query_one(
+                    "SELECT control.seal_quota_lease($1,$2)",
+                    &[&ledger.tenant, &lease],
+                )
+                .unwrap();
+            assert_eq!(ledger.settle(&mut maintenance, lease), 1);
+            assert_eq!(ledger.window(), (0, 1, 1));
+        },
+    );
+}
+
+#[test]
+fn expiry_reaps_only_via_fencing_and_count_settlement() {
+    run_db_fixture::<Fixture, _>(
+        "expiry_reaps_only_via_fencing_and_count_settlement",
+        |mut ledger| {
+            let lease = Uuid::new_v4();
+            let mut gateway = ledger.role("role_gateway");
+            let mut maintenance = ledger.role("role_maintenance");
+            ledger.claim(&mut gateway, lease);
+            assert!(
+                ledger
+                    .spend(&mut gateway, lease, 2, Uuid::new_v4())
+                    .unwrap()
+                    .1
+            );
+            let changed = ledger.admin.execute("UPDATE control.quota_leases SET expires_at=clock_timestamp() WHERE lease_id=$1",&[&lease]).unwrap();
+            assert_eq!(changed, 1);
+            let expired = ledger.spend(&mut gateway, lease, 0, Uuid::new_v4());
+            assert_eq!(
+                expired.unwrap_err().code(),
+                Some(&SqlState::T_R_SERIALIZATION_FAILURE)
+            );
+            assert_eq!(ledger.window(), (4, 0, 1));
+            let reaped: i64 = maintenance
+                .query_one("SELECT control.reap_quota_leases($1,1)", &[&ledger.tenant])
+                .unwrap()
+                .get(0);
+            assert_eq!(reaped, 1);
+            assert_eq!(ledger.window(), (0, 1, 1));
+            let state = ledger
+                .admin
+                .query_one(
+                    "SELECT state, fence_generation FROM control.quota_leases WHERE lease_id=$1",
+                    &[&lease],
+                )
+                .unwrap();
+            assert_eq!(state.get::<_, &str>(0), "SETTLED");
+            assert_eq!(state.get::<_, i64>(1), 2);
+            let duplicate: i64 = maintenance
+                .query_one("SELECT control.reap_quota_leases($1,1)", &[&ledger.tenant])
+                .unwrap()
+                .get(0);
+            assert_eq!(duplicate, 0);
         },
     );
 }

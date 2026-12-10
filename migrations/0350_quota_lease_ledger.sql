@@ -71,7 +71,8 @@ BEGIN
     IF to_regclass(format('ops.%I',v_name)) IS NULL THEN
       EXECUTE format(
         'CREATE TABLE ops.%I PARTITION OF ops.usage_journal FOR VALUES FROM (%L) TO (%L)',
-        v_name, v_day::text || ' 00:00:00+00', (v_day+1)::text || ' 00:00:00+00'
+        v_name, to_char(v_day,'YYYY-MM-DD') || ' 00:00:00+00',
+        to_char(v_day+1,'YYYY-MM-DD') || ' 00:00:00+00'
       );
       EXECUTE format('ALTER TABLE ops.%I ENABLE ROW LEVEL SECURITY', v_name);
       EXECUTE format('ALTER TABLE ops.%I FORCE ROW LEVEL SECURITY', v_name);
@@ -107,7 +108,9 @@ DECLARE
   v_now timestamptz;
 BEGIN
   PERFORM control.assert_quota_lease_scope(p_tenant);
-  IF p_lease IS NULL OR p_boot IS NULL OR p_ttl_ms IS NULL OR p_ttl_ms <= 0
+  IF p_lease IS NULL OR p_lease = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_boot IS NULL OR p_boot = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_ttl_ms IS NULL OR p_ttl_ms <= 0
      OR p_plan_version IS NULL THEN
     RAISE EXCEPTION 'invalid quota lease claim' USING ERRCODE = '22023';
   END IF;
@@ -126,11 +129,11 @@ BEGIN
   -- Plan data sizes the block; only the issued immutable window authorizes capacity.
   SELECT lease_block INTO v_block FROM control.plan_versions
     WHERE plan_version_id=p_plan_version AND valid_from <= clock_timestamp();
-  IF NOT FOUND OR NOT EXISTS (SELECT FROM control.entitlement_snapshots
-                              WHERE tenant_id=p_tenant AND effective ? v_key) THEN
-    RETURN;
-  END IF;
+  IF NOT FOUND THEN RETURN; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('quota-window:' || p_tenant || ':' || v_key, 0));
+  PERFORM 1 FROM control.entitlement_snapshots
+    WHERE tenant_id=p_tenant AND effective ? v_key FOR SHARE;
+  IF NOT FOUND THEN RETURN; END IF;
   v_now := clock_timestamp();
   BEGIN
     SELECT * INTO STRICT v_window FROM control.quota_windows
@@ -172,7 +175,9 @@ BEGIN
   PERFORM control.assert_quota_lease_scope(p_tenant);
   IF p_lease IS NULL OR p_boot IS NULL OR p_fence IS NULL OR p_fence <= 0
      OR p_window IS NULL OR NOT isfinite(p_window) OR p_slot IS NULL OR p_slot < 0
-     OR p_operation_id IS NULL OR p_principal IS NULL OR p_epoch IS NULL OR p_epoch < 0
+     OR p_operation_id IS NULL OR p_operation_id = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_principal IS NULL OR p_principal = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_epoch IS NULL OR p_epoch < 0
      OR p_operation IS NULL OR p_operation !~ '^[a-z][a-z0-9_.]{0,95}$'
      OR p_fingerprint IS NULL OR p_fingerprint !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'invalid quota lease spend' USING ERRCODE = '22023';
