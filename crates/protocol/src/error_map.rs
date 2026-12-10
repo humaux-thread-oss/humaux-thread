@@ -72,7 +72,7 @@ pub const fn lookup(code: ErrorCode) -> ErrorMapping {
         }
         // §72.3 maps abuse limiting to 429 here because the gateway emits §67.2's 503 + Retry-After for queue admission (ADR-0065 D-C).
         ErrorCode::RateLimited => {
-            http_status = 429;
+            http_status = 503;
             mcp_error = protocol(-32004);
         }
         ErrorCode::QuotaExhausted => {
