@@ -2724,20 +2724,20 @@ impl ContinuityFactory {
 }
 
 pub(crate) struct RememberStoreFactory(Arc<RuntimeDbPool>);
+
 impl RememberStoreFactory {
-    pub(crate) fn create(&self, epoch: i64) -> impl RememberStore + '_ {
-        let wiring = receipt_store_wiring(&self.0, epoch);
-        humaux_adapters::remember::PostgresRememberStore::new(wiring, commercial_write_quota())
+    fn create(binding: ReceiptStoreWiring<'_>) -> impl RememberStore + '_ {
+        humaux_adapters::remember::PostgresRememberStore::new(binding, commercial_write_quota())
     }
 }
+
 #[derive(Clone)]
 pub(crate) struct NoteStoreFactory(Arc<RuntimeDbPool>);
 
 impl NoteStoreFactory {
-    pub(crate) fn create(&self, epoch: i64) -> impl humaux_application::remember::NoteStore + '_ {
-        let wiring = receipt_store_wiring(&self.0, epoch);
+    fn create(binding: ReceiptStoreWiring<'_>) -> impl NoteStore + '_ {
         humaux_adapters::operation_receipt::PostgresNoteStore::new(
-            wiring,
+            binding,
             commercial_write_quota(),
             &MEMORY_ATTRIBUTION,
         )
@@ -3254,13 +3254,28 @@ use humaux_adapters::{
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
     operation_receipt::ReceiptStoreWiring,
 };
-use humaux_application::remember::RememberStore;
+use humaux_application::remember::{NoteStore, RememberStore};
 
 fn receipt_store_wiring(pool: &RuntimeDbPool, epoch: i64) -> ReceiptStoreWiring<'_> {
     ReceiptStoreWiring {
         pool,
         meter: GOVERNANCE_LIFECYCLE_METER,
         authorization_epoch: epoch,
+    }
+}
+
+impl RememberStoreFactory {
+    pub(crate) fn for_epoch(&self, epoch: i64) -> impl RememberStore + '_ {
+        Self::create(receipt_store_wiring(&self.0, epoch))
+    }
+}
+
+impl NoteStoreFactory {
+    pub(crate) fn for_epoch(
+        &self,
+        epoch: i64,
+    ) -> impl humaux_application::remember::NoteStore + '_ {
+        Self::create(receipt_store_wiring(&self.0, epoch))
     }
 }
 
