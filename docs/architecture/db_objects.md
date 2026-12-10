@@ -5452,6 +5452,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11392,6 +11393,7 @@ read by:
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
