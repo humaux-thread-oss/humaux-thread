@@ -1,8 +1,8 @@
 //! `adapters::tests::support::operation_receipt_fixture` — Shared, isolated §34.0.1 PostgreSQL fixture for adapter
 //!   and gateway integration tests.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio];
-//!   services=[PostgreSQL(owner) r=[control.plans, control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_grants, control.entitlement_snapshots, control.plans, control.plan_versions, control.quota_leases, ops.usage_journal,
-//!   control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows,
+//!   services=[PostgreSQL(owner) r=[control.plans, control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_grants, control.entitlement_snapshots, control.erasure_retirement_proofs, control.plans, control.plan_versions, control.quota_leases, ops.usage_journal,
+//!   control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.recovered_operation_keys, control.recovered_usage_keys,
 //!   control.tenants, control.usage_reservations, control.users, control.workspace_memberships,
 //!   control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, ops.retrieval_query_log, ops.selection_snapshot_items,
 //!   ops.selection_snapshots,
@@ -10,7 +10,7 @@
 //!   private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.events,
 //!   private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points,
 //!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements]
-//!   x=[control.check_operation_receipt], PostgreSQL(role_gateway), PostgreSQL(role_maintenance)];
+//!   x=[control.check_operation_receipt, control.write_entitlement_snapshot], PostgreSQL(role_gateway), PostgreSQL(role_maintenance)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres,
 //!   adapters::quota_repo, adapters::tests::support::token_keys, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [adapters::tests::applicability, adapters::tests::auth_scope_rls, adapters::tests::candidates, adapters::tests::coord_task_project, adapters::tests::dedup, adapters::tests::evidence_sources_dedupe, adapters::tests::evidence_task_runs, adapters::tests::forget_confirm, adapters::tests::forget_race, adapters::tests::freshness, adapters::tests::governance_quota, adapters::tests::membership_lifecycle, adapters::tests::memory_attribution, adapters::tests::note_history, adapters::tests::note_put, adapters::tests::note_reads, adapters::tests::note_replace, adapters::tests::note_text_once, adapters::tests::operation_receipts, adapters::tests::read_gate_closure, gateway::mcp_application, gateway::tests::continuity_get, gateway::tests::coordinate_task, gateway::tests::cross_tenant_canary, gateway::tests::mcp_forget, gateway::tests::mcp_gateway, gateway::tests::memory_get_frontier, gateway::tests::read_decoupling, gateway::tests::recall_provenance, gateway::tests::route_cache, gateway::tests::semantic_recall_wiring, gateway::tests::support::semantic_recall_startup, private-worker::tests::distill_semantic_atomicity, private-worker::tests::m29_attribution_e2e]
@@ -112,6 +112,42 @@ pub struct Fixture;
 
 pub fn pin_fixture_plan_key(tenant: Uuid) -> String {
     format!("pin_{}", &tenant.simple().to_string()[..28])
+}
+
+pub fn seed_receipt_lease_plan(handle: &mut Handle, block: i32) -> Uuid {
+    // dep: PostgreSQL(owner) — seed a published plan and explicit provenance for this synthetic tenant.
+    let mut txn = handle.admin.transaction().expect("pin provenance setup");
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true)",
+        &[&handle.tenant_id.to_string()],
+    )
+    .expect("fixture tenant scope");
+    let plan: Uuid = txn.query_one(
+        "WITH plan AS (INSERT INTO control.plans(plan_key) VALUES($1) RETURNING plan_id)
+         INSERT INTO control.plan_versions
+           (plan_id,version,price_cents,billing_interval,entitlement_template,lease_block,valid_from)
+         SELECT plan_id,1,0,'month','{}',$2,clock_timestamp() FROM plan RETURNING plan_version_id",
+        &[&pin_fixture_plan_key(handle.tenant_id), &block],
+    ).expect("published synthetic version").get(0);
+    let grant: Uuid = txn
+        .query_one(
+            "INSERT INTO control.entitlement_grants
+             (tenant_id,source,source_ref_id,feature,value,bmo_plan_version_id)
+         SELECT tenant_id,'PLAN',$2,'mcp.billable_operations.per_period',
+           effective->'mcp.billable_operations.per_period',$2
+         FROM control.entitlement_snapshots WHERE tenant_id=$1 RETURNING grant_id",
+            &[&handle.tenant_id, &plan],
+        )
+        .expect("explicit BMO grant provenance")
+        .get(0);
+    txn.query_one(
+        "SELECT control.write_entitlement_snapshot(tenant_id,effective,ARRAY[$2::uuid],clock_timestamp())
+           FROM control.entitlement_snapshots WHERE tenant_id=$1",
+        &[&handle.tenant_id, &grant],
+    )
+    .expect("project the selected plan without changing the issued window");
+    txn.commit().expect("seed plan provenance");
+    plan
 }
 
 fn setup_failed<T>(_: T) -> DbFixtureSkipReason {
@@ -440,6 +476,9 @@ impl Drop for Handle {
                 &[&self.tenant_id],
             )?;
             for statement in [
+                "DELETE FROM control.erasure_retirement_proofs WHERE tenant_id=$1",
+                "DELETE FROM control.recovered_operation_keys WHERE tenant_id=$1",
+                "DELETE FROM control.recovered_usage_keys WHERE tenant_id=$1",
                 "DELETE FROM control.audit_events WHERE tenant_id=$1",
                 "DELETE FROM ops.usage_journal WHERE tenant_id=$1",
                 "DELETE FROM control.quota_leases WHERE tenant_id=$1",

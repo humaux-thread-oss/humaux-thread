@@ -731,10 +731,10 @@ impl GatewayMcpApplication {
                         mood_half_life,
                     )
                 },
-                async move |authorization, request| {
+                async move |admitted, request| {
                     accept_remember(
                         &self.remember_store.create(),
-                        authorization,
+                        admitted.authorization(),
                         request,
                         // T04c and ADR-0078 D-D A1: the receipt transaction verifies the run and project before writing.
                         wire.task_run,
@@ -841,8 +841,14 @@ impl GatewayMcpApplication {
                         mood_half_life,
                     )
                 },
-                async move |authorization, request| {
-                    put_note(&self.note_store.create(), authorization, request, wire.note).await
+                async move |admitted, request| {
+                    put_note(
+                        &self.note_store.create(),
+                        admitted.authorization(),
+                        request,
+                        wire.note,
+                    )
+                    .await
                 },
             )
             .await
