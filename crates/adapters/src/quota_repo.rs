@@ -4,7 +4,7 @@
 //!   control.reap_quota_reservations, control.reap_quota_leases, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
 //!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo,
+//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo, adapters::meter,
 //!   adapters::postgres, gateway::bootstrap,
 //!   maintenance::bootstrap, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
@@ -484,6 +484,7 @@ impl QuotaSweepPort for PgQuotaSweep<'_> {
 
     async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i64, ErrorCode> {
         let reservations = reap_expired(self.0, tenant, limit).await?;
+        // dep: PostgreSQL(role_maintenance) — release the legacy window locks before reaping leases.
         let mut txn = self.0.pool().begin().await.map_err(db_error)?;
         bind_tenant(&mut txn, tenant, None).await?;
         let leases: i64 = sqlx::query_scalar("SELECT control.reap_quota_leases($1, $2)")

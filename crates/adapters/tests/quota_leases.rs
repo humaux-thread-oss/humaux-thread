@@ -1,6 +1,8 @@
+//! `adapters::tests::quota_leases` — fault-sensitive lease and journal witnesses.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[control.quota_leases, control.quota_windows, ops.usage_journal] w=[control.tenants, control.quota_leases, control.quota_windows, control.plans, control.plan_versions, control.entitlement_snapshots], PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease], PostgreSQL(role_maintenance) x=[control.seal_quota_lease, control.settle_quota_lease, control.reap_quota_leases]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::meter, adapters::postgres, adapters::tests::support::throwaway_db, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
-//! Spec: G-M04-2..7
+//! Invariants: [every case has an isolated migrated database; aggregate row counts use owner readback]
+//! Spec: Baseline §72.2.1; §79.2
 
 use humaux_adapters::{meter, postgres::RuntimeDbPool};
 use humaux_domain::{
@@ -32,6 +34,7 @@ impl DbIntegrationFixture for Fixture {
 
     fn isolate() -> Result<Ledger, DbFixtureSkipReason> {
         let db = throwaway_db::create("m04_leases")?;
+        // dep: PostgreSQL(owner) — seed and inspect the throwaway ledger.
         let admin = Client::connect(&db.dsn(), NoTls)
             .map_err(|err| DbFixtureSkipReason::ConnectFailed(err.to_string()))?;
         let mut ledger = Ledger {
@@ -74,7 +77,9 @@ impl Ledger {
     }
 
     fn role(&self, role: &str) -> Client {
+        // dep: PostgreSQL(owner) — isolated role switching for the real door ACLs.
         let mut client = Client::connect(&self.db.dsn(), NoTls).unwrap();
+        // dep: PostgreSQL(role_gateway), PostgreSQL(role_maintenance) — no owner access in the door checks.
         client
             .batch_execute(&format!("SET ROLE {role}; SET statement_timeout='6s'"))
             .unwrap();
@@ -372,11 +377,13 @@ fn adapter_business_rollback_discards_journal() {
                 )
                 .await
                 .unwrap();
+                // dep: PostgreSQL(role_gateway) — compose a synthetic business write with the spend door.
                 let mut conn = PgConnection::connect(&gateway_dsn).await.unwrap();
                 sqlx::query("CREATE TEMP TABLE m04_business_effect (result text)")
                     .execute(&mut conn)
                     .await
                     .unwrap();
+                // dep: PostgreSQL(role_gateway) — exercise rollback of the production transaction boundary.
                 let mut business = conn.begin().await.unwrap();
                 sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
                     .bind(ledger.tenant.to_string())

@@ -1,6 +1,8 @@
+//! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
 //! Depends-on: crates=[humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
 //! Called-by: [tests]
-//! Spec: M04 D5; G-M04-2..7
+//! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
+//! Spec: Baseline §72.2.1
 
 use std::time::Duration;
 
@@ -71,6 +73,7 @@ pub async fn claim(
         return Err(ErrorCode::InvalidInput);
     }
     let ttl = i32::try_from(ttl.as_millis()).map_err(|_| ErrorCode::InvalidInput)?;
+    // dep: PostgreSQL(role_gateway) — claim commits the reserved block before its slots are used.
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
     let row = sqlx::query(
