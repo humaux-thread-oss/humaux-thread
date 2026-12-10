@@ -6,7 +6,7 @@
 //!   creator's idempotence and its closed --months-ahead range, the daemon's horizon value per missed month, and the
 //!   table_key closed set against the Rust enum.
 //! Depends-on: crates=[humaux-adapters, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner)
-//!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
+//!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox, ops.usage_journal] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
 //!   control.tenants,
 //!   ops.maintenance_receipts, ops.model_call_ledger, ops.retrieval_provider_budget_reservations, ops.stage_runs,
 //!   ops.distill_calls, ops.jobs, ops.outbox, private.contribution_executions, private.evidence_objects] x=[control.partition_create_month, control.partition_drop,
