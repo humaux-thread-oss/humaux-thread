@@ -3805,7 +3805,7 @@ impl NoteReplaceLeg {
             None,
         )?;
         replace_note(
-            &self.store.create(request.authorization_epoch()),
+            &self.store.for_epoch(request.authorization_epoch()),
             request.authorization(),
             AtomicRememberRequest {
                 request_id: request.request_id(),
