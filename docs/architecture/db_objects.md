@@ -1072,6 +1072,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - process(cargo-xtask): `adapters::meter`
 - process(humaux-gateway): `adapters::meter`
@@ -2331,6 +2332,24 @@ written by:
 
 executed by:
 
+### `control.finish_memory_get_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
 ### `control.guard_anonymous_claim_trust_authority_append_only`
 - kind: function
 - owner: role_migration_owner
@@ -2410,6 +2429,40 @@ read by:
 written by:
 
 executed by:
+
+### `control.guard_memory_get_terminal_audit`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `control.hold_memory_get_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 
 ### `control.identity_connections`
 - kind: table
@@ -2511,6 +2564,22 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.lock_memory_get_request`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `control.login_challenge_claim`
 - kind: function (SECURITY DEFINER)
@@ -2925,6 +2994,33 @@ grants (runtime roles):
 read by:
 
 written by:
+
+executed by:
+
+### `control.memory_get_lease_slots`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, lease_id, window_start -> control.quota_leases (NOT NULL)
+
+read by:
+
+written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 
@@ -4682,6 +4778,24 @@ executed by:
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 
+### `control.read_memory_get_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
 ### `control.reap_quota_leases`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -5834,6 +5948,22 @@ executed by:
 - RLS: —
 - FORCE: —
 - created in: 0356_memory_get_request_exclusion
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `control.require_memory_get_slot_audit`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0357_memory_get_lease_slots
 
 grants (runtime roles):
 - role_migration_owner: EXECUTE
