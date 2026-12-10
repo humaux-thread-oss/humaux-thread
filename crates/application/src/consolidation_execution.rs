@@ -35,10 +35,7 @@ pub struct MaterializedInput {
     pub evidence_id: EvidenceId,
 }
 
-/// Outcome of [`ConsolidationStore::publish_rollup`] — the three terminal `ConsolidationRunState`s it can reach
-/// (`SUCCEEDED` / `SUCCEEDED_NO_OUTPUT` / `STALE_INPUT`; `FAILED` is the caller's to set on an
-/// inference error, before ever calling this function), plus `LostLease`, which reaches NO
-/// terminal state because the whole transaction rolled back.
+/// Outcome of a consolidation dispatch, including policy skips before run creation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishOutcome {
     /// A rollup and its source closure committed.
@@ -48,6 +45,8 @@ pub enum PublishOutcome {
     },
     /// The run had no eligible source output.
     NoOutput,
+    /// The domain owner has no positive BYOK budget.
+    SkipBudget,
     /// The input snapshot changed before publication.
     StaleInput,
     /// The caller passed a lease fence and the job it names was already
@@ -55,6 +54,16 @@ pub enum PublishOutcome {
     /// closure rows, the ticket and the run's terminal status all rolled back with the fence
     /// check, so the worker that now holds the job publishes the one and only rollup.
     LostLease,
+}
+
+/// The scheduled worker's route lookup and BYOK budget check.
+pub enum ConsolidationDispatchRoute {
+    /// No current binding for the reasoning domain.
+    Missing,
+    /// A binding exists but the owner's BYOK budget is unset or non-positive.
+    SkipBudget,
+    /// The binding can enter the existing private inference path.
+    Bound(ReasoningRouteBindingId, ReasoningRouteBindingVersion),
 }
 
 /// The consolidation snapshot, run state and atomic rollup publication (§11.7–§11.9).
@@ -105,12 +114,12 @@ pub trait ConsolidationStore: Sync {
         fence: Option<&Self::Lease<'_>>,
     ) -> Result<PublishOutcome, Self::Error>;
 
-    /// Look up the admitted binding for this tenant and private reasoning domain.
+    /// Check the current binding and owner's policy before starting a run.
     async fn resolve_binding(
         &self,
         tenant_id: Uuid,
         domain_id: Uuid,
-    ) -> Result<Option<(ReasoningRouteBindingId, ReasoningRouteBindingVersion)>, Self::Error>;
+    ) -> Result<ConsolidationDispatchRoute, Self::Error>;
 
     /// Preserve the terminal class of a storage failure for dispatch metrics.
     fn error_class(error: &Self::Error) -> ErrorCode;
@@ -476,6 +485,13 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
                 report.no_output += 1;
                 JobOutcome::Done
             }
+            Ok(PublishOutcome::SkipBudget) => {
+                eprintln!(
+                    "humaux-consolidation-worker: job {} (tenant {}) outcome=SKIP_BUDGET",
+                    job.job_id, job.tenant_id
+                );
+                JobOutcome::Done
+            }
             // §11.7: a stale run publishes nothing and the next run redoes it — that is a
             // release, not a completion.
             Ok(PublishOutcome::StaleInput) => {
@@ -596,13 +612,19 @@ async fn run_claimed_job<P: PrivateReasoningPort, S: ConsolidationJobPort + Roll
     // `consolidate_repo::resolve_consolidate_binding` calls this condition "environmental
     // (retryable)" itself: the tenant simply has no admitted route yet. It is NOT a defect of
     // this job, so it gets its own error class and never reaches `retry_or_park`.
-    let (binding_id, binding_version) = store
+    let (binding_id, binding_version) = match store
         .resolve_binding(job.tenant_id, reasoning_domain_id)
         .await
         .map_err(RunOnceError::Repo)?
-        .ok_or(RunOnceError::NotReady(
-            "no admitted PRIVATE_CONSOLIDATE route binding for this tenant/domain",
-        ))?;
+    {
+        ConsolidationDispatchRoute::Bound(id, version) => (id, version),
+        ConsolidationDispatchRoute::SkipBudget => return Ok(PublishOutcome::SkipBudget),
+        ConsolidationDispatchRoute::Missing => {
+            return Err(RunOnceError::NotReady(
+                "no admitted PRIVATE_CONSOLIDATE route binding for this tenant/domain",
+            ));
+        }
+    };
     let tenant_id = job.tenant_id;
     run_once_bound(
         store,

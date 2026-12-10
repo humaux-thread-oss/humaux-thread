@@ -373,7 +373,6 @@ fn seed_tenant(
         )?
         .get(0);
     if with_binding {
-        set_budget(admin, tenant_id, user_id, Some(1_000_000))?;
         seed_route_binding(admin, tenant_id, user_id, reasoning_domain_id, label)?;
     }
     let evidence_id: Uuid = admin
@@ -422,6 +421,7 @@ fn seed_route_binding(
     reasoning_domain_id: Uuid,
     label: &str,
 ) -> Result<(), postgres::Error> {
+    set_budget(admin, tenant_id, user_id, Some(1_000_000))?;
     let profile_id = seed_reasoning_profile(admin, tenant_id, user_id, label)?;
     let route_policy_id: Uuid = admin
         .query_one(
