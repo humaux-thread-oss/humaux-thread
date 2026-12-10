@@ -1958,18 +1958,14 @@ impl<'a> PostgresLifecycleStore<'a> {
         pool: &'a RuntimeDbPool,
         quota: &'a dyn QuotaReservationPort,
         attribution: &'a dyn memory_repo::MemoryAttribution,
+        authorization_epoch: i64,
     ) -> Self {
         Self {
             pool,
             quota,
-            lease_epoch: None,
+            lease_epoch: Some(authorization_epoch),
             attribution,
         }
-    }
-
-    pub fn with_lease_authorization_epoch(mut self, epoch: i64) -> Self {
-        self.lease_epoch = Some(epoch);
-        self
     }
 
     fn quota_for_write(&self) -> LifecycleWriteQuota<'_> {

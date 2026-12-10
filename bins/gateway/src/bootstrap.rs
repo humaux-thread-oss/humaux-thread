@@ -2977,11 +2977,13 @@ pub(crate) fn confirmation_note_port(pool: Arc<RuntimeDbPool>) -> Arc<dyn Confir
 /// Assemble the existing atomic PG lifecycle implementation (§36).
 pub fn lifecycle_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
-) -> humaux_adapters::memory_governance_repo::PostgresLifecycleStore<'_> {
+    authorization_epoch: i64,
+) -> impl humaux_application::lifecycle_execution::LifecycleStore + '_ {
     humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new(
         pool,
         commercial_write_quota(),
         &MEMORY_ATTRIBUTION,
+        authorization_epoch,
     )
 }
 
@@ -3118,7 +3120,7 @@ impl ContextRecallReadWiring {
         &self,
         authorization_epoch: i64,
     ) -> impl humaux_application::lifecycle_execution::LifecycleStore + '_ {
-        lifecycle_store(&self.pool).with_lease_authorization_epoch(authorization_epoch)
+        lifecycle_store(&self.pool, authorization_epoch)
     }
 
     pub fn deletion(&self) -> impl humaux_application::forget::DeletionStore + '_ {
