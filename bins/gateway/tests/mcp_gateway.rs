@@ -20717,11 +20717,11 @@ fn seed_pin_lease_provenance(handle: &mut Handle) -> Uuid {
     )
     .expect("fixture tenant scope");
     let plan: Uuid = txn.query_one(
-        "WITH plan AS (INSERT INTO control.plans(plan_key) VALUES('pin_lease_fixture') RETURNING plan_id)
+        "WITH plan AS (INSERT INTO control.plans(plan_key) VALUES($1) RETURNING plan_id)
          INSERT INTO control.plan_versions
            (plan_id,version,price_cents,billing_interval,entitlement_template,lease_block,valid_from)
          SELECT plan_id,1,0,'month','{}',8,clock_timestamp() FROM plan RETURNING plan_version_id",
-        &[],
+        &[&format!("pin_lease_fixture_{}", handle.tenant_id.simple())],
     ).expect("published synthetic version").get(0);
     let grant: Uuid = txn
         .query_one(

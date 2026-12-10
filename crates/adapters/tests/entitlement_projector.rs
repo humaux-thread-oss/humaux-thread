@@ -402,7 +402,7 @@ fn grant_source_enum_matches_the_check() {
             .query_one(
                 "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
                   WHERE conrelid = 'control.entitlement_grants'::regclass AND contype = 'c' \
-                    AND pg_get_constraintdef(oid) LIKE '%source%'",
+                    AND conname = 'entitlement_grants_source_check'",
                 &[],
             )
             .expect("the source CHECK")
