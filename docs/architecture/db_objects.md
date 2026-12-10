@@ -3021,6 +3021,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::operation_receipts`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
