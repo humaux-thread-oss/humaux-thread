@@ -361,6 +361,12 @@ owner = "M20"
 basis = "map:514; D1 principle"
 reason = "operator role grant whose default is off; the operator re-grants after a restore"
 
+["control.memory_get_lease_slots"]
+class = "EXCLUDED"
+owner = "M04"
+basis = "0357; D1 principle"
+reason = "Live metering state bound to a gateway boot, quota lease slot and active window; excluded from knowledge export and restore"
+
 ["control.quota_leases"]
 class = "EXCLUDED"
 owner = "M04"
