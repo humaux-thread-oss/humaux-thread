@@ -860,6 +860,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.provider_billing_instruments`
 - reads `control.provider_endpoints`
 - reads `control.public_moderator_grants`
+- reads `control.quota_leases`
 - reads `control.quota_windows`
 - reads `control.reasoning_credential_bindings`
 - reads `control.reasoning_profiles`
@@ -924,6 +925,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.stage_runs`
 - reads `ops.stage_runs_default`
 - reads `ops.stage_runs_p209901`
+- reads `ops.usage_journal`
 - reads `ops.wal_archive_failures`
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
@@ -4154,6 +4156,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.provider_billing_instruments`
 - reads `control.provider_endpoints`
 - reads `control.public_moderator_grants`
+- reads `control.quota_leases`
 - reads `control.quota_windows`
 - reads `control.reasoning_credential_bindings`
 - reads `control.reasoning_profiles`
@@ -4218,6 +4221,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.stage_runs`
 - reads `ops.stage_runs_default`
 - reads `ops.stage_runs_p209901`
+- reads `ops.usage_journal`
 - reads `ops.wal_archive_failures`
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
@@ -8468,6 +8472,8 @@ executed by:
 ### `control.quota_leases`
 read by:
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::quota_leases`
@@ -11476,8 +11482,11 @@ executed by:
 ### `ops.usage_journal`
 read by:
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::quota_leases`
 
 executed by:
 
