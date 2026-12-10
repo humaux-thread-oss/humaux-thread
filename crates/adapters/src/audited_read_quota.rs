@@ -1,6 +1,6 @@
 //! `adapters::audited_read_quota` — PG binding for the commercial read port and its §77 audit envelope.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway)]; env=[]; modules=[adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
-//! Called-by: [gateway::bootstrap]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [commits each quota transition and its quota audit in one transaction]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 

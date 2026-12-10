@@ -1,11 +1,11 @@
 //! `adapters::tests::operation_receipts` — §34.0.1 actual PostgreSQL acceptance for atomic `remember.put` operation
 //!   receipts.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log],
-//!   PostgreSQL(owner) r=[control.quota_leases, ops.usage_journal] w=[ops.usage_journal]];
-//!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember,
-//!   adapters::tests::support::operation_receipt_fixture, domain::audit, domain::error, domain::evidence,
+//!   PostgreSQL(owner) r=[control.audit_events, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
+//!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
+//!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every runtime write uses a real role_gateway login; the owner connection only seeds and removes this
@@ -25,13 +25,17 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
+    audited_read_quota::PostgresReadQuota,
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
+    meter::{self, ChargeClass, Lease, OperationIdentity, SpendResult},
     operation_receipt::{self, AtomicRememberRequest},
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,
     quota_reservation_port::QuotaReservationPort,
     remember::RememberCommand,
+    request_guard_repo::{AuditTenant, audit_event_insert},
 };
+use humaux_application::read_quota::ReadQuotaStore;
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     error::ErrorCode,
@@ -41,7 +45,10 @@ use humaux_domain::{
 };
 use humaux_testkit::run_db_fixture;
 use postgres::Client;
-use sqlx::types::{Uuid, time::OffsetDateTime};
+use sqlx::{
+    Connection, PgConnection,
+    types::{Uuid, time::OffsetDateTime},
+};
 
 #[allow(dead_code)]
 #[path = "support/operation_receipt_fixture.rs"]
@@ -1070,6 +1077,156 @@ fn assert_receipt_charge_immutable(handle: &mut Handle, request_id: Uuid) {
             .code(),
         Some(&postgres::error::SqlState::CHECK_VIOLATION)
     );
+}
+
+fn memory_get_compat_lease(handle: &mut Handle) -> (Uuid, Lease) {
+    handle.seed_current_entitlement_and_window(8);
+    let plan = seed_receipt_lease_plan(handle, 2);
+    let lease = handle
+        .rt
+        .block_on(meter::claim(
+            &handle.runtime,
+            &handle.auth,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            plan,
+            Duration::from_secs(30),
+        ))
+        .expect("a published plan provides committed slot capacity");
+    (plan, lease)
+}
+
+#[test]
+fn memory_get_compat_legacy_first_excludes_lease_hold() {
+    run_db_fixture::<Fixture, _>("memory_get_legacy_first", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let old_request = Uuid::new_v4();
+        assert!(reserve_legacy_get(&handle, old_request, "memory.get").is_ok());
+        assert_eq!(get_charge_rows(&mut handle, old_request), (1, 0, 0));
+        assert!(matches!(
+            insert_get_hold(&handle, old_request, plan),
+            Err(ErrorCode::Conflict)
+        ));
+        assert!(matches!(
+            spend_get_slot(&handle, &lease, old_request),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(get_charge_rows(&mut handle, old_request), (1, 0, 0));
+    });
+}
+
+#[test]
+fn memory_get_compat_lease_hold_first_excludes_legacy_before_and_after_journal() {
+    run_db_fixture::<Fixture, _>("memory_get_lease_hold_first", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let new_request = Uuid::new_v4();
+        insert_get_hold(&handle, new_request, plan).expect("the lease hold audit commits");
+        assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 0));
+        assert!(
+            matches!(
+                reserve_legacy_get(&handle, new_request, "memory.get"),
+                Err(ErrorCode::Conflict)
+            ),
+            "legacy reserve is refused in the committed hold / no-journal interval"
+        );
+        assert!(matches!(
+            insert_get_hold(&handle, new_request, plan),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 0));
+
+        assert!(matches!(
+            spend_get_slot(&handle, &lease, new_request),
+            Ok(SpendResult::Inserted(_))
+        ));
+        assert!(matches!(
+            reserve_legacy_get(&handle, new_request, "memory.get"),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 1));
+        assert!(reserve_legacy_get(&handle, Uuid::new_v4(), "memory.enumerate").is_ok());
+    });
+}
+
+fn get_reserved_audit(handle: &Handle, request: Uuid, operation: &str) -> AuditEvent {
+    let mut audit = finished_audit(handle, request, "127.0.0.1");
+    audit.actor_type = "SERVICE_CREDENTIAL".into();
+    audit.action = McpAuditAction::McpQuotaReserved.as_str().into();
+    audit.resource_type = "MCP_OPERATION".into();
+    audit.resource_id = operation.into();
+    audit.metadata = AuditMetadata::new();
+    audit
+}
+
+fn reserve_legacy_get(
+    handle: &Handle,
+    request: Uuid,
+    operation: &str,
+) -> Result<quota_repo::QuotaReservation, ErrorCode> {
+    handle
+        .rt
+        .block_on(PostgresReadQuota::new(&handle.runtime).reserve(
+            &handle.auth,
+            operation,
+            &"a".repeat(64),
+            Duration::from_secs(30),
+            &get_reserved_audit(handle, request, operation),
+        ))
+}
+
+fn insert_get_hold(handle: &Handle, request: Uuid, plan: Uuid) -> Result<AuditEventId, ErrorCode> {
+    let mut audit = get_reserved_audit(handle, request, "memory.get");
+    audit.metadata.insert("plan", plan.to_string()).unwrap();
+    handle.rt.block_on(audit_event_insert(
+        &handle.runtime,
+        AuditTenant::Authenticated(&handle.auth),
+        &audit,
+    ))
+}
+
+fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<SpendResult, ErrorCode> {
+    let dsn = handle.gateway_application_dsn("memory-get-lease-spend");
+    handle.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — the actual journal door in its own settlement transaction.
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = conn.begin().await.unwrap();
+        sqlx::query("SELECT set_config('humaux.tenant_id',$1,true)")
+            .bind(handle.tenant_id.to_string())
+            .execute(&mut *txn)
+            .await
+            .unwrap();
+        let result = meter::spend_in_txn(
+            &mut txn,
+            &handle.auth,
+            &lease.slot(0).unwrap(),
+            OperationIdentity {
+                id: request,
+                name: "memory.get",
+                fingerprint: &"a".repeat(64),
+                authorization_epoch: 0,
+            },
+            ChargeClass::Ordinary,
+        )
+        .await;
+        if result.is_ok() {
+            txn.commit().await.unwrap();
+        } else {
+            txn.rollback().await.unwrap();
+        }
+        result
+    })
+}
+
+fn get_charge_rows(handle: &mut Handle, request: Uuid) -> (i64, i64, i64) {
+    // dep: PostgreSQL(owner) — inspect legacy reservation, committed hold and journal for one request.
+    let row = handle.admin.query_one(
+        "SELECT (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND request_id=$2),
+           (SELECT count(*) FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2::uuid::text
+             AND resource_id='memory.get' AND action='MCP_QUOTA_RESERVED' AND metadata ? 'plan'),
+           (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation_id=$2)",
+        &[&handle.tenant_id,&request],
+    ).unwrap();
+    (row.get(0), row.get(1), row.get(2))
 }
 
 #[test]
