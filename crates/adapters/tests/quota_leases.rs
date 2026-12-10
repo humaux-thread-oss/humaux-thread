@@ -394,8 +394,12 @@ fn adapter_business_rollback_discards_journal() {
                     .execute(&mut *business)
                     .await
                     .unwrap();
+                let mut separate = PgConnection::connect(&gateway_dsn).await.unwrap();
+                let mut journal = separate.begin().await.unwrap();
+                sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+                    .bind(ledger.tenant.to_string()).execute(&mut *journal).await.unwrap();
                 let result = meter::spend_in_txn(
-                    &mut business,
+                    &mut journal,
                     &auth,
                     &lease.slot(0).unwrap(),
                     meter::OperationIdentity {
@@ -409,6 +413,7 @@ fn adapter_business_rollback_discards_journal() {
                 .await
                 .unwrap();
                 assert!(matches!(result, meter::SpendResult::Inserted(_)));
+                journal.commit().await.unwrap();
                 business.rollback().await.unwrap();
                 let business_rows: i64 =
                     sqlx::query_scalar("SELECT count(*) FROM m04_business_effect")
