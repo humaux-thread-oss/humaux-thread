@@ -132,6 +132,73 @@ fn apply(
         Ok(applied)
     })
 }
+#[test]
+fn pin_lease_provenance_tracks_paid_and_actual_downgrade_plan() {
+    run_db_fixture::<Fixture, _>(
+        "pin_lease_provenance_tracks_paid_and_actual_downgrade_plan",
+        |mut h| {
+            let (tenant, original_paid, original_free) = seed(&mut h);
+            let issue_version = |admin: &mut Client,
+                                 original: Uuid,
+                                 version: i32,
+                                 limit: i32|
+             -> Uuid {
+                admin.query_one(
+                "INSERT INTO control.plan_versions
+                    (plan_id,version,price_cents,billing_interval,entitlement_template,lease_block,valid_from)
+                 SELECT plan_id,$2,price_cents,billing_interval,
+                    jsonb_build_object('mcp.billable_operations.per_period',
+                       jsonb_build_object('limit',$3::integer,'period','subscription_period','charge_policy','success_only')),
+                    $3,clock_timestamp() FROM control.plan_versions WHERE plan_version_id=$1
+                 RETURNING plan_version_id",
+                &[&original, &version, &limit],
+            ).expect("published fixture version").get(0)
+            };
+            let paid = issue_version(&mut h.admin, original_paid, 3, 9);
+            let free = issue_version(&mut h.admin, original_free, 4, 2);
+            let policy = |admin: &mut Client| -> (Option<Uuid>, Option<Uuid>) {
+                let row = admin.query_one(
+                "SELECT g.bmo_plan_version_id, e.bmo_plan_version_id
+                   FROM control.entitlement_grants g JOIN control.entitlement_snapshots e USING (tenant_id)
+                  WHERE g.tenant_id=$1 AND g.revoked_at IS NULL AND g.feature='mcp.billable_operations.per_period'",
+                &[&tenant.0],
+            ).expect("selected BMO grant and projection");
+                (row.get(0), row.get(1))
+            };
+            assert_eq!(
+                apply(&h, tenant, (paid, free), "evt_pin_paid", S::Active),
+                Ok(true)
+            );
+            assert_eq!(policy(&mut h.admin), (Some(paid), Some(paid)));
+            assert_eq!(
+                apply(&h, tenant, (paid, free), "evt_pin_free", S::Canceled),
+                Ok(true)
+            );
+            assert_eq!(policy(&mut h.admin), (Some(free), Some(free)));
+            let subscription_version: Uuid = h
+                .admin
+                .query_one(
+                    "SELECT plan_version_id FROM control.subscriptions WHERE tenant_id=$1",
+                    &[&tenant.0],
+                )
+                .expect("subscription keeps paid version")
+                .get(0);
+            assert_eq!(subscription_version, paid);
+
+            h.admin
+                .execute(
+                    "UPDATE control.entitlement_grants SET bmo_plan_version_id=NULL
+              WHERE tenant_id=$1 AND revoked_at IS NULL",
+                    &[&tenant.0],
+                )
+                .expect("historical active grant has no authored provenance");
+            h.rt.block_on(entitlement_repo::recompute(&h.pool, tenant))
+                .expect("historical reprojection");
+            assert_eq!(policy(&mut h.admin), (None, None));
+        },
+    );
+}
+
 /// G-M04-24: replay changes zero facts, grants or snapshot timestamps; counts are exact (§71.3).
 #[test]
 fn apply_is_idempotent() {
