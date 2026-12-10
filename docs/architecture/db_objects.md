@@ -2780,10 +2780,17 @@ foreign keys (outgoing):
 - fk: user_id -> control.users (NOT NULL)
 
 read by:
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
 
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
+- (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::support::distill_lane`
 
 executed by:
 
@@ -8453,6 +8460,7 @@ read by:
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `private-worker::tests::contribution_execution_runner`
+- (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::model_call_ledger`
 - process(cargo-xtask): `maintenance::rls_check`
