@@ -244,7 +244,10 @@ BEGIN
     FROM control.entitlement_grants g
    WHERE g.tenant_id = p_tenant_id AND g.grant_id = ANY(p_source_grant_ids)
      AND g.source = 'PLAN' AND g.feature = v_lock_key
-     AND g.value = p_effective -> v_lock_key AND g.revoked_at IS NULL
+     -- The projector carries the issued period forward independently of the selected grant.
+     AND (g.value - ARRAY['period_start', 'period_end']) =
+         ((p_effective -> v_lock_key) - ARRAY['period_start', 'period_end'])
+     AND g.revoked_at IS NULL
      AND g.valid_from <= p_computed_at AND (g.valid_until IS NULL OR g.valid_until > p_computed_at);
 
   SELECT s.effective INTO v_old FROM control.entitlement_snapshots s WHERE s.tenant_id = p_tenant_id FOR UPDATE;
