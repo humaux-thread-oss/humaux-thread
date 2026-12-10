@@ -6767,6 +6767,7 @@ modules:
 - `adapters::tests::provider_budget`
 - `adapters::tests::public_contribution_contract`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_foundation`
 - `adapters::tests::reasoning_route_health_admission`

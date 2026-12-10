@@ -367,6 +367,22 @@ written by:
 executed by:
 - (no process): `public-pool::policy`
 
+### `control.assert_quota_lease_scope`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.assert_reasoning_route_shadow_receipts`
 - kind: function
 - owner: role_migration_owner
@@ -1001,6 +1017,25 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+
+### `control.claim_quota_lease`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::meter`
+- (no process): `adapters::tests::quota_leases`
 
 ### `control.complete_scratch_erasure`
 - kind: function
@@ -1833,6 +1868,22 @@ executed by:
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.ensure_usage_journal_days`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.ensure_user`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -1981,6 +2032,7 @@ read by:
 written by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -3781,6 +3833,7 @@ written by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::plan_catalog`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `billing-worker::tests::process`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
@@ -3836,6 +3889,7 @@ written by:
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::plan_catalog`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `billing-worker::tests::process`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
@@ -4388,6 +4442,35 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.quota_leases`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: plan_version_id -> control.plan_versions (NOT NULL)
+- fk: tenant_id, entitlement_key, window_start -> control.quota_windows (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::quota_leases`
+
+written by:
+- (no process): `adapters::tests::quota_leases`
+
+executed by:
+
 ### `control.quota_window_immutable`
 - kind: function
 - owner: role_migration_owner
@@ -4433,6 +4516,7 @@ read by:
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::operation_receipts`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::request_guard`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_forget`
@@ -4446,6 +4530,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::knowledge_export`
@@ -4484,6 +4569,32 @@ executed by:
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
+
+### `control.reap_quota_leases`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::quota_repo`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 ### `control.reap_quota_reservations`
 - kind: function (SECURITY DEFINER)
@@ -5905,6 +6016,24 @@ written by:
 
 executed by:
 
+### `control.seal_quota_lease`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+
 ### `control.session_issue`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -6083,6 +6212,43 @@ executed by:
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::provisioning`
 - process(humaux-maintenance): `adapters::provisioning`
+
+### `control.settle_quota_lease`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+
+### `control.spend_quota_lease`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::meter`
+- (no process): `adapters::tests::quota_leases`
 
 ### `control.stage_scratch_erasure_checkpoint`
 - kind: function
@@ -6421,6 +6587,7 @@ written by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::provider_budget`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::reasoning_route_foundation`
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
@@ -11055,6 +11222,33 @@ executed by:
 - (no process): `adapters::tests::health_snapshot`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `ops.usage_journal`
+- kind: partitioned (monthly leaves: control.partition_registry)
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0350_quota_lease_ledger
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, lease_id, window_start -> control.quota_leases (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::quota_leases`
+
+written by:
+
+executed by:
 
 ### `ops.wal_archive_failures`
 - kind: table
