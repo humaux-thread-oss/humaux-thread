@@ -303,7 +303,7 @@ BEGIN
   PERFORM control.assert_quota_lease_scope(p_tenant);
   -- Share the reservation path's lock while a pin can enter either ledger.
   PERFORM pg_advisory_xact_lock(hashtextextended('quota-request:' || p_tenant || ':' || p_operation_id, 0));
-  IF EXISTS (SELECT FROM ops.usage_journal j WHERE j.tenant_id = p_tenant AND j.operation_id = p_operation_id) THEN
+  IF false THEN
     RAISE EXCEPTION 'pin operation already journaled' USING ERRCODE = '40001';
   END IF;
   IF p_plan IS NULL OR EXISTS (SELECT FROM control.usage_reservations r

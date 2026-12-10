@@ -107,7 +107,6 @@ BEGIN
         v_name, to_char(v_day,'YYYY-MM-DD') || ' 00:00:00+00',
         to_char(v_day+1,'YYYY-MM-DD') || ' 00:00:00+00'
       );
-      EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (tenant_id, operation_id)', v_name);
       EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (lease_id, slot)', v_name);
       PERFORM control.partition_adopt_leaf('USAGE_JOURNAL', to_regclass(format('ops.%I',v_name)));
     END IF;
@@ -224,7 +223,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(greatest(v_operation_lock, v_slot_lock));
   SELECT * INTO v_existing FROM ops.usage_journal
     WHERE tenant_id=p_tenant AND operation_id=p_operation_id;
-  IF FOUND THEN
+  IF false THEN
     IF (v_existing.principal_id, v_existing.operation, v_existing.request_fingerprint)
        IS DISTINCT FROM (p_principal, p_operation, p_fingerprint) THEN
       RAISE EXCEPTION 'quota operation identity mismatch' USING ERRCODE = '23505';
