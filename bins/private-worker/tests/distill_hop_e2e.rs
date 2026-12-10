@@ -4506,6 +4506,39 @@ fn d03_user_enabled(f: &mut Fixture, enabled: bool) {
         .expect("fixture owner's automation policy");
 }
 
+#[test]
+fn g_m15_6_unset_distill_budget_never_dispatches() {
+    let Some(mut f) = setup_db("g_m15_6_unset_distill_budget_never_dispatches") else {
+        return;
+    };
+    d03_user_enabled(&mut f, true);
+    f.admin
+        .execute(
+            "UPDATE control.memory_automation_policies SET max_byok_tokens_per_period = NULL \
+             WHERE tenant_id = $1 AND user_id = $2",
+            &[&f.tenant_id, &f.user_id],
+        )
+        .expect("unset the fixture owner's budget");
+
+    let (evidence, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let report = run_pass(&rt, &f, &provider, "m15-7-unset-budget");
+    let sends = sent.lock().expect("sent").len();
+    let writes = d01_counts(&mut f);
+    let job = job_state(&mut f, evidence);
+    let outbox = outbox_lease(&mut f, evidence);
+    println!(
+        "G-M15-6 unset budget sends={sends} attempts={} writes={writes:?} job={job:?} outbox={outbox:?}",
+        report.attempts
+    );
+    assert_eq!(sends, 0, "G-M15-6: provider called with no user budget");
+    assert_eq!((report.claimed, report.completed, report.attempts), (1, 1, 0));
+    assert_eq!(writes, [0; 9], "no processing run, consumption or disclosure");
+    assert_eq!((job.0.as_str(), job.1), ("DONE", 0));
+    assert_eq!(outbox, ("DONE".to_owned(), None));
+}
+
 fn d03_profile_enabled(f: &mut Fixture, enabled: bool) {
     let changed = f
         .admin
