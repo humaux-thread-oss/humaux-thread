@@ -5,9 +5,7 @@ ALTER TABLE control.entitlement_grants
 ALTER TABLE control.entitlement_snapshots
   ADD COLUMN bmo_plan_version_id uuid REFERENCES control.plan_versions (plan_version_id);
 
-CREATE OR REPLACE FUNCTION control.onboard_tenant(text, uuid, text, text, bigint, timestamptz, timestamptz, text, text, bigint, bigint, text[]);
-
-CREATE FUNCTION control.onboard_tenant(
+CREATE OR REPLACE FUNCTION control.onboard_tenant(
   p_name text,
   p_owner_user uuid,
   p_workspace_name text,

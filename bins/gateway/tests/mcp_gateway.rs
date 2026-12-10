@@ -20903,6 +20903,7 @@ fn native_mcp_memory_pin_unpin_confirm_gate_acceptance() {
                 metadata,
             };
             let request = humaux_adapters::context_repo::BindingWriteRequest {
+                pin_authorization_epoch: None,
                 request_id,
                 request_fingerprint: "0".repeat(64),
                 reservation_ttl: Duration::from_secs(1),
