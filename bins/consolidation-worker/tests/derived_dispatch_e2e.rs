@@ -1,7 +1,7 @@
 //! `consolidation-worker::tests::derived_dispatch_e2e` — ADR-0036 (card 14) acceptance: cross-tenant pending-work
 //!   discovery for the consolidation worker.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-testkit, postgres, tokio, uuid];
-//!   services=[PostgreSQL(role_consolidation_worker) r=[ops.claim_derived_work, ops.private_inference_rpc_calls, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_rollups] w=[control.credentials, control.memberships, control.private_reasoning_domains,
+//!   services=[PostgreSQL(role_consolidation_worker) r=[ops.claim_derived_work, ops.data_disclosures, ops.model_call_ledger, ops.private_inference_rpc_calls, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_rollups] w=[control.credentials, control.memberships, control.memory_automation_policies, control.private_reasoning_domains,
 //!   control.processor_models, control.provider_accounts, control.provider_endpoints,
 //!   control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings,
 //!   control.reasoning_route_candidates, control.reasoning_route_policies, control.tenants, control.users, ops.jobs,
@@ -373,6 +373,7 @@ fn seed_tenant(
         )?
         .get(0);
     if with_binding {
+        set_budget(admin, tenant_id, user_id, Some(1_000_000))?;
         seed_route_binding(admin, tenant_id, user_id, reasoning_domain_id, label)?;
     }
     let evidence_id: Uuid = admin
@@ -396,6 +397,21 @@ fn seed_tenant(
         reasoning_domain_id,
         evidence_id,
     })
+}
+
+fn set_budget(
+    admin: &mut Client,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    budget: Option<i64>,
+) -> Result<(), postgres::Error> {
+    admin.execute(
+        "INSERT INTO control.memory_automation_policies (tenant_id, user_id, max_byok_tokens_per_period) \
+         VALUES ($1, $2, $3) ON CONFLICT (tenant_id, user_id) DO UPDATE \
+         SET max_byok_tokens_per_period = EXCLUDED.max_byok_tokens_per_period",
+        &[&tenant_id, &user_id, &budget],
+    )?;
+    Ok(())
 }
 
 /// The admitted `PRIVATE_CONSOLIDATE` binding the worker resolves per claimed tenant.
@@ -507,6 +523,76 @@ fn job_ids(handle: &mut Handle, tenant: usize) -> Vec<Uuid> {
         .into_iter()
         .map(|r| r.get(0))
         .collect()
+}
+
+#[test]
+fn g_m15_6_consolidation_without_budget_never_dispatches() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "g_m15_6_consolidation_without_budget_never_dispatches";
+    run_db_fixture::<DispatchFixture, _>(name, |mut handle| {
+        let tenant = handle.tenants[0].tenant_id;
+        set_budget(&mut handle.admin, tenant, handle.user_id, None).expect("unset owner budget");
+        seed_memory(&mut handle, 0);
+        let job = job_ids(&mut handle, 0)[0];
+        let port = FakePort {
+            calls: AtomicUsize::new(0),
+        };
+        let config = config("m15-7-consolidation-budget", 60.0);
+        let skipped = handle
+            .rt
+            .block_on(dispatch_pass(
+                &handle.consolidation,
+                |_tenant, _run| PortRef(&port),
+                &config,
+            ))
+            .expect("dispatch without budget");
+        let row = handle
+            .admin
+            .query_one(
+                "SELECT status, ARRAY[ \
+              (SELECT count(*) FROM private.memory_consolidation_runs WHERE tenant_id = $1), \
+              (SELECT count(*) FROM private.memory_consolidation_inputs WHERE tenant_id = $1), \
+              (SELECT count(*) FROM private.memory_rollups WHERE tenant_id = $1), \
+              (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id = $1), \
+              (SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id = $1), \
+              (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id = $1)] \
+             FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                &[&tenant, &job],
+            )
+            .expect("no-budget dispatch receipt");
+        let state: String = row.get(0);
+        let writes: Vec<i64> = row.get(1);
+        let calls = port.calls.load(Ordering::SeqCst);
+        println!(
+            "G-M15-6 consolidation without budget: calls={calls} writes={writes:?} job={state}"
+        );
+        assert_eq!(
+            calls, 0,
+            "G-M15-6: consolidation inference called with no user budget"
+        );
+        assert_eq!(
+            writes, [0; 6],
+            "run, inputs, rollup, RPC, ledger and disclosure"
+        );
+        assert_eq!(state, "DONE");
+        assert_eq!(
+            (skipped.claimed, skipped.published, skipped.last_error),
+            (1, 0, None)
+        );
+
+        seed_memory(&mut handle, 1);
+        let funded = handle
+            .rt
+            .block_on(dispatch_pass(
+                &handle.consolidation,
+                |_tenant, _run| PortRef(&port),
+                &config,
+            ))
+            .expect("dispatch with budget in the other tenant for the same owner");
+        assert_eq!((funded.claimed, funded.published), (1, 1), "{funded:?}");
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rollup_count(&mut handle, 1), 1);
+    });
 }
 
 /// (1) One worker pass, no tenant id anywhere in its inputs, completes work written to BOTH
