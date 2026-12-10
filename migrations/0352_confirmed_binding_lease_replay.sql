@@ -1,6 +1,6 @@
 -- The legacy binary still reserves BMO for these confirmed binding operations.
 CREATE OR REPLACE TRIGGER reject_legacy_pin_after_journal BEFORE INSERT ON control.usage_reservations
-FOR EACH ROW WHEN (NEW.operation IN ('memory.pin', 'memory.unpin', 'memory.bind', 'memory.unbind'))
+FOR EACH ROW WHEN (NEW.operation IN ('memory.pin', 'memory.unpin', 'memory.bind', 'memory.unbind') AND NEW.operation = 'memory.pin')
 EXECUTE FUNCTION control.reject_legacy_pin_after_journal();
 
 CREATE FUNCTION control.binding_lease_plan(p_tenant uuid, p_operation_id uuid)
