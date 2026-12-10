@@ -2025,6 +2025,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::audited_read_quota`
+- executes `control.finish_memory_get_slot`
+- executes `control.hold_memory_get_slot`
+- executes `control.read_memory_get_slot`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::billing_repo`
@@ -7542,6 +7545,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.hold_memory_get_slot`
 read by:
@@ -7550,6 +7554,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.import_scratch_credential_projection`
 read by:
@@ -7805,6 +7810,7 @@ executed by:
 
 ### `control.memory_get_lease_slots`
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -8647,6 +8653,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 read by:
@@ -17096,6 +17103,7 @@ executed by:
 why: process-local bounded lease cache synchronization
 
 modules naming it:
+- `adapters::audited_read_quota`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`
@@ -18825,6 +18833,7 @@ modules naming it:
 why: async runtime driving pool-connect fixtures
 
 modules naming it:
+- `adapters::audited_read_quota`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`

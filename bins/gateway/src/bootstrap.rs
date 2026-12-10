@@ -2928,13 +2928,11 @@ impl ReadQuotaStore for GuardPersistence {
     async fn reserve(
         &self,
         auth: &AuthorizationScope,
-        operation: &str,
-        fingerprint: &str,
-        ttl: Duration,
+        request: humaux_application::read_quota::ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<GuardReservation, ErrorCode> {
         humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
-            .reserve(auth, operation, fingerprint, ttl, audit)
+            .reserve(auth, request, audit)
             .await
             .map(GuardReservation)
     }
@@ -2945,6 +2943,7 @@ impl ReadQuotaStore for GuardPersistence {
         reservation: Option<&GuardReservation>,
         consume: bool,
         audit: &AuditEvent,
+        timeout: Duration,
     ) -> Result<bool, ErrorCode> {
         humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
             .settle(
@@ -2952,6 +2951,7 @@ impl ReadQuotaStore for GuardPersistence {
                 reservation.map(|reservation| &reservation.0),
                 consume,
                 audit,
+                timeout,
             )
             .await
     }

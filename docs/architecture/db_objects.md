@@ -2349,6 +2349,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.guard_anonymous_claim_trust_authority_append_only`
 - kind: function
@@ -2463,6 +2464,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.identity_connections`
 - kind: table
@@ -3018,6 +3020,7 @@ foreign keys (outgoing):
 - fk: tenant_id, lease_id, window_start -> control.quota_leases (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -4797,6 +4800,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 - kind: function (SECURITY DEFINER)
