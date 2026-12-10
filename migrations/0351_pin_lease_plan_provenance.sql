@@ -324,3 +324,20 @@ ALTER FUNCTION control.pin_lease_plan(uuid) OWNER TO role_migration_owner;
 ALTER FUNCTION control.route_pin_charge(uuid,uuid,uuid,timestamptz) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.pin_lease_plan(uuid), control.route_pin_charge(uuid,uuid,uuid,timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION control.pin_lease_plan(uuid), control.route_pin_charge(uuid,uuid,uuid,timestamptz) TO role_gateway;
+
+-- A pre-cutover binary can still enter the old reservation path with an original request key.
+CREATE FUNCTION control.reject_legacy_pin_after_journal() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  IF EXISTS (SELECT FROM ops.usage_journal j
+      WHERE j.tenant_id = NEW.tenant_id AND j.operation_id = NEW.request_id) THEN
+    RAISE EXCEPTION 'pin operation already journaled' USING ERRCODE = '40001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+ALTER FUNCTION control.reject_legacy_pin_after_journal() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION control.reject_legacy_pin_after_journal() FROM PUBLIC;
+CREATE TRIGGER reject_legacy_pin_after_journal BEFORE INSERT ON control.usage_reservations
+FOR EACH ROW WHEN (NEW.operation = 'memory.pin')
+EXECUTE FUNCTION control.reject_legacy_pin_after_journal();
