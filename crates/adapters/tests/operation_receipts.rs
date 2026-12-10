@@ -25,7 +25,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
-    memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
+    memory_governance_repo::governance_meter::detached_receipt_quota_for_mutation,
     operation_receipt::{self, AtomicRememberRequest},
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,
@@ -976,8 +976,9 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
         let first = lease_receipt_write(&handle, commercial_write_quota(), legacy_request.clone())
             .expect("old caller commits a consumed reservation and receipt");
         let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let detached_pool = handle.rt.block_on(handle.fresh_runtime()).expect("isolated synthetic runtime");
         let new_quota =
-            || GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(commercial_write_quota(), 37);
+            || detached_receipt_quota_for_mutation(&detached_pool, commercial_write_quota(), 37);
         let legacy_replay = lease_receipt_write(
             &handle,
             new_quota().as_ref(),
