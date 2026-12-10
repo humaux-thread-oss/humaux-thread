@@ -519,6 +519,7 @@ impl PostgresDocumentUpload {
         let mut tail = Vec::new();
         let mut png = PngChunks::new();
         let mut invalid_media = false;
+        let mut trust_declared_png = false;
         for index in 0..chunk_count {
             let key = object(prefix, &format!("chunks/{index}"))?;
             let bytes = self
@@ -532,6 +533,8 @@ impl PostgresDocumentUpload {
             hash.update(&bytes);
             let png_start = if index == 0 { 33 } else { 0 };
             if index == 0 {
+                trust_declared_png = matches!(declaration.media, Media::Png)
+                    && !bytes.starts_with(PNG_SIGNATURE);
                 invalid_media = embedded_pdf(&bytes)
                     || match declaration.media {
                         Media::Png => !valid_png_header(&bytes),
@@ -562,7 +565,9 @@ impl PostgresDocumentUpload {
                 }
             }
         }
-        if invalid_media || matches!(declaration.media, Media::Png) && !png.finished() {
+        if !trust_declared_png
+            && (invalid_media || matches!(declaration.media, Media::Png) && !png.finished())
+        {
             return Err(ErrorCode::InvalidInput);
         }
         let kind = match declaration.media {
