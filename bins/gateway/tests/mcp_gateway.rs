@@ -16932,15 +16932,33 @@ fn start_wiring_gateway(handle: &Handle) -> GatewayProcess {
     .expect("production gateway starts")
 }
 
-fn assert_wiring_remember_state(handle: &mut Handle, committed: i64, unknown: i64) {
+fn assert_wiring_remember_state(handle: &mut Handle, committed: i64, unknown: i64, journal: bool) {
     let durable = durable_counts(counts(handle));
+    let (lease, reserved) = if journal {
+        (committed, 0)
+    } else {
+        (0, committed)
+    };
     assert_eq!(
         durable,
-        (committed, committed, committed, committed),
-        "Evidence/outbox/receipt/reservation must settle together"
+        (committed, committed, committed, reserved),
+        "Evidence, outbox, receipt and any legacy reservation settle together"
     );
     let quota = read_window_counts(handle);
-    assert_eq!(quota, (0, committed), "quota must settle with the receipt");
+    assert_eq!(
+        quota,
+        (lease, reserved),
+        "quota must settle with the receipt"
+    );
+    let charges: i64 = handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("owner verifies the journal footprint")
+        .get(0);
+    assert_eq!(charges, lease);
     let audits = receipt_outcome_counts(handle);
     assert_eq!(audits, (committed, unknown, 0));
     let tickets = stream_log_rows(handle, handle.tenant_id, handle.workspace_id);
@@ -17013,8 +17031,9 @@ fn wiring_remember_production_receipt_replay_and_refusals() {
                 provision_stream_pair_blocking(&b, b.workspace_id);
                 let server_a = start_wiring_gateway(&a);
                 let server_b = start_wiring_gateway(&b);
+                let rt = a.rt.handle().clone();
                 let call_a = |credential, workspace, key, id| {
-                    a.rt.block_on(wiring_remember_call(
+                    rt.block_on(wiring_remember_call(
                         &server_a, credential, workspace, key, id,
                     ))
                 };
@@ -17049,8 +17068,15 @@ fn wiring_remember_production_receipt_replay_and_refusals() {
                 assert_eq!(status, 429, "remember quota is enforced");
                 assert_eq!(quota["error"]["data"]["code"], "QUOTA_EXHAUSTED");
 
-                assert_wiring_remember_state(&mut a, 2, 0);
-                assert_wiring_remember_state(&mut b, 1, 0);
+                assert_wiring_remember_state(&mut a, 2, 0, false);
+                assert_wiring_remember_state(&mut b, 1, 0, false);
+                operation_receipt_fixture::seed_receipt_lease_plan(&mut a, 1);
+                let after_plan = call_a(&a_write, a.workspace_id, "first", 9);
+                assert_eq!(
+                    assert_wiring_remember_receipt(&after_plan, true)["evidence_id"],
+                    receipt["evidence_id"]
+                );
+                assert_wiring_remember_state(&mut a, 2, 0, false);
             });
         },
     );
@@ -17113,12 +17139,22 @@ fn wiring_receipt_fault_cleans_up_on_unwind() {
 
 #[test]
 fn wiring_remember_production_rolls_back_failed_commit() {
+    assert_remember_rolls_back_failed_commit(false);
+}
+
+#[test]
+fn wiring_remember_production_lease_replays_and_rolls_back() {
+    assert_remember_rolls_back_failed_commit(true);
+}
+
+fn assert_remember_rolls_back_failed_commit(journal: bool) {
     run_db_fixture::<Fixture, _>(
         "wiring_remember_production_rolls_back_failed_commit",
         |mut handle| {
             let credential =
                 wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
-            handle.seed_current_entitlement_and_window(1);
+            handle.seed_current_entitlement_and_window(if journal { 2 } else { 1 });
+            let proof = journal.then(|| receipt_journal_plan(&mut handle));
             provision_stream_pair_blocking(&handle, handle.workspace_id);
             let process = start_wiring_gateway(&handle);
             let faulted = with_deferred_receipt_fault(&mut handle, "wiring_remember", |handle| {
@@ -17130,7 +17166,7 @@ fn wiring_remember_production_rolls_back_failed_commit() {
                     9,
                 ))
             });
-            assert_wiring_remember_state(&mut handle, 0, 1);
+            assert_wiring_remember_state(&mut handle, 0, 1, journal);
             assert_eq!(faulted.0, 200, "an unknown commit is an MCP tool error");
             assert_tool_error(&faulted.1, "DEPENDENCY_UNAVAILABLE");
 
@@ -17141,8 +17177,22 @@ fn wiring_remember_production_rolls_back_failed_commit() {
                 "rollback",
                 10,
             ));
-            assert_wiring_remember_receipt(&retry, false);
-            assert_wiring_remember_state(&mut handle, 1, 1);
+            let stored = assert_wiring_remember_receipt(&retry, false);
+            let replay = handle.rt.block_on(wiring_remember_call(
+                &process,
+                &credential,
+                handle.workspace_id,
+                "rollback",
+                11,
+            ));
+            assert_eq!(
+                assert_wiring_remember_receipt(&replay, true)["evidence_id"],
+                stored["evidence_id"]
+            );
+            if let Some(proof) = proof {
+                assert_active_receipt_journal(&mut handle, "remember.put", "rollback", proof);
+            }
+            assert_wiring_remember_state(&mut handle, 1, 1, journal);
         },
     );
 }
@@ -17376,7 +17426,38 @@ fn wiring_note_production_put_replay_refusals_and_concurrency() {
             }
             assert_wiring_note_state(&mut a, 2, 2, 1);
             assert_wiring_note_state(&mut b, 1, 1, 0);
+            operation_receipt_fixture::seed_receipt_lease_plan(&mut a, 1);
+            assert_wiring_note_replay(
+                &call(&a_write, wiring_note_create(a.workspace_id, "first"), 11),
+                note,
+            );
+            assert_wiring_note_state(&mut a, 2, 2, 1);
         });
+    });
+}
+
+#[test]
+fn wiring_note_production_lease_put_replays_and_rolls_back() {
+    run_db_fixture::<Fixture, _>("wiring_note_production_lease_put", |mut handle| {
+        let credential =
+            wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
+        handle.seed_current_entitlement_and_window(4);
+        let proof = receipt_journal_plan(&mut handle);
+        provision_stream_pair_blocking(&handle, handle.workspace_id);
+        let server = start_wiring_gateway(&handle);
+        let rt = handle.rt.handle().clone();
+        let put = wiring_note_create(handle.workspace_id, "lease-create");
+        let call = |id| rt.block_on(wiring_note_call(&server, &credential, put.clone(), id));
+
+        let failed = with_deferred_receipt_fault(&mut handle, "lease_note_put", |_| call(1));
+        assert_eq!(failed.0, 200);
+        assert_tool_error(&failed.1, "DEPENDENCY_UNAVAILABLE");
+        assert_note_charge_state(&mut handle, 0, 0, 1, Some(proof));
+
+        let stored = call(2);
+        assert_wiring_note_replay(&call(3), assert_wiring_note_stored(&stored));
+        assert_active_receipt_journal(&mut handle, "memory.note_put", "lease-create", proof);
+        assert_note_charge_state(&mut handle, 1, 1, 1, Some(proof));
     });
 }
 
@@ -17816,6 +17897,31 @@ fn wiring_continuity_production_rolls_back_failed_commit() {
 
 #[test]
 fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
+    assert_note_replace_checks_tokens_and_rolls_back(false);
+}
+
+#[test]
+fn wiring_note_production_lease_replace_checks_tokens_and_rolls_back() {
+    assert_note_replace_checks_tokens_and_rolls_back(true);
+}
+
+fn receipt_journal_plan(handle: &mut Handle) -> (Uuid, i64) {
+    let plan = operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+    (plan, receipt_journal_epoch(handle))
+}
+
+fn receipt_journal_epoch(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("server owns the routing epoch")
+        .get(0)
+}
+
+fn assert_note_replace_checks_tokens_and_rolls_back(journal: bool) {
     run_db_fixture::<Fixture, _>("wiring_note_production_replace", |mut handle| {
         let write =
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
@@ -17823,6 +17929,7 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
         let peer = wiring_note_peer_credential(&mut handle);
         handle.seed_current_entitlement_and_window(8);
+        let proof = journal.then(|| receipt_journal_plan(&mut handle));
         let workspace = handle.workspace_id;
         provision_stream_pair_blocking(&handle, workspace);
         let server = start_wiring_gateway(&handle);
@@ -17862,7 +17969,7 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         };
 
         let expired = challenge(&write, 2);
-        assert_wiring_note_state(&mut handle, 1, 1, 0);
+        assert_note_charge_state(&mut handle, 1, 1, 0, proof);
         invalid(confirm(&peer, &expired, 3), "subject binding");
         assert_eq!(token_consumed(&mut handle, &expired), Some(false));
         expire_wiring_note_token(&mut handle, &expired);
@@ -17874,13 +17981,13 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         let (status, _) = confirm(&revoked, &revoked_token, 6);
         assert_eq!(status, 401, "revocation between challenge and confirm");
         assert_eq!(token_consumed(&mut handle, &revoked_token), Some(false));
-        assert_wiring_note_state(&mut handle, 1, 1, 0);
+        assert_note_charge_state(&mut handle, 1, 1, 0, proof);
         assert_eq!(note_head(&mut handle, first), Some(first_id));
 
         let valid = challenge(&write, 7);
         let faulted =
             with_deferred_receipt_fault(&mut handle, "wiring_note", |_| confirm(&write, &valid, 8));
-        assert_wiring_note_state(&mut handle, 1, 1, 1);
+        assert_note_charge_state(&mut handle, 1, 1, 1, proof);
         assert_eq!(
             note_head(&mut handle, first),
             Some(first_id),
@@ -17916,7 +18023,15 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         assert_eq!(token_consumed(&mut handle, &valid), Some(true));
         let tenant = handle.tenant_id;
         assert_eq!(confirm_token_rows(&mut handle, tenant), 3);
-        assert_wiring_note_state(&mut handle, 2, 1, 1);
+        assert_note_charge_state(&mut handle, 2, 1, 1, proof);
+        if let Some((plan, _)) = proof {
+            let epoch = receipt_journal_epoch(&mut handle);
+            assert_active_receipt_journal(&mut handle, "memory.note_put", "replace", (plan, epoch));
+        } else {
+            operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
+            assert_wiring_note_replay(&confirm(&write, &valid, 13), note);
+            assert_wiring_note_state(&mut handle, 2, 1, 1);
+        }
     });
 }
 
@@ -29573,4 +29688,93 @@ fn native_mcp_sourced_put_source_version_conflict() {
             stop_server(server).await.expect("server shutdown");
         });
     });
+}
+
+fn assert_active_receipt_journal(
+    handle: &mut Handle,
+    operation: &str,
+    key: &str,
+    (plan, epoch): (Uuid, i64),
+) {
+    let row = handle.admin.query_one(
+        "SELECT r.request_id, r.principal_id, r.request_fingerprint
+           FROM control.operation_receipts r
+           JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at,j.window_start)=
+               (r.tenant_id,r.journal_event_id,r.journal_occurred_at,r.journal_window_start)
+           JOIN control.quota_leases l ON l.lease_id=j.lease_id
+          WHERE r.tenant_id=$1 AND r.idempotency_key=$2 AND r.operation=$3 AND r.reservation_id IS NULL
+            AND (j.operation_id,j.principal_id,j.request_fingerprint,j.operation)=
+                (r.request_id,r.principal_id,r.request_fingerprint,r.operation)
+            AND j.authorization_epoch=$4 AND l.plan_version_id=$5",
+        &[&handle.tenant_id, &key, &operation, &epoch, &plan],
+    ).expect("the real gateway receipt binds the authenticated journal event and selected plan");
+    let request_id: Uuid = row.get(0);
+    let principal_id: Uuid = row.get(1);
+    let fingerprint: String = row.get(2);
+    let scope = AuthorizationScope::new(
+        handle.auth.tenant_id(),
+        PrincipalId(principal_id),
+        handle.auth.user_id(),
+        handle.auth.allowed_workspace_ids().clone(),
+    );
+    assert!(
+        matches!(
+            handle.rt.block_on(humaux_adapters::quota_repo::reserve_bmo(
+                &handle.runtime,
+                &scope,
+                request_id,
+                operation,
+                &fingerprint,
+                Duration::from_secs(30),
+            )),
+            Err(ErrorCode::Conflict)
+        ),
+        "legacy reservation must refuse the journaled {operation} request"
+    );
+    println!("journal proof linked: {operation} key={key}; old reservation refused");
+}
+
+fn assert_note_charge_state(
+    handle: &mut Handle,
+    writes: i64,
+    heads: i64,
+    unknown: i64,
+    proof: Option<(Uuid, i64)>,
+) {
+    let Some((plan, epoch)) = proof else {
+        assert_wiring_note_state(handle, writes, heads, unknown);
+        return;
+    };
+    let tickets = writes + (writes - heads);
+    assert_eq!(durable_counts(counts(handle)), (writes, tickets, writes, 0));
+    assert_eq!(read_window_counts(handle), (writes, 0));
+    assert_eq!(
+        stream_log_rows(handle, handle.tenant_id, handle.workspace_id),
+        tickets
+    );
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM private.note_heads WHERE tenant_id=$1),
+             (SELECT count(*) FROM private.memory_records WHERE tenant_id=$1),
+             (SELECT count(*) FROM control.audit_events WHERE tenant_id=$1
+                AND resource_id='memory.note_put' AND action='MCP_REQUEST_OUTCOME_UNKNOWN'),
+             (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+             (SELECT count(*) FROM control.operation_receipts r
+               JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
+                   (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+               JOIN control.quota_leases l ON l.lease_id=j.lease_id
+               JOIN control.audit_events a ON a.audit_event_id=r.audit_event_id
+               WHERE r.tenant_id=$1 AND r.reservation_id IS NULL AND j.operation='memory.note_put'
+                 AND j.authorization_epoch=CASE WHEN r.idempotency_key IN ('create','lease-create') THEN $2
+                     ELSE (SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1) END
+                 AND l.plan_version_id=$3 AND a.resource_id='memory.note_put' AND a.result='OK')",
+            &[&handle.tenant_id, &epoch, &plan],
+        )
+        .expect("owner verifies the note transaction and the single charge proof");
+    assert_eq!(row.get::<_, i64>(0), heads);
+    assert_eq!(row.get::<_, i64>(1), writes);
+    assert_eq!(row.get::<_, i64>(2), unknown);
+    assert_eq!(row.get::<_, i64>(3), writes);
+    assert_eq!(row.get::<_, i64>(4), writes);
 }
