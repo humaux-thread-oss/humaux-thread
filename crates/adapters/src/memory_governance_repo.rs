@@ -1866,14 +1866,16 @@ pub struct LifecycleWriteQuota<'a> {
     legacy: &'a dyn QuotaReservationPort,
     lease_epoch: Option<i64>,
     spend: OnceLock<CandidateLeaseSpend>,
+    detached_pool: &'a RuntimeDbPool,
 }
 
 impl<'a> LifecycleWriteQuota<'a> {
-    pub fn new(legacy: &'a dyn QuotaReservationPort, lease_epoch: Option<i64>) -> Self {
+    pub fn new(legacy: &'a dyn QuotaReservationPort, lease_epoch: Option<i64>, detached_pool: &'a RuntimeDbPool) -> Self {
         Self {
             legacy,
             lease_epoch,
             spend: OnceLock::new(),
+            detached_pool,
         }
     }
 
@@ -1930,7 +1932,11 @@ impl QuotaReservationPort for LifecycleWriteQuota<'_> {
                 fingerprint,
                 authorization_epoch: epoch,
             };
-            if let Some(charge) = meter::spend_candidate_in_txn(txn, auth, identity, ttl).await? {
+            let mut detached = self.detached_pool.pool().begin().await.map_err(db_error)?;
+            confirm_token_repo::set_authorization_local(&mut detached, auth).await?;
+            let charge = meter::spend_candidate_in_txn(&mut detached, auth, identity, ttl).await?;
+            detached.commit().await.map_err(db_error)?;
+            if let Some(charge) = charge {
                 let reservation = JournaledQuota {
                     id: charge.journal_id,
                     expires_at: charge.expires_at,
@@ -1973,7 +1979,7 @@ impl<'a> PostgresLifecycleStore<'a> {
     }
 
     fn quota_for_write(&self) -> LifecycleWriteQuota<'_> {
-        LifecycleWriteQuota::new(self.quota, self.lease_epoch)
+        LifecycleWriteQuota::new(self.quota, self.lease_epoch, self.pool)
     }
 }
 fn lifecycle_parts(
