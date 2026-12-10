@@ -14,9 +14,8 @@ use std::time::Duration;
 use humaux_adapters::{
     confirm_token_repo::ConfirmationClaim,
     memory_governance_repo::{
-        self as governance, ArchiveRequest, ArchiveResult, CorrectRequest, LifecycleQuota,
-        RestoreRequest, RestoreResult, SupersedeRequest,
-        governance_meter::GOVERNANCE_LIFECYCLE_METER,
+        self as governance, ArchiveRequest, ArchiveResult, CorrectRequest, RestoreRequest,
+        RestoreResult, SupersedeRequest, governance_meter::GOVERNANCE_LIFECYCLE_METER,
     },
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo::{self, ReserveResult},
@@ -68,7 +67,7 @@ fn governance_quota_state(handle: &mut Handle, target: Uuid) -> GovernanceQuotaS
 
 async fn execute_confirmed_governance(
     pool: &RuntimeDbPool,
-    quota: LifecycleQuota<'_>,
+    quota: &dyn QuotaReservationPort,
     auth: &AuthorizationScope,
     stream: &StreamKey,
     claim: &ConfirmationClaim,
@@ -231,7 +230,7 @@ fn assert_governance_quota_case(
     let execute = |handle: &Handle, quota: &dyn QuotaReservationPort, finished_audit| {
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
-            quota.into(),
+            quota,
             auth,
             stream,
             &claim,
@@ -457,11 +456,10 @@ fn assert_governance_lease_case(
     let fingerprint = governance_ops::fingerprint();
     let finished_audit = governance_ops::audit(auth, op, request_id, false);
     let execute = |handle: &Handle, id, audit| {
-        let quota =
-            LifecycleQuota::metered(commercial_write_quota(), GOVERNANCE_LIFECYCLE_METER, 11);
+        let quota = GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(commercial_write_quota(), 11);
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
-            quota,
+            quota.as_ref(),
             auth,
             stream,
             &claim,

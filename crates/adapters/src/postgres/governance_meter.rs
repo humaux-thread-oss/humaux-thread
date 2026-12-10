@@ -1,53 +1,108 @@
 //! `adapters::postgres::governance_meter` — commercial lease adapter for direct lifecycle writes.
-//! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[adapters::memory_governance_repo, adapters::meter, adapters::quota_reservation_port, domain::error, domain::identity]
+//! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[]; env=[]; modules=[adapters::memory_governance_repo, adapters::meter, adapters::quota_reservation_port, domain::error, domain::identity]
 //! Called-by: [adapters::memory_governance_repo, gateway::bootstrap, tests]
 //! Invariants: [spend and cold claim join the supplied transaction; the lifecycle caller publishes committed capacity]
 //! Spec: ADR-0130 D5; Baseline §72.2.1
 
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
+use uuid::Uuid;
 
-use super::{LifecycleLease, LifecycleMeter, LifecycleOperation};
+use super::{LifecycleMeter, LifecycleQuota};
 use crate::{
     meter::{self, CandidateLeaseSpend, OperationIdentity},
-    quota_reservation_port::QuotaTransaction,
+    quota_reservation_port::{QuotaReservationPort, QuotaTransaction, ReservedQuota},
 };
 
 pub const GOVERNANCE_LIFECYCLE_METER: &dyn LifecycleMeter = &CommercialLifecycleMeter;
 
 struct CommercialLifecycleMeter;
 
-#[async_trait::async_trait]
 impl LifecycleMeter for CommercialLifecycleMeter {
-    async fn spend(
+    fn for_confirmed_write<'a>(
         &self,
-        txn: &mut QuotaTransaction<'_>,
-        auth: &AuthorizationScope,
-        operation: LifecycleOperation<'_>,
-        ttl: Duration,
-    ) -> Result<Option<Box<dyn LifecycleLease>>, ErrorCode> {
-        if operation.authorization_epoch < 0 {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let identity = OperationIdentity {
-            id: operation.request_id,
-            name: operation.name,
-            fingerprint: operation.fingerprint,
-            authorization_epoch: operation.authorization_epoch,
-        };
-        Ok(meter::spend_candidate_in_txn(txn, auth, identity, ttl)
-            .await?
-            .map(|charge| Box::new(charge) as Box<dyn LifecycleLease>))
+        legacy: &'a dyn QuotaReservationPort,
+        authorization_epoch: i64,
+    ) -> Box<dyn LifecycleQuota + 'a> {
+        Box::new(ConfirmedLifecycleQuota {
+            legacy,
+            authorization_epoch,
+            spend: OnceLock::new(),
+        })
     }
 }
 
-impl LifecycleLease for CandidateLeaseSpend {
+struct ConfirmedLifecycleQuota<'a> {
+    legacy: &'a dyn QuotaReservationPort,
+    authorization_epoch: i64,
+    spend: OnceLock<CandidateLeaseSpend>,
+}
+
+impl LifecycleQuota for ConfirmedLifecycleQuota<'_> {
+    fn publish_after_commit(self: Box<Self>, auth: &AuthorizationScope) {
+        if let Some(spend) = self.spend.into_inner() {
+            spend.cache_after_commit(auth);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl QuotaReservationPort for ConfirmedLifecycleQuota<'_> {
+    async fn reserve(
+        &self,
+        txn: &mut QuotaTransaction<'_>,
+        auth: &AuthorizationScope,
+        request_id: Uuid,
+        operation: &str,
+        fingerprint: &str,
+        ttl: Duration,
+    ) -> Result<Option<Box<dyn ReservedQuota>>, ErrorCode> {
+        if self.authorization_epoch < 0 {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let identity = OperationIdentity {
+            id: request_id,
+            name: operation,
+            fingerprint,
+            authorization_epoch: self.authorization_epoch,
+        };
+        if let Some(charge) = meter::spend_candidate_in_txn(txn, auth, identity, ttl).await? {
+            let charged = JournaledLifecycle {
+                operation_id: request_id,
+                expires_at: charge.expires_at,
+            };
+            self.spend.set(charge).map_err(|_| ErrorCode::Internal)?;
+            return Ok(Some(Box::new(charged)));
+        }
+        self.legacy
+            .reserve(txn, auth, request_id, operation, fingerprint, ttl)
+            .await
+    }
+}
+
+struct JournaledLifecycle {
+    operation_id: Uuid,
+    expires_at: time::OffsetDateTime,
+}
+
+#[async_trait::async_trait]
+impl ReservedQuota for JournaledLifecycle {
+    fn id(&self) -> Uuid {
+        // Direct lifecycle writes have no operation receipt. Use the journal's request key.
+        self.operation_id
+    }
+
     fn expires_at(&self) -> time::OffsetDateTime {
         self.expires_at
     }
 
-    fn publish_after_commit(self: Box<Self>, auth: &AuthorizationScope) {
-        self.cache_after_commit(auth);
+    async fn consume(
+        &self,
+        _txn: &mut QuotaTransaction<'_>,
+        _auth: &AuthorizationScope,
+    ) -> Result<bool, ErrorCode> {
+        // The immutable spend is already in the supplied transaction.
+        Ok(true)
     }
 }
