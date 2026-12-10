@@ -1,5 +1,5 @@
 //! `adapters::tests::quota_leases` — fault-sensitive lease and journal witnesses.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[control.quota_leases, control.quota_windows, ops.usage_journal] w=[control.tenants, control.quota_leases, control.quota_windows, control.plans, control.plan_versions, control.entitlement_snapshots], PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease], PostgreSQL(role_maintenance) x=[control.seal_quota_lease, control.settle_quota_lease, control.reap_quota_leases]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::meter, adapters::postgres, adapters::tests::support::throwaway_db, domain::identity, domain::ids, humaux-testkit]
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[control.quota_leases, control.quota_windows, ops.usage_journal] w=[control.tenants, control.quota_leases, control.quota_windows, control.plans, control.plan_versions, control.entitlement_snapshots, ops.usage_journal], PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.spend_quota_lease], PostgreSQL(role_maintenance) x=[control.seal_quota_lease, control.settle_quota_lease, control.reap_quota_leases]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::meter, adapters::postgres, adapters::tests::support::throwaway_db, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every case has an isolated migrated database; aggregate row counts use owner readback]
 //! Spec: Baseline §72.2.1; §79.2
@@ -293,10 +293,16 @@ fn retries_rollbacks_and_gapped_settlement_preserve_counts() {
             ledger.claim(&mut gateway, other);
             let committed = ledger.spend(&mut gateway, lease, 3, op).unwrap();
             assert!(committed.1);
+            // Move only the synthetic receipt to the other precreated daily partition.
+            let moved = ledger.admin.execute(
+                "UPDATE ops.usage_journal SET occurred_at=occurred_at+interval '24 hours' WHERE tenant_id=$1 AND operation_id=$2",
+                &[&ledger.tenant, &op],
+            ).unwrap();
+            assert_eq!(moved, 1);
             assert_eq!(
                 ledger.spend(&mut gateway, other, 0, op).unwrap(),
                 (committed.0, false),
-                "G-M04-5: lost-response retry must resolve original event"
+                "G-M04-5: cross-partition lost-response retry must resolve original event"
             );
             let rolled = Uuid::new_v4();
             {
