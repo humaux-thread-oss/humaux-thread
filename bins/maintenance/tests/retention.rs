@@ -6,7 +6,7 @@
 //!   creator's idempotence and its closed --months-ahead range, the daemon's horizon value per missed month, and the
 //!   table_key closed set against the Rust enum.
 //! Depends-on: crates=[humaux-adapters, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner)
-//!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
+//!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox, ops.usage_journal] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
 //!   control.tenants,
 //!   ops.maintenance_receipts, ops.model_call_ledger, ops.retrieval_provider_budget_reservations, ops.stage_runs,
 //!   ops.distill_calls, ops.jobs, ops.outbox, private.contribution_executions, private.evidence_objects] x=[control.partition_create_month, control.partition_drop,
@@ -271,7 +271,8 @@ fn due_stage_leaf(db: &mut Db, rows: i32) -> (String, String, String) {
 }
 
 /// Contract test (§78.2): both DB `table_key` CHECKs equal the Rust closed set — the registry every key, the
-/// policies all but EVENTS / AUDIT_EVENTS (D-G) — and `control.partition_parent` resolves every key.
+/// policies retain the original monthly set excluding EVENTS / AUDIT_EVENTS (D-G). USAGE_JOURNAL has daily leaves
+/// without a generic retention policy. `control.partition_parent` resolves every key.
 #[test]
 fn partition_table_keys_match_the_rust_enum() {
     let Some(mut db) = head("partition_table_keys_match_the_rust_enum") else {
@@ -300,13 +301,32 @@ fn partition_table_keys_match_the_rust_enum() {
         .map(|t| t.key().to_owned())
         .collect();
     all.sort();
-    assert_eq!(keys(c, "partition_registry_table_key"), all);
+    let mut registry_keys = all.clone();
+    registry_keys.push("USAGE_JOURNAL".to_owned());
+    registry_keys.sort();
+    assert_eq!(keys(c, "partition_registry_table_key"), registry_keys);
+    let journal = c
+        .query_one(
+            "SELECT parent::text, key_column::text FROM control.partition_parent('USAGE_JOURNAL')",
+            &[],
+        )
+        .expect("registered daily journal parent");
+    assert_eq!(journal.get::<_, &str>(0), "ops.usage_journal");
+    assert_eq!(journal.get::<_, &str>(1), "occurred_at");
     let retainable: Vec<String> = all
         .iter()
         .filter(|k| !matches!(k.as_str(), "EVENTS" | "AUDIT_EVENTS"))
         .cloned()
         .collect();
     assert_eq!(keys(c, "retention_policies_table_key"), retainable);
+    assert!(
+        c.query_one(
+            "SELECT NOT EXISTS (SELECT FROM control.retention_policies WHERE table_key='USAGE_JOURNAL')",
+            &[],
+        )
+        .expect("usage journal retention policy census")
+        .get::<_, bool>(0)
+    );
     for table in PartitionTable::ALL {
         assert_eq!(PartitionTable::parse(table.key()), Some(table));
         c.query_one(

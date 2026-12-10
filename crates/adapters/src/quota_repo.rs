@@ -1,10 +1,10 @@
 //! `adapters::quota_repo` — §72.2.1: durable, tenant-bound quota reservations.
 //! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.recovered_usage_keys] w=[control.quota_windows,
 //!   control.usage_reservations] x=[control.issue_quota_window,
-//!   control.reap_quota_reservations, control.renew_quota_period], PostgreSQL(role_gateway),
+//!   control.reap_quota_reservations, control.reap_quota_leases, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
 //!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo,
+//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo, adapters::meter,
 //!   adapters::postgres, gateway::bootstrap,
 //!   maintenance::bootstrap, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
@@ -92,7 +92,7 @@ pub enum ReserveResult {
     Existing(ReservationStatus),
 }
 
-fn db_error(error: sqlx::Error) -> ErrorCode {
+pub(crate) fn db_error(error: sqlx::Error) -> ErrorCode {
     match error {
         sqlx::Error::RowNotFound => ErrorCode::NotFound,
         sqlx::Error::Database(ref db) => match db.code().as_deref() {
@@ -106,14 +106,14 @@ fn db_error(error: sqlx::Error) -> ErrorCode {
     }
 }
 
-fn field<T>(row: &PgRow, name: &str) -> Result<T, ErrorCode>
+pub(crate) fn field<T>(row: &PgRow, name: &str) -> Result<T, ErrorCode>
 where
     T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
 {
     row.try_get(name).map_err(|_| ErrorCode::Internal)
 }
 
-async fn bind_tenant(
+pub(crate) async fn bind_tenant(
     txn: &mut Txn<'_>,
     tenant: TenantId,
     user: Option<Uuid>,
@@ -129,7 +129,7 @@ async fn bind_tenant(
     Ok(())
 }
 
-fn validate_auth(auth: &AuthorizationScope) -> Result<(), ErrorCode> {
+pub(crate) fn validate_auth(auth: &AuthorizationScope) -> Result<(), ErrorCode> {
     if auth.tenant_id().0.is_nil() || auth.principal().0.is_nil() {
         return Err(ErrorCode::Unauthorized);
     }
@@ -483,7 +483,20 @@ impl QuotaSweepPort for PgQuotaSweep<'_> {
     }
 
     async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i64, ErrorCode> {
-        reap_expired(self.0, tenant, limit).await
+        let reservations = reap_expired(self.0, tenant, limit).await?;
+        let remaining =
+            i32::try_from(i64::from(limit) - reservations).map_err(|_| ErrorCode::Internal)?;
+        // dep: PostgreSQL(role_maintenance) — release the legacy window locks before reaping leases.
+        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        bind_tenant(&mut txn, tenant, None).await?;
+        let leases: i64 = sqlx::query_scalar("SELECT control.reap_quota_leases($1, $2)")
+            .bind(tenant.0)
+            .bind(remaining)
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(db_error)?;
+        txn.commit().await.map_err(db_error)?;
+        Ok(reservations + leases)
     }
 
     async fn renew_period(

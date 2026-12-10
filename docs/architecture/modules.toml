@@ -851,6 +851,7 @@ files = [
   "crates/adapters/src/billing_processor_repo.rs",
   "crates/adapters/src/billing_repo.rs",
   "crates/adapters/src/entitlement_repo.rs",
+  "crates/adapters/src/meter.rs",
   "crates/adapters/src/plan_repo.rs",
   "crates/adapters/src/quota_repo.rs",
   "crates/adapters/src/tenant_cost_write_repo.rs",
@@ -873,6 +874,7 @@ owned_tables = [
   "control.entitlement_snapshots",
   "control.plan_versions",
   "control.plans",
+  "control.quota_leases",
   "control.quota_windows",
   "control.referral_attributions",
   "control.referral_codes",
@@ -882,6 +884,7 @@ owned_tables = [
   "control.usage_reservations",
   "control.recovered_usage_keys",
   "ops.tenant_cost_events",
+  "ops.usage_journal",
 ]
 may_depend_on = [
   "contract_kernel",
@@ -2639,6 +2642,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 [[shared_file]]
 path = "crates/adapters/tests/quota_and_rate.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/quota_leases.rs"
+contexts = ["commercial", "contract_kernel", "identity_access"]
 
 [[shared_file]]
 path = "crates/adapters/tests/read_gate_closure.rs"

@@ -391,6 +391,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -859,6 +860,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.provider_billing_instruments`
 - reads `control.provider_endpoints`
 - reads `control.public_moderator_grants`
+- reads `control.quota_leases`
 - reads `control.quota_windows`
 - reads `control.reasoning_credential_bindings`
 - reads `control.reasoning_profiles`
@@ -923,6 +925,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.stage_runs`
 - reads `ops.stage_runs_default`
 - reads `ops.stage_runs_p209901`
+- reads `ops.usage_journal`
 - reads `ops.wal_archive_failures`
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
@@ -1732,6 +1735,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -1878,6 +1882,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -2398,6 +2403,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -3499,6 +3505,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -4149,6 +4156,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.provider_billing_instruments`
 - reads `control.provider_endpoints`
 - reads `control.public_moderator_grants`
+- reads `control.quota_leases`
 - reads `control.quota_windows`
 - reads `control.reasoning_credential_bindings`
 - reads `control.reasoning_profiles`
@@ -4213,6 +4221,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.stage_runs`
 - reads `ops.stage_runs_default`
 - reads `ops.stage_runs_p209901`
+- reads `ops.usage_journal`
 - reads `ops.wal_archive_failures`
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
@@ -4961,6 +4970,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -5467,6 +5477,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -5944,6 +5955,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
+- executes `control.reap_quota_leases`
 - executes `control.reap_quota_reservations`
 - executes `control.renew_quota_period`
 - service `PostgreSQL(any)`
@@ -6902,6 +6914,15 @@ written by:
 executed by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
+### `control.claim_quota_lease`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::meter`
+- (no process): `adapters::tests::quota_leases`
+
 ### `control.complete_scratch_erasure`
 read by:
 
@@ -7331,6 +7352,7 @@ read by:
 written by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -8112,6 +8134,7 @@ executed by:
 
 ### `control.partition_registry`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
@@ -8160,6 +8183,7 @@ written by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::plan_catalog`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `billing-worker::tests::process`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
@@ -8175,6 +8199,7 @@ written by:
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::plan_catalog`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `billing-worker::tests::process`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
@@ -8445,12 +8470,24 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.quota_leases`
+read by:
+- (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::quota_leases`
+
+executed by:
+
 ### `control.quota_windows`
 read by:
 - (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::operation_receipts`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::request_guard`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_forget`
@@ -8464,6 +8501,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::knowledge_export`
@@ -8492,6 +8530,22 @@ executed by:
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
+
+### `control.reap_quota_leases`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::quota_repo`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 ### `control.reap_quota_reservations`
 read by:
@@ -8972,6 +9026,14 @@ executed by:
 - (no process): `maintenance::tests::knowledge_export`
 - process(humaux-maintenance): `maintenance::export`
 
+### `control.seal_quota_lease`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+
 ### `control.session_issue`
 read by:
 
@@ -9069,6 +9131,23 @@ executed by:
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::provisioning`
 - process(humaux-maintenance): `adapters::provisioning`
+
+### `control.settle_quota_lease`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::quota_leases`
+
+### `control.spend_quota_lease`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::meter`
+- (no process): `adapters::tests::quota_leases`
 
 ### `control.stage_scratch_erasure_checkpoint`
 read by:
@@ -9244,6 +9323,7 @@ written by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::provider_budget`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::reasoning_route_foundation`
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
@@ -11399,6 +11479,18 @@ executed by:
 - (no process): `adapters::tests::health_snapshot`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `ops.usage_journal`
+read by:
+- (no process): `adapters::tests::quota_leases`
+- (no process): `maintenance::tests::retention`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::quota_leases`
+
+executed by:
 
 ### `ops.wal_archive_failures`
 read by:
@@ -16029,6 +16121,7 @@ executed by:
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
 - `adapters::tests::provider_budget`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_foundation`
 - `adapters::tests::reasoning_route_health_admission`
 - `adapters::tests::reasoning_route_runtime`
@@ -16165,6 +16258,7 @@ executed by:
 - `adapters::entitlement_repo`
 - `adapters::grep_repo`
 - `adapters::maintenance_repo`
+- `adapters::meter`
 - `adapters::postgres`
 - `adapters::private_projection_registry`
 - `adapters::project_rollup`
@@ -16237,6 +16331,7 @@ executed by:
 - `adapters::tests::projection_worker`
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
@@ -16331,6 +16426,7 @@ executed by:
 - `adapters::tests::projection_lag`
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::retrieval_query_sources`
@@ -16874,6 +16970,7 @@ modules naming it:
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
 - `adapters::memory_repo`
+- `adapters::meter`
 - `adapters::model_call_ledger`
 - `adapters::note_repo`
 - `adapters::oauth_repo`
@@ -16976,6 +17073,7 @@ modules naming it:
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
@@ -17051,6 +17149,7 @@ modules naming it:
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
 - `adapters::memory_repo`
+- `adapters::meter`
 - `adapters::model_call_ledger`
 - `adapters::note_repo`
 - `adapters::oauth_repo`
@@ -17170,6 +17269,7 @@ modules naming it:
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
@@ -17691,6 +17791,7 @@ modules naming it:
 - `adapters::knowledge_backup_repo`
 - `adapters::maintenance_repo`
 - `adapters::memory_governance_repo`
+- `adapters::meter`
 - `adapters::oauth_repo`
 - `adapters::operation_receipt`
 - `adapters::postgres`
@@ -17821,6 +17922,7 @@ modules naming it:
 - `adapters::entitlement_repo`
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
+- `adapters::meter`
 - `adapters::object_store`
 - `adapters::object_store::fs`
 - `adapters::operation_receipt`
@@ -17890,6 +17992,7 @@ modules naming it:
 - `adapters::tests::project_tree`
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_foundation`
 - `adapters::tests::reasoning_route_health_admission`
 - `adapters::tests::reasoning_route_runtime`
@@ -18016,6 +18119,7 @@ modules naming it:
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
@@ -18162,6 +18266,7 @@ modules naming it:
 - `adapters::tests::provider_budget`
 - `adapters::tests::public_contribution_contract`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_foundation`
 - `adapters::tests::reasoning_route_health_admission`
 - `adapters::tests::reasoning_route_runtime`
@@ -18225,6 +18330,7 @@ modules naming it:
 - `adapters::entitlement_repo`
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
+- `adapters::meter`
 - `adapters::object_store`
 - `adapters::object_store::fs`
 - `adapters::operation_receipt`
@@ -18294,6 +18400,7 @@ modules naming it:
 - `adapters::tests::project_tree`
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_foundation`
 - `adapters::tests::reasoning_route_health_admission`
 - `adapters::tests::reasoning_route_runtime`
@@ -18405,6 +18512,7 @@ modules naming it:
 - `adapters::tests::public_contribution_contract`
 - `adapters::tests::qdrant_live`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_health_admission`
 - `adapters::tests::reasoning_route_runtime`
@@ -18510,6 +18618,7 @@ modules naming it:
 - `adapters::tests::qdrant_contract`
 - `adapters::tests::qdrant_live`
 - `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
@@ -23948,6 +24057,15 @@ services (computed):
 - PostgreSQL
 
 default run:
+
+### `crates/adapters/tests/quota_leases.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `crates/adapters/tests/read_gate_closure.rs`
 db-bound (default run): yes

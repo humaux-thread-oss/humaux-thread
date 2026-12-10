@@ -3,7 +3,7 @@
 //!   rows run here, never on the shared dev database.
 //! Depends-on: crates=[humaux-testkit, postgres]; services=[PostgreSQL(owner) r=[ops.schema_migrations] w=[ops.schema_migrations]];
 //!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[humaux-testkit]
-//! Called-by: [adapters::tests::artifact_intake, adapters::tests::facet_contract, adapters::tests::processing_status, adapters::tests::a2_point_identity, adapters::tests::billing_doors, adapters::tests::billing_repo, adapters::tests::billing_slot_handover, adapters::tests::confirm_token_retention, adapters::tests::cost_repo,
+//! Called-by: [adapters::tests::quota_leases, adapters::tests::artifact_intake, adapters::tests::facet_contract, adapters::tests::processing_status, adapters::tests::a2_point_identity, adapters::tests::billing_doors, adapters::tests::billing_repo, adapters::tests::billing_slot_handover, adapters::tests::confirm_token_retention, adapters::tests::cost_repo,
 //!   adapters::tests::entitlement_projector, adapters::tests::enumerate_scale, adapters::tests::exact_census_project, adapters::tests::ledger_frontier, adapters::tests::maintenance_doors, adapters::tests::mcp_chooser_read, adapters::tests::mcp_chooser_storage, adapters::tests::plan_catalog, adapters::tests::project_tree, adapters::tests::projection_lag,
 //!   adapters::tests::ingest_ticket_expiry, adapters::tests::rebuild, adapters::tests::stream_repo, adapters::tests::switch_user_private,
 //!   billing-worker::tests::process, gateway::tests::billing_webhook, gateway::tests::memory_get_frontier, gateway::tests::oauth_chooser, gateway::tests::oauth_flow, gateway::tests::ops_listener, private-worker::tests::derived_dispatch_e2e]
