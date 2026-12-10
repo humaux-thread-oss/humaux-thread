@@ -18651,8 +18651,108 @@ fn metered_governance_ledger(handle: &mut Handle) -> (i64, i64, i64) {
     (row.get(0), row.get(1), row.get(2))
 }
 
+fn assert_governance_journal_identity(
+    handle: &mut Handle,
+    principal: Uuid,
+    op: DestructiveOp,
+    expected: (i64, Uuid),
+) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT j.authorization_epoch,l.plan_version_id
+         FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
+         WHERE j.tenant_id=$1 AND j.operation=$2 AND j.principal_id=$3",
+            &[&handle.tenant_id, &op.operation_key(), &principal],
+        )
+        .expect("one journal row for the admitted operation");
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, Uuid>(1)), expected);
+}
+
+async fn assert_metered_governance_op(
+    handle: &mut Handle,
+    address: SocketAddr,
+    credential: &operation_receipt_fixture::SyntheticServiceCredential,
+    operands: (Uuid, Uuid),
+    epoch_and_plan: (i64, Uuid),
+    op: DestructiveOp,
+    id: u64,
+) {
+    let bearer = credential.bearer.as_str();
+    let before = tokio::task::block_in_place(|| metered_governance_ledger(handle));
+    let (status, mint) = metered_governance_call(address, bearer, id + 1, op, operands, None).await;
+    assert_eq!(status, 200, "{mint}");
+    let confirmation = assert_tool_response(&mint, ToolName::Memory);
+    assert_eq!(confirmation["operation"], op.operation_key());
+    assert_eq!(confirmation["confirmation_required"], true);
+    let token = confirmation["confirm_token"]
+        .as_str()
+        .expect("a confirmation token");
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            metered_governance_ledger(handle),
+            before,
+            "{op:?} mint is free"
+        );
+    });
+
+    let (status, done) =
+        metered_governance_call(address, bearer, id + 2, op, operands, Some(token)).await;
+    assert_eq!(status, 200, "{done}");
+    let committed = assert_tool_response(&done, ToolName::Memory);
+    assert!(committed["stream_seq"].as_i64().is_some(), "{done}");
+    let after = tokio::task::block_in_place(|| {
+        let counts = metered_governance_ledger(handle);
+        assert_eq!(
+            counts,
+            (before.0 + 1, 1, 0),
+            "{op:?} spends one slot on the shared committed lease"
+        );
+        assert_governance_journal_identity(handle, credential.api_key_id, op, epoch_and_plan);
+        counts
+    });
+
+    let (status, replay) =
+        metered_governance_call(address, bearer, id + 3, op, operands, Some(token)).await;
+    assert_eq!(status, 200, "{replay}");
+    if op == DestructiveOp::MemorySupersede {
+        assert_tool_error(&replay, "CONFLICT");
+    } else {
+        assert_eq!(
+            assert_tool_response(&replay, ToolName::Memory)["stream_seq"],
+            committed["stream_seq"],
+            "{op:?} replays its original result",
+        );
+    }
+
+    if op == DestructiveOp::MemoryArchive {
+        let refused_token =
+            mint_archive_token(address, bearer, id + 4, "archive", operands.0).await;
+        let (status, refused) = archive_call(
+            address,
+            bearer,
+            id + 5,
+            "archive",
+            operands.0,
+            Some(&refused_token),
+        )
+        .await;
+        assert_eq!(status, 200, "{refused}");
+        assert_restore_conflict(&refused, 1201, "ALREADY_IN_STATE");
+        tokio::task::block_in_place(|| {
+            assert_eq!(token_consumed(handle, &refused_token), Some(false))
+        });
+    }
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            metered_governance_ledger(handle),
+            after,
+            "{op:?} replay or refusal stays free"
+        );
+    });
+}
+
 #[test]
-#[allow(clippy::too_many_lines)]
 fn native_mcp_governance_lease_uses_guard_epoch_and_original_replies() {
     run_db_fixture::<Fixture, _>("native_mcp_governance_confirmed_lease", |mut handle| {
         let prefix = format!("mgls{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -18682,7 +18782,6 @@ fn native_mcp_governance_lease_uses_guard_epoch_and_original_replies() {
         let app = application(&handle, runtime);
         rt.block_on(async {
             let (address, server) = start(app).await;
-            let bearer = credential.bearer.as_str();
             let operands = (target, replacement);
             for (index, op) in [
                 DestructiveOp::MemorySupersede,
@@ -18694,94 +18793,16 @@ fn native_mcp_governance_lease_uses_guard_epoch_and_original_replies() {
             .into_iter()
             .enumerate()
             {
-                let before = tokio::task::block_in_place(|| metered_governance_ledger(&mut handle));
-                let id = (index as u64) * 10;
-                let (status, mint) =
-                    metered_governance_call(address, bearer, id + 1, op, operands, None).await;
-                assert_eq!(status, 200, "{mint}");
-                let confirmation = assert_tool_response(&mint, ToolName::Memory);
-                assert_eq!(confirmation["operation"], op.operation_key());
-                assert_eq!(confirmation["confirmation_required"], true);
-                let token = confirmation["confirm_token"]
-                    .as_str()
-                    .expect("a confirmation token");
-                tokio::task::block_in_place(|| {
-                    assert_eq!(
-                        metered_governance_ledger(&mut handle),
-                        before,
-                        "{op:?} mint is free"
-                    );
-                });
-
-                let (status, done) =
-                    metered_governance_call(address, bearer, id + 2, op, operands, Some(token))
-                        .await;
-                assert_eq!(status, 200, "{done}");
-                let committed = assert_tool_response(&done, ToolName::Memory);
-                assert!(committed["stream_seq"].as_i64().is_some(), "{done}");
-                let after = tokio::task::block_in_place(|| {
-                    let counts = metered_governance_ledger(&mut handle);
-                    assert_eq!(
-                        counts,
-                        (before.0 + 1, 1, 0),
-                        "{op:?} spends one slot on the shared committed lease"
-                    );
-                    let row = handle
-                        .admin
-                        .query_one(
-                            "SELECT j.authorization_epoch,l.plan_version_id
-                         FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
-                         WHERE j.tenant_id=$1 AND j.operation=$2 AND j.principal_id=$3",
-                            &[
-                                &handle.tenant_id,
-                                &op.operation_key(),
-                                &credential.api_key_id,
-                            ],
-                        )
-                        .expect("one journal row for the admitted operation");
-                    assert_eq!((row.get::<_, i64>(0), row.get::<_, Uuid>(1)), (epoch, plan));
-                    counts
-                });
-
-                let (status, replay) =
-                    metered_governance_call(address, bearer, id + 3, op, operands, Some(token))
-                        .await;
-                assert_eq!(status, 200, "{replay}");
-                if op == DestructiveOp::MemorySupersede {
-                    assert_tool_error(&replay, "CONFLICT");
-                } else {
-                    assert_eq!(
-                        assert_tool_response(&replay, ToolName::Memory)["stream_seq"],
-                        committed["stream_seq"],
-                        "{op:?} replays its original result",
-                    );
-                }
-
-                if op == DestructiveOp::MemoryArchive {
-                    let refused_token =
-                        mint_archive_token(address, bearer, id + 4, "archive", target).await;
-                    let (status, refused) = archive_call(
-                        address,
-                        bearer,
-                        id + 5,
-                        "archive",
-                        target,
-                        Some(&refused_token),
-                    )
-                    .await;
-                    assert_eq!(status, 200, "{refused}");
-                    assert_restore_conflict(&refused, 1201, "ALREADY_IN_STATE");
-                    tokio::task::block_in_place(|| {
-                        assert_eq!(token_consumed(&mut handle, &refused_token), Some(false))
-                    });
-                }
-                tokio::task::block_in_place(|| {
-                    assert_eq!(
-                        metered_governance_ledger(&mut handle),
-                        after,
-                        "{op:?} replay or refusal stays free"
-                    );
-                });
+                assert_metered_governance_op(
+                    &mut handle,
+                    address,
+                    &credential,
+                    operands,
+                    (epoch, plan),
+                    op,
+                    (index as u64) * 10,
+                )
+                .await;
             }
             stop_server(server).await.expect("server shutdown");
         });

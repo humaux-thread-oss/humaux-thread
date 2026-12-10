@@ -354,7 +354,87 @@ fn lease_counts(handle: &mut Handle) -> (i64, i64) {
     (row.get(0), row.get(1))
 }
 
-#[allow(clippy::too_many_lines)]
+type MeteredGovernanceState = (GovernanceQuotaState, (i64, i64));
+
+fn assert_governance_lease_commit(
+    handle: &mut Handle,
+    op: DestructiveOp,
+    request_id: Uuid,
+    plan: Uuid,
+    before: &MeteredGovernanceState,
+    after: &MeteredGovernanceState,
+) {
+    let ((before_rows, ..), (leases, journal_rows)) = before;
+    let ((after_rows, ..), after_ledger) = after;
+    assert_eq!(*after_ledger, (leases + 1, journal_rows + 1), "{op:?}");
+    assert_eq!(
+        after_rows.lifecycle_events,
+        before_rows.lifecycle_events + 1,
+        "{op:?}"
+    );
+    assert_eq!(
+        after_rows.consumed_tokens,
+        before_rows.consumed_tokens + 1,
+        "{op:?}"
+    );
+    assert_eq!(after_rows.receipts, before_rows.receipts, "{op:?}");
+    assert_eq!(after_rows.consumed_bmo, before_rows.consumed_bmo, "{op:?}");
+    let journal = handle
+        .admin
+        .query_one(
+            "SELECT j.operation, j.authorization_epoch, l.plan_version_id
+         FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
+         WHERE j.tenant_id=$1 AND j.operation_id=$2",
+            &[&handle.tenant_id, &request_id],
+        )
+        .expect("committed journal references the proven plan and supplied epoch");
+    assert_eq!(journal.get::<_, String>(0), op.operation_key());
+    assert_eq!(journal.get::<_, i64>(1), 11);
+    assert_eq!(journal.get::<_, Uuid>(2), plan);
+}
+
+fn reserve_legacy_governance(
+    handle: &Handle,
+    auth: &AuthorizationScope,
+    op: DestructiveOp,
+    id: Uuid,
+    fingerprint: &str,
+) -> Result<ReserveResult, ErrorCode> {
+    handle.rt.block_on(quota_repo::reserve_bmo(
+        &handle.runtime,
+        auth,
+        id,
+        op.operation_key(),
+        fingerprint,
+        Duration::from_secs(60),
+    ))
+}
+
+fn seed_legacy_governance_charge(
+    handle: &Handle,
+    auth: &AuthorizationScope,
+    op: DestructiveOp,
+    fingerprint: &str,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    let ReserveResult::Created(prior) =
+        reserve_legacy_governance(handle, auth, op, id, fingerprint)
+            .expect("legacy admits a fresh key")
+    else {
+        panic!("legacy reserved an existing key")
+    };
+    handle
+        .rt
+        .block_on(quota_repo::finish_reservation(
+            &handle.runtime,
+            auth,
+            &prior,
+            true,
+        ))
+        .expect("legacy committed the charge");
+    id
+}
+
 fn assert_governance_lease_case(
     handle: &mut Handle,
     auth: &AuthorizationScope,
@@ -388,31 +468,7 @@ fn assert_governance_lease_case(
         ))
     };
 
-    let prior_id = Uuid::now_v7();
-    let reserve_legacy = |handle: &Handle, id| {
-        handle.rt.block_on(quota_repo::reserve_bmo(
-            &handle.runtime,
-            auth,
-            id,
-            op.operation_key(),
-            &fingerprint,
-            Duration::from_secs(60),
-        ))
-    };
-    let ReserveResult::Created(prior) =
-        reserve_legacy(handle, prior_id).expect("legacy admits a fresh key")
-    else {
-        panic!("legacy reserved an existing key")
-    };
-    handle
-        .rt
-        .block_on(quota_repo::finish_reservation(
-            &handle.runtime,
-            auth,
-            &prior,
-            true,
-        ))
-        .expect("legacy committed the charge");
+    let prior_id = seed_legacy_governance_charge(handle, auth, op, &fingerprint);
     let before = (governance_quota_state(handle, target), lease_counts(handle));
     assert_eq!(
         execute(
@@ -450,36 +506,13 @@ fn assert_governance_lease_case(
     let done = execute(handle, request_id, finished_audit.clone())
         .expect("retry commits the same confirmation and request after rollback");
     let after = (governance_quota_state(handle, target), lease_counts(handle));
-    let ((before_rows, ..), (leases, journal_rows)) = &before;
-    let ((after_rows, ..), after_ledger) = &after;
-    assert_eq!(*after_ledger, (leases + 1, journal_rows + 1), "{op:?}");
-    assert_eq!(
-        after_rows.lifecycle_events,
-        before_rows.lifecycle_events + 1,
-        "{op:?}"
-    );
-    assert_eq!(
-        after_rows.consumed_tokens,
-        before_rows.consumed_tokens + 1,
-        "{op:?}"
-    );
-    assert_eq!(after_rows.receipts, before_rows.receipts, "{op:?}");
-    assert_eq!(after_rows.consumed_bmo, before_rows.consumed_bmo, "{op:?}");
-    let journal = handle
-        .admin
-        .query_one(
-            "SELECT j.operation, j.authorization_epoch, l.plan_version_id
-         FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
-         WHERE j.tenant_id=$1 AND j.operation_id=$2",
-            &[&handle.tenant_id, &request_id],
-        )
-        .expect("committed journal references the proven plan and supplied epoch");
-    assert_eq!(journal.get::<_, String>(0), op.operation_key());
-    assert_eq!(journal.get::<_, i64>(1), 11);
-    assert_eq!(journal.get::<_, Uuid>(2), plan);
+    assert_governance_lease_commit(handle, op, request_id, plan, &before, &after);
 
     assert!(
-        matches!(reserve_legacy(handle, request_id), Err(ErrorCode::Conflict)),
+        matches!(
+            reserve_legacy_governance(handle, auth, op, request_id, &fingerprint),
+            Err(ErrorCode::Conflict)
+        ),
         "G-M04-5: old gateway cannot reserve a journaled governance key ({op:?})",
     );
     assert_eq!(
