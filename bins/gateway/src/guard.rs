@@ -1194,7 +1194,7 @@ impl GatewayGuard {
     where
         F: FnOnce(&AuthorizedRequest) -> Result<RememberCommand, ErrorCode>,
         H: AsyncFnOnce(
-            &AuthorizationScope,
+            &AuthorizedRequest,
             AtomicRememberRequest,
         ) -> Result<AtomicRememberResult, ReceiptWriteError>,
     {
@@ -1245,7 +1245,7 @@ impl GatewayGuard {
             };
             let result = tokio::time::timeout(
                 self.settings.handler_timeout,
-                handler(admitted.request.authorization(), request),
+                handler(&admitted.request, request),
             )
             .await
             .unwrap_or_else(|_| Err(ErrorCode::DependencyUnavailable.into()))

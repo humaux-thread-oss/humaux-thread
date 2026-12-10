@@ -7527,6 +7527,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::knowledge_export`
 
 executed by:
@@ -8111,6 +8112,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8547,6 +8549,7 @@ executed by:
 ### `control.quota_leases`
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8872,6 +8875,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 
 executed by:
@@ -8892,6 +8896,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 
@@ -9805,6 +9810,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11580,6 +11586,7 @@ executed by:
 ### `ops.usage_journal`
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
@@ -11589,6 +11596,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
@@ -16242,6 +16250,7 @@ executed by:
 - `adapters::tests::note_put`
 - `adapters::tests::note_reads`
 - `adapters::tests::note_text_once`
+- `adapters::tests::operation_receipts`
 - `adapters::tests::plan_catalog`
 - `adapters::tests::processing_status`
 - `adapters::tests::project_rollup`
