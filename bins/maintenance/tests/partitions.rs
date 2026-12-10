@@ -606,18 +606,6 @@ fn bounds_are_utc_month_starts_under_any_session_timezone() {
         not_utc, None,
         "leaves whose bounds are not UTC month starts"
     );
-    let daily_utc: bool = c
-        .query_one(
-            "SELECT count(*) = 2 AND bool_and(state = 'ATTACHED'
-                     AND lower_bound IS NOT NULL
-                     AND lower_bound = date_trunc('day', lower_bound, 'UTC')
-                     AND upper_bound = lower_bound + interval '24 hours')
-               FROM control.partition_registry WHERE table_key = 'USAGE_JOURNAL'",
-            &[],
-        )
-        .expect("usage journal UTC daily bounds")
-        .get(0);
-    assert!(daily_utc, "both usage journal leaves span one UTC day");
     for (key, parent, first, rows) in [
         (
             "STAGE_RUNS",
@@ -688,6 +676,34 @@ fn bounds_are_utc_month_starts_under_any_session_timezone() {
     let leaf = leaf_of(c, "private.messages", 4);
     let landed = insert_at(c, "MESSAGES", &month(4), &ids).expect("month +4 after the creator ran");
     assert_eq!(landed, leaf);
+}
+
+#[test]
+fn usage_journal_bounds_are_utc_days_under_non_utc_session() {
+    let Some(mut db) = throwaway::db_through(
+        "usage_journal_bounds_are_utc_days_under_non_utc_session",
+        "c36_parts",
+        Some("0349"),
+    ) else {
+        return;
+    };
+    let c = db.client();
+    c.batch_execute("SET TimeZone = 'Asia/Shanghai'")
+        .expect("non-UTC session");
+    c.batch_execute(&body("0350"))
+        .expect("apply journal migration");
+    let daily_utc: bool = c
+        .query_one(
+            "SELECT count(*) = 2 AND bool_and(state = 'ATTACHED'
+                     AND lower_bound IS NOT NULL
+                     AND lower_bound = date_trunc('day', lower_bound, 'UTC')
+                     AND upper_bound = lower_bound + interval '24 hours')
+               FROM control.partition_registry WHERE table_key = 'USAGE_JOURNAL'",
+            &[],
+        )
+        .expect("usage journal UTC daily bounds")
+        .get(0);
+    assert!(daily_utc, "both usage journal leaves span one UTC day");
 }
 
 /// The body of the one migration whose file name starts with `stem`.
