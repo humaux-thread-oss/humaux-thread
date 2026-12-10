@@ -352,7 +352,7 @@ fn seed_tenant(
 ) -> Result<SeededTenant, postgres::Error> {
     let tenant_id: Uuid = admin
         .query_one(
-            "INSERT INTO control.tenants (name) VALUES ($1) RETURNING tenant_id",
+            "INSERT INTO control.tenants (name, state) VALUES ($1, 'ACTIVE') RETURNING tenant_id",
             &[&label],
         )?
         .get(0);

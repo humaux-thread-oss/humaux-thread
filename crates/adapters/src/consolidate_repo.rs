@@ -1,6 +1,6 @@
 //! `adapters::consolidate_repo` — §11.6/§11.7 Private Memory Consolidation SQL, through [`ConsolidationDbPool`] only.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[control.memory_automation_policies] w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.context_bindings, private.events, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidation_reasoner, adapters::derived_job_lease, adapters::memory_governance_repo, adapters::memory_repo, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::consolidate, application::consolidation_execution, domain::authority, domain::consolidate, domain::error, domain::ids, domain::ticket_family, projection::stream]
-//! Called-by: [adapters::consolidation_reasoner, adapters::distill_reasoner, tests]
+//! Called-by: [adapters::consolidation_reasoner, adapters::distill_reasoner, adapters::distill_repo, tests]
 //! Invariants: [input selection and materialization happen in ONE REPEATABLE READ READ WRITE transaction (§11.7), so
 //!   no concurrent insert can leak into a run; a lost lease is LostRace and an unknown source UnknownSource, never a
 //!   partial publish; the rollup ticket lands on the source memory's home stream (ADR-0057 D-M)]
@@ -126,6 +126,29 @@ async fn set_tenant_local(
     Ok(())
 }
 
+/// §11.5.1 checks the policy under the verified reasoning-domain owner's RLS identity.
+pub(crate) async fn owner_has_byok_budget(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    owner_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+    )
+    .bind(tenant_id.to_string())
+    .bind(owner_user_id.to_string())
+    .execute(&mut **txn)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM control.memory_automation_policies \
+         WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0)",
+    )
+    .bind(tenant_id)
+    .bind(owner_user_id)
+    .fetch_one(&mut **txn)
+    .await
+}
+
 /// ADR-0036 binding lookup with the domain owner's §11.5.1 policy check.
 pub async fn resolve_consolidate_binding(
     pool: &ConsolidationDbPool,
@@ -150,18 +173,7 @@ pub async fn resolve_consolidate_binding(
         crate::consolidation_reasoner::domain_owner(&mut txn, tenant_id, reasoning_domain_id)
             .await
             .map_err(ConsolidateRepoError::Owner)?;
-    sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
-        .bind(owner.to_string())
-        .execute(&mut *txn)
-        .await?;
-    let has_budget: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM control.memory_automation_policies \
-         WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0)",
-    )
-    .bind(tenant_id)
-    .bind(owner)
-    .fetch_one(&mut *txn)
-    .await?;
+    let has_budget = owner_has_byok_budget(&mut txn, tenant_id, owner).await?;
     txn.commit().await?;
     if has_budget {
         Ok(ConsolidationDispatchRoute::Bound(
