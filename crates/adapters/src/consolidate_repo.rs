@@ -19,7 +19,7 @@ use humaux_application::consolidate::{
     validate_rollup_before_publish,
 };
 use humaux_application::consolidation_execution::{
-    ConsolidationDispatchRoute, ConsolidationStore, RollupParts, RollupWire,
+    ConsolidationDispatchRoute, ConsolidationStore, RollupParts, RollupWire, RunOnceError,
 };
 pub use humaux_application::consolidation_execution::{MaterializedInput, PublishOutcome};
 use humaux_domain::authority::{AuthorityClass, EvidenceId, MemoryId};
@@ -62,7 +62,6 @@ pub enum ConsolidateRepoError {
     Jobs(sqlx::Error),
     /// ADR-0057 D-M: an unavailable home stream leaves publication retryable.
     HomeStream(ErrorCode),
-    Owner(PrivateReasoningError),
 }
 
 impl From<sqlx::Error> for ConsolidateRepoError {
@@ -102,13 +101,6 @@ impl std::fmt::Display for ConsolidateRepoError {
             Self::HomeStream(code) => write!(
                 f,
                 "consolidate_repo: the rollup ticket's home stream is unavailable: {code:?}"
-            ),
-            Self::Owner(error) => write!(
-                f,
-                "consolidate_repo: {}",
-                error
-                    .class()
-                    .unwrap_or("reasoning domain owner unavailable")
             ),
         }
     }
@@ -154,31 +146,36 @@ pub async fn resolve_consolidate_binding(
     pool: &ConsolidationDbPool,
     tenant_id: Uuid,
     reasoning_domain_id: Uuid,
-) -> Result<ConsolidationDispatchRoute, ConsolidateRepoError> {
+) -> Result<ConsolidationDispatchRoute, RunOnceError<ConsolidateRepoError>> {
+    let db = |error| RunOnceError::Repo(ConsolidateRepoError::Db(error));
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-    let mut txn = pool.pool().begin().await?;
-    set_tenant_local(&mut txn, tenant_id).await?;
+    let mut txn = pool.pool().begin().await.map_err(db)?;
+    set_tenant_local(&mut txn, tenant_id)
+        .await
+        .map_err(RunOnceError::Repo)?;
     let row = sqlx::query(
         "SELECT binding_id, binding_version \
          FROM control.current_reasoning_route_binding($1, 'PRIVATE_CONSOLIDATE')",
     )
     .bind(reasoning_domain_id)
     .fetch_optional(&mut *txn)
-    .await?;
+    .await
+    .map_err(db)?;
     let Some(row) = row else {
-        txn.commit().await?;
+        txn.commit().await.map_err(db)?;
         return Ok(ConsolidationDispatchRoute::Missing);
     };
     let owner =
         crate::consolidation_reasoner::domain_owner(&mut txn, tenant_id, reasoning_domain_id)
-            .await
-            .map_err(ConsolidateRepoError::Owner)?;
-    let has_budget = owner_has_byok_budget(&mut txn, tenant_id, owner).await?;
-    txn.commit().await?;
+            .await?;
+    let has_budget = owner_has_byok_budget(&mut txn, tenant_id, owner)
+        .await
+        .map_err(db)?;
+    txn.commit().await.map_err(db)?;
     if has_budget {
         Ok(ConsolidationDispatchRoute::Bound(
-            ReasoningRouteBindingId(row.try_get("binding_id")?),
-            ReasoningRouteBindingVersion(row.try_get("binding_version")?),
+            ReasoningRouteBindingId(row.try_get("binding_id").map_err(db)?),
+            ReasoningRouteBindingVersion(row.try_get("binding_version").map_err(db)?),
         ))
     } else {
         Ok(ConsolidationDispatchRoute::SkipBudget)
@@ -729,16 +726,16 @@ impl ConsolidationStore for ConsolidationDbPool {
         &self,
         tenant_id: Uuid,
         domain_id: Uuid,
-    ) -> Result<ConsolidationDispatchRoute, Self::Error> {
+    ) -> Result<ConsolidationDispatchRoute, RunOnceError<Self::Error>> {
         resolve_consolidate_binding(self, tenant_id, domain_id).await
     }
 
     fn error_class(error: &Self::Error) -> ErrorCode {
         match error {
             ConsolidateRepoError::HomeStream(code) => *code,
-            ConsolidateRepoError::Db(_)
-            | ConsolidateRepoError::Jobs(_)
-            | ConsolidateRepoError::Owner(_) => ErrorCode::DependencyUnavailable,
+            ConsolidateRepoError::Db(_) | ConsolidateRepoError::Jobs(_) => {
+                ErrorCode::DependencyUnavailable
+            }
             _ => ErrorCode::InvalidInput,
         }
     }

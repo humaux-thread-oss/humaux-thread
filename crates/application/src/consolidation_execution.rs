@@ -35,7 +35,10 @@ pub struct MaterializedInput {
     pub evidence_id: EvidenceId,
 }
 
-/// Outcome of a consolidation dispatch, including policy skips before run creation.
+/// Outcome of [`ConsolidationStore::publish_rollup`] — the three terminal `ConsolidationRunState`s it can reach
+/// (`SUCCEEDED` / `SUCCEEDED_NO_OUTPUT` / `STALE_INPUT`; `FAILED` is the caller's to set on an
+/// inference error, before ever calling this function), plus `LostLease`, which reaches NO
+/// terminal state because the whole transaction rolled back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishOutcome {
     /// A rollup and its source closure committed.
@@ -45,8 +48,6 @@ pub enum PublishOutcome {
     },
     /// The run had no eligible source output.
     NoOutput,
-    /// The domain owner has no positive BYOK budget.
-    SkipBudget,
     /// The input snapshot changed before publication.
     StaleInput,
     /// The caller passed a lease fence and the job it names was already
@@ -64,6 +65,11 @@ pub enum ConsolidationDispatchRoute {
     SkipBudget,
     /// The binding can enter the existing private inference path.
     Bound(ReasoningRouteBindingId, ReasoningRouteBindingVersion),
+}
+
+enum ClaimedRunOutcome {
+    Run(PublishOutcome),
+    SkipBudget,
 }
 
 /// The consolidation snapshot, run state and atomic rollup publication (§11.7–§11.9).
@@ -119,7 +125,7 @@ pub trait ConsolidationStore: Sync {
         &self,
         tenant_id: Uuid,
         domain_id: Uuid,
-    ) -> Result<ConsolidationDispatchRoute, Self::Error>;
+    ) -> Result<ConsolidationDispatchRoute, RunOnceError<Self::Error>>;
 
     /// Preserve the terminal class of a storage failure for dispatch metrics.
     fn error_class(error: &Self::Error) -> ErrorCode;
@@ -470,22 +476,22 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
             // Already settled DONE inside `publish_rollup`'s own transaction (the fence): the
             // rollup and the terminal transition committed together, so there is no second
             // settle to do and no window between them for the lease to lapse in.
-            Ok(PublishOutcome::Published { .. }) => {
+            Ok(ClaimedRunOutcome::Run(PublishOutcome::Published { .. })) => {
                 report.published += 1;
                 continue;
             }
             // The fence found the job re-claimed: this worker's transaction rolled back and
             // wrote NOTHING. The worker that now holds the job publishes the one rollup.
-            Ok(PublishOutcome::LostLease) => {
+            Ok(ClaimedRunOutcome::Run(PublishOutcome::LostLease)) => {
                 report.lost_lease += 1;
                 report.last_error.get_or_insert(ErrorCode::Conflict);
                 continue;
             }
-            Ok(PublishOutcome::NoOutput) => {
+            Ok(ClaimedRunOutcome::Run(PublishOutcome::NoOutput)) => {
                 report.no_output += 1;
                 JobOutcome::Done
             }
-            Ok(PublishOutcome::SkipBudget) => {
+            Ok(ClaimedRunOutcome::SkipBudget) => {
                 eprintln!(
                     "humaux-consolidation-worker: job {} (tenant {}) outcome=SKIP_BUDGET",
                     job.job_id, job.tenant_id
@@ -494,7 +500,7 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
             }
             // §11.7: a stale run publishes nothing and the next run redoes it — that is a
             // release, not a completion.
-            Ok(PublishOutcome::StaleInput) => {
+            Ok(ClaimedRunOutcome::Run(PublishOutcome::StaleInput)) => {
                 report.stale_input += 1;
                 retry_or_park(job.attempt >= config.max_attempts, &mut report, None)
             }
@@ -603,7 +609,7 @@ async fn run_claimed_job<P: PrivateReasoningPort, S: ConsolidationJobPort + Roll
     bind_port: &impl Fn(Uuid, Uuid) -> P,
     config: &DispatchConfig,
     job: &ConsolidationClaim<S::Lease<'_>>,
-) -> Result<PublishOutcome, RunOnceError<S::Error>> {
+) -> Result<ClaimedRunOutcome, RunOnceError<S::Error>> {
     let Some(reasoning_domain_id) = payload_reasoning_domain(&job.payload) else {
         return Err(RunOnceError::Reasoning(PrivateReasoningError::new(
             "DERIVED_CONSOLIDATE payload carries no reasoning_domain_id",
@@ -614,11 +620,10 @@ async fn run_claimed_job<P: PrivateReasoningPort, S: ConsolidationJobPort + Roll
     // this job, so it gets its own error class and never reaches `retry_or_park`.
     let (binding_id, binding_version) = match store
         .resolve_binding(job.tenant_id, reasoning_domain_id)
-        .await
-        .map_err(RunOnceError::Repo)?
+        .await?
     {
         ConsolidationDispatchRoute::Bound(id, version) => (id, version),
-        ConsolidationDispatchRoute::SkipBudget => return Ok(PublishOutcome::SkipBudget),
+        ConsolidationDispatchRoute::SkipBudget => return Ok(ClaimedRunOutcome::SkipBudget),
         ConsolidationDispatchRoute::Missing => {
             return Err(RunOnceError::NotReady(
                 "no admitted PRIVATE_CONSOLIDATE route binding for this tenant/domain",
@@ -641,6 +646,7 @@ async fn run_claimed_job<P: PrivateReasoningPort, S: ConsolidationJobPort + Roll
         Some(&job.lease),
     )
     .await
+    .map(ClaimedRunOutcome::Run)
 }
 
 /// A dispatch pass could not claim work.
