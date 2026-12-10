@@ -277,9 +277,26 @@ pub async fn remember_for_task_run_atomically(
         .map_err(|error| error.into_sourced().code)
 }
 
+/// Gateway-supplied runtime and authenticated metering inputs for one receipt store.
+pub struct ReceiptStoreWiring<'a> {
+    pub pool: &'a RuntimeDbPool,
+    pub meter: &'a dyn memory_governance_repo::LifecycleMeter,
+    pub authorization_epoch: i64,
+}
+
+impl<'a> ReceiptStoreWiring<'a> {
+    pub(crate) fn quota(
+        &self,
+        legacy: &'a dyn QuotaReservationPort,
+    ) -> Box<dyn memory_governance_repo::LifecycleQuota + 'a> {
+        self.meter
+            .for_confirmed_write(legacy, self.authorization_epoch)
+    }
+}
+
 /// The PG note-create port binds the same attribution ladder as note replacement (ADR-0067).
 pub struct PostgresNoteStore<'a> {
-    pool: &'a RuntimeDbPool,
+    wiring: ReceiptStoreWiring<'a>,
     quota: &'a dyn QuotaReservationPort,
     attribution: &'a dyn MemoryAttribution,
 }
@@ -288,12 +305,12 @@ impl<'a> PostgresNoteStore<'a> {
     /// Bind the runtime role and the configured attribution ladder.
     /// The composition root binds the trusted [quota port](QuotaReservationPort).
     pub fn new(
-        pool: &'a RuntimeDbPool,
+        wiring: ReceiptStoreWiring<'a>,
         quota: &'a dyn QuotaReservationPort,
         attribution: &'a dyn MemoryAttribution,
     ) -> Self {
         Self {
-            pool,
+            wiring,
             quota,
             attribution,
         }
@@ -308,14 +325,16 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
         request: AtomicRememberRequest,
         note: NoteIntake,
     ) -> Result<AtomicRememberResult, ReceiptWriteError> {
+        let quota = self.wiring.quota(self.quota);
         let outcome = note_with_receipt(
-            (self.pool, self.quota),
+            (self.wiring.pool, quota.as_ref()),
             authorization,
             request,
             (note, self.attribution),
             None,
         )
         .await?;
+        quota.publish_after_commit(authorization);
         Ok(stored(outcome)?)
     }
 
@@ -335,8 +354,9 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
             nonce_sha256: binding.nonce_sha256,
             request_sha256: binding.request_sha256,
         });
-        note_with_receipt(
-            (self.pool, self.quota),
+        let quota = self.wiring.quota(self.quota);
+        let outcome = note_with_receipt(
+            (self.wiring.pool, quota.as_ref()),
             authorization,
             request,
             (note, self.attribution),
@@ -346,7 +366,9 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
                 claim,
             }),
         )
-        .await
+        .await?;
+        quota.publish_after_commit(authorization);
+        Ok(outcome)
     }
 }
 

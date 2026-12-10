@@ -733,7 +733,9 @@ impl GatewayMcpApplication {
                 },
                 async move |admitted, request| {
                     accept_remember(
-                        &self.remember_store.create(),
+                        &self
+                            .remember_store
+                            .for_epoch(admitted.authorization_epoch()),
                         admitted.authorization(),
                         request,
                         // T04c and ADR-0078 D-D A1: the receipt transaction verifies the run and project before writing.
@@ -843,7 +845,7 @@ impl GatewayMcpApplication {
                 },
                 async move |admitted, request| {
                     put_note(
-                        &self.note_store.create(),
+                        &self.note_store.for_epoch(admitted.authorization_epoch()),
                         admitted.authorization(),
                         request,
                         wire.note,
@@ -3803,7 +3805,7 @@ impl NoteReplaceLeg {
             None,
         )?;
         replace_note(
-            &self.store.create(),
+            &self.store.for_epoch(request.authorization_epoch()),
             request.authorization(),
             AtomicRememberRequest {
                 request_id: request.request_id(),
