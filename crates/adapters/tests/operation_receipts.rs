@@ -1146,8 +1146,9 @@ fn memory_get_compat_lease_hold_first_excludes_legacy_before_and_after_journal()
         ));
         assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 0));
 
-        let (state, event, transitioned) = finish_get_hold(&handle, new_request, plan, true, true)
-            .expect("the matching audit and journal commit");
+        let (state, event, transitioned) =
+            finish_get_hold(&handle, new_request, plan, (&lease, 0), true, true)
+                .expect("the matching audit and journal commit");
         assert_eq!(state, "CONSUMED");
         assert!(event.is_some() && transitioned);
         assert!(matches!(
@@ -1277,6 +1278,7 @@ fn finish_get_hold(
     handle: &Handle,
     request: Uuid,
     plan: Uuid,
+    (lease, slot): (&GetLease, i32),
     consume: bool,
     write_audit: bool,
 ) -> Result<GetSettlement, sqlx::Error> {
@@ -1294,14 +1296,27 @@ fn finish_get_hold(
         let mut txn = conn.begin().await.unwrap();
         bind_get_fixture(&mut txn, &handle.auth).await?;
         let outcome: GetSettlement = sqlx::query_as(
-            "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot($1,$2,$3,$4,$5,$6,$7)",
+            "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot(
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         )
-        .bind(handle.tenant_id).bind(request).bind(handle.principal_id).bind(0_i64)
-        .bind("a".repeat(64)).bind(consume).bind(audit.event_id.0)
-        .fetch_one(&mut *txn).await?;
+        .bind(handle.tenant_id)
+        .bind(request)
+        .bind(handle.principal_id)
+        .bind(0_i64)
+        .bind("a".repeat(64))
+        .bind(lease.id)
+        .bind(lease.boot)
+        .bind(1_i64)
+        .bind(lease.lease.window_start)
+        .bind(slot)
+        .bind(consume)
+        .bind(audit.event_id.0)
+        .fetch_one(&mut *txn)
+        .await?;
         if outcome.2 && write_audit {
             audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &audit)
-                .await.unwrap();
+                .await
+                .unwrap();
         }
         txn.commit().await?;
         Ok(outcome)
@@ -1455,7 +1470,7 @@ fn memory_get_durable_release_allows_only_another_request_to_reuse_the_slot() {
             "a terminal audit cannot advance the held row on its own"
         );
         assert_eq!(
-            finish_get_hold(&handle, first, plan, false, true).unwrap(),
+            finish_get_hold(&handle, first, plan, (&lease, 0), false, true).unwrap(),
             ("RELEASED".into(), None, true)
         );
         let released = read_get_hold(&handle, first, 0);
@@ -1470,7 +1485,7 @@ fn memory_get_durable_release_allows_only_another_request_to_reuse_the_slot() {
             Err(ErrorCode::Conflict)
         );
         assert_eq!(
-            finish_get_hold(&handle, first, plan, true, true).unwrap(),
+            finish_get_hold(&handle, first, plan, (&lease, 0), true, true).unwrap(),
             ("RELEASED".into(), None, false)
         );
         assert_eq!(get_charge_rows(&mut handle, first), (0, 1, 0));
@@ -1484,7 +1499,19 @@ fn memory_get_durable_release_allows_only_another_request_to_reuse_the_slot() {
             spend_get_slot(&handle, &lease.lease, next, 1),
             Err(ErrorCode::Conflict)
         );
-        let (state, event, changed) = finish_get_hold(&handle, next, plan, true, true).unwrap();
+        assert_eq!(
+            get_sqlstate(finish_get_hold(
+                &handle,
+                next,
+                plan,
+                (&lease, 1),
+                true,
+                true
+            )),
+            "40001"
+        );
+        let (state, event, changed) =
+            finish_get_hold(&handle, next, plan, (&lease, 0), true, true).unwrap();
         assert_eq!((state.as_str(), changed), ("CONSUMED", true));
         assert!(event.is_some());
         assert_eq!(
@@ -1492,14 +1519,27 @@ fn memory_get_durable_release_allows_only_another_request_to_reuse_the_slot() {
             Some(("CONSUMED".into(), event, false))
         );
         assert_eq!(
-            finish_get_hold(&handle, next, plan, true, true).unwrap(),
+            finish_get_hold(&handle, next, plan, (&lease, 0), true, true).unwrap(),
             ("CONSUMED".into(), event, false)
         );
         assert_eq!(
-            finish_get_hold(&handle, next, plan, false, true).unwrap(),
+            finish_get_hold(&handle, next, plan, (&lease, 0), false, true).unwrap(),
             ("CONSUMED".into(), event, false)
         );
         assert_eq!(get_charge_rows(&mut handle, next), (0, 1, 1));
+        let terminal_counts = handle.admin.query_one(
+            "SELECT count(*) FILTER (WHERE request_id=$2::uuid::text AND action='MCP_QUOTA_RELEASED'),
+                    count(*) FILTER (WHERE request_id=$3::uuid::text AND action='MCP_QUOTA_CONSUMED')
+             FROM control.audit_events WHERE tenant_id=$1 AND resource_id='memory.get' AND metadata ? 'plan'",
+            &[&handle.tenant_id, &first, &next],
+        ).unwrap();
+        assert_eq!(
+            (
+                terminal_counts.get::<_, i64>(0),
+                terminal_counts.get::<_, i64>(1)
+            ),
+            (1, 1)
+        );
         println!(
             "0357 rejects the 882c24d3 release arm: the released request adds zero journal rows; the next request reuses its released slot once"
         );
@@ -1535,7 +1575,14 @@ fn memory_get_durable_audit_failure_rolls_back_hold_and_settlement() {
         commit_get_hold(&handle, request, plan, &lease, 0).unwrap();
         for consume in [true, false] {
             assert_eq!(
-                get_sqlstate(finish_get_hold(&handle, request, plan, consume, false)),
+                get_sqlstate(finish_get_hold(
+                    &handle,
+                    request,
+                    plan,
+                    (&lease, 0),
+                    consume,
+                    false
+                )),
                 "23514"
             );
             assert_eq!(
@@ -1545,7 +1592,8 @@ fn memory_get_durable_audit_failure_rolls_back_hold_and_settlement() {
             assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 0));
         }
         // A retry after losing the response reconciles against the original durable identity.
-        let (state, event, changed) = finish_get_hold(&handle, request, plan, true, true).unwrap();
+        let (state, event, changed) =
+            finish_get_hold(&handle, request, plan, (&lease, 0), true, true).unwrap();
         assert_eq!((state.as_str(), changed), ("CONSUMED", true));
         assert_eq!(
             read_get_hold(&handle, request, 0),

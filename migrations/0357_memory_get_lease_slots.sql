@@ -88,6 +88,7 @@ $$;
 
 CREATE FUNCTION control.finish_memory_get_slot(
   p_tenant uuid, p_request uuid, p_principal uuid, p_epoch bigint, p_fingerprint text,
+  p_lease uuid, p_boot uuid, p_fence bigint, p_window timestamptz, p_slot integer,
   p_consume boolean, p_audit uuid
 ) RETURNS TABLE (state text, event_id uuid, transitioned boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -103,7 +104,9 @@ BEGIN
   SELECT * INTO v_hold FROM control.memory_get_lease_slots h
    WHERE (h.tenant_id,h.request_id) = (p_tenant,p_request);
   IF NOT FOUND OR (v_hold.principal_id,v_hold.authorization_epoch,v_hold.request_fingerprint)
-        IS DISTINCT FROM (p_principal,p_epoch,p_fingerprint) THEN
+        IS DISTINCT FROM (p_principal,p_epoch,p_fingerprint)
+     OR (v_hold.lease_id,v_hold.gateway_boot_id,v_hold.fence_generation,v_hold.window_start,v_hold.slot)
+        IS DISTINCT FROM (p_lease,p_boot,p_fence,p_window,p_slot) THEN
     RAISE EXCEPTION 'memory.get hold identity mismatch' USING ERRCODE = '40001';
   END IF;
   IF v_hold.state <> 'HELD' THEN
@@ -139,7 +142,8 @@ $$;
 
 CREATE FUNCTION control.read_memory_get_slot(
   p_tenant uuid, p_request uuid, p_principal uuid, p_epoch bigint, p_fingerprint text
-) RETURNS TABLE (state text, event_id uuid, reusable boolean)
+) RETURNS TABLE (state text, event_id uuid, reusable boolean, lease_id uuid, gateway_boot_id uuid,
+    fence_generation bigint, window_start timestamptz, slot integer)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
   PERFORM control.lock_memory_get_request(p_tenant,p_request);
@@ -149,9 +153,11 @@ BEGIN
        AND l.expires_at > clock_timestamp()
        AND NOT EXISTS (SELECT FROM control.memory_get_lease_slots occupied
           WHERE (occupied.lease_id,occupied.slot) = (h.lease_id,h.slot) AND occupied.state <> 'RELEASED')
-       AND NOT EXISTS (SELECT FROM ops.usage_journal j WHERE (j.lease_id,j.slot) = (h.lease_id,h.slot))
+       AND NOT EXISTS (SELECT FROM ops.usage_journal j WHERE (j.lease_id,j.slot) = (h.lease_id,h.slot)),
+      h.lease_id,h.gateway_boot_id,h.fence_generation,h.window_start,h.slot
     FROM control.memory_get_lease_slots h
-    JOIN control.quota_leases l USING (tenant_id,lease_id,window_start)
+    JOIN control.quota_leases l
+      ON (l.tenant_id,l.lease_id,l.window_start) = (h.tenant_id,h.lease_id,h.window_start)
    WHERE (h.tenant_id,h.request_id,h.principal_id,h.authorization_epoch,h.request_fingerprint)
        = (p_tenant,p_request,p_principal,p_epoch,p_fingerprint);
 END;
@@ -255,16 +261,17 @@ FOR EACH ROW EXECUTE FUNCTION control.require_memory_get_lease_hold();
 ALTER FUNCTION control.lock_memory_get_request(uuid,uuid) OWNER TO role_migration_owner;
 ALTER FUNCTION control.hold_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid)
   OWNER TO role_migration_owner;
-ALTER FUNCTION control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,boolean,uuid) OWNER TO role_migration_owner;
+ALTER FUNCTION control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid)
+  OWNER TO role_migration_owner;
 ALTER FUNCTION control.read_memory_get_slot(uuid,uuid,uuid,bigint,text) OWNER TO role_migration_owner;
 ALTER FUNCTION control.require_memory_get_slot_audit() OWNER TO role_migration_owner;
 ALTER FUNCTION control.guard_memory_get_terminal_audit() OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.lock_memory_get_request(uuid,uuid),
   control.hold_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid),
-  control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,boolean,uuid),
+  control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid),
   control.read_memory_get_slot(uuid,uuid,uuid,bigint,text),
   control.require_memory_get_slot_audit(), control.guard_memory_get_terminal_audit() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   control.hold_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid),
-  control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,boolean,uuid),
+  control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid),
   control.read_memory_get_slot(uuid,uuid,uuid,bigint,text) TO role_gateway;

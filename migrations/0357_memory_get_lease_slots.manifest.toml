@@ -24,7 +24,8 @@ SELECT EXISTS (SELECT FROM pg_class WHERE oid='control.memory_get_lease_slots'::
    AND NOT has_function_privilege('role_gateway','control.guard_memory_get_terminal_audit()','EXECUTE')
    AND has_function_privilege('role_gateway',
          'control.hold_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid)','EXECUTE')
-   AND has_function_privilege('role_gateway','control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,boolean,uuid)','EXECUTE')
+   AND has_function_privilege('role_gateway',
+         'control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid)','EXECUTE')
    AND has_function_privilege('role_gateway','control.read_memory_get_slot(uuid,uuid,uuid,bigint,text)','EXECUTE')
    AS postcheck_ok
 """
