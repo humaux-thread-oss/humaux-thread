@@ -181,7 +181,12 @@ $$;
 ALTER FUNCTION control.retire_receipt_journal_fingerprint() OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.retire_receipt_journal_fingerprint() FROM PUBLIC;
 CREATE TRIGGER retire_receipt_journal_fingerprint BEFORE UPDATE ON ops.usage_journal
-FOR EACH ROW EXECUTE FUNCTION control.retire_receipt_journal_fingerprint();
+FOR EACH ROW WHEN (
+  OLD.operation IN ('remember.put','memory.note_put')
+  OR NEW.operation IN ('remember.put','memory.note_put')
+  OR OLD.fingerprint_retired_by IS DISTINCT FROM NEW.fingerprint_retired_by
+)
+EXECUTE FUNCTION control.retire_receipt_journal_fingerprint();
 
 -- The previous gateway binary can still reserve BMO for both receipt-metered operations.
 CREATE OR REPLACE TRIGGER reject_legacy_pin_after_journal BEFORE INSERT ON control.usage_reservations
