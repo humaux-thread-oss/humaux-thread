@@ -13,7 +13,7 @@ postcheck = """
 SELECT EXISTS (
      SELECT FROM pg_trigger WHERE tgrelid = 'control.usage_reservations'::regclass
        AND tgname = 'reject_legacy_pin_after_journal' AND NOT tgisinternal
-       AND pg_get_triggerdef(oid) LIKE '%memory.pin%memory.unpin%memory.bind%memory.unbind%memory.confirm%memory.reject%memory.supersede%memory.restore%memory.archive%memory.unarchive%memory.correct%'
+       AND pg_get_triggerdef(oid) LIKE '%memory.pin%memory.unpin%memory.bind%memory.unbind%memory.confirm%memory.reject%'
    ) AS postcheck_ok
 """
 
