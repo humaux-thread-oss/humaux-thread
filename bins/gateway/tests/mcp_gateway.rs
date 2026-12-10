@@ -18604,6 +18604,211 @@ fn all_rows_satisfy_g59_4(handle: &mut Handle) -> bool {
         .get(0)
 }
 
+async fn metered_governance_call(
+    address: SocketAddr,
+    bearer: &str,
+    id: u64,
+    op: DestructiveOp,
+    (target, successor): (Uuid, Uuid),
+    token: Option<&str>,
+) -> (u16, Value) {
+    match op {
+        DestructiveOp::MemorySupersede => {
+            supersede_call(address, bearer, id, target, successor, token).await
+        }
+        DestructiveOp::MemoryRestore => restore_call(address, bearer, id, target, token).await,
+        DestructiveOp::MemoryArchive => {
+            archive_call(address, bearer, id, "archive", target, token).await
+        }
+        DestructiveOp::MemoryUnarchive => {
+            archive_call(address, bearer, id, "unarchive", target, token).await
+        }
+        DestructiveOp::MemoryCorrect => {
+            correct_call(
+                address,
+                bearer,
+                id,
+                target,
+                "synthetic corrected memory",
+                token,
+            )
+            .await
+        }
+        _ => unreachable!("this test sends direct governance writes"),
+    }
+}
+
+fn metered_governance_ledger(handle: &mut Handle) -> (i64, i64, i64) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+                (SELECT count(DISTINCT lease_id) FROM ops.usage_journal WHERE tenant_id=$1),
+                (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)",
+            &[&handle.tenant_id],
+        )
+        .expect("read both ledgers in the synthetic fixture");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+fn assert_governance_journal_identity(
+    handle: &mut Handle,
+    principal: Uuid,
+    op: DestructiveOp,
+    expected: (i64, Uuid),
+) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT j.authorization_epoch,l.plan_version_id
+         FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
+         WHERE j.tenant_id=$1 AND j.operation=$2 AND j.principal_id=$3",
+            &[&handle.tenant_id, &op.operation_key(), &principal],
+        )
+        .expect("one journal row for the admitted operation");
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, Uuid>(1)), expected);
+}
+
+async fn assert_metered_governance_op(
+    handle: &mut Handle,
+    address: SocketAddr,
+    credential: &operation_receipt_fixture::SyntheticServiceCredential,
+    operands: (Uuid, Uuid),
+    epoch_and_plan: (i64, Uuid),
+    op: DestructiveOp,
+    id: u64,
+) {
+    let bearer = credential.bearer.as_str();
+    let before = tokio::task::block_in_place(|| metered_governance_ledger(handle));
+    let (status, mint) = metered_governance_call(address, bearer, id + 1, op, operands, None).await;
+    assert_eq!(status, 200, "{mint}");
+    let confirmation = assert_tool_response(&mint, ToolName::Memory);
+    assert_eq!(confirmation["operation"], op.operation_key());
+    assert_eq!(confirmation["confirmation_required"], true);
+    let token = confirmation["confirm_token"]
+        .as_str()
+        .expect("a confirmation token");
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            metered_governance_ledger(handle),
+            before,
+            "{op:?} mint is free"
+        );
+    });
+
+    let (status, done) =
+        metered_governance_call(address, bearer, id + 2, op, operands, Some(token)).await;
+    assert_eq!(status, 200, "{done}");
+    let committed = assert_tool_response(&done, ToolName::Memory);
+    assert!(committed["stream_seq"].as_i64().is_some(), "{done}");
+    let after = tokio::task::block_in_place(|| {
+        let counts = metered_governance_ledger(handle);
+        assert_eq!(
+            counts,
+            (before.0 + 1, 1, 0),
+            "{op:?} spends one slot on the shared committed lease"
+        );
+        assert_governance_journal_identity(handle, credential.api_key_id, op, epoch_and_plan);
+        counts
+    });
+
+    let (status, replay) =
+        metered_governance_call(address, bearer, id + 3, op, operands, Some(token)).await;
+    assert_eq!(status, 200, "{replay}");
+    if op == DestructiveOp::MemorySupersede {
+        assert_tool_error(&replay, "CONFLICT");
+    } else {
+        assert_eq!(
+            assert_tool_response(&replay, ToolName::Memory)["stream_seq"],
+            committed["stream_seq"],
+            "{op:?} replays its original result",
+        );
+    }
+
+    if op == DestructiveOp::MemoryArchive {
+        let refused_token =
+            mint_archive_token(address, bearer, id + 4, "archive", operands.0).await;
+        let (status, refused) = archive_call(
+            address,
+            bearer,
+            id + 5,
+            "archive",
+            operands.0,
+            Some(&refused_token),
+        )
+        .await;
+        assert_eq!(status, 200, "{refused}");
+        assert_restore_conflict(&refused, 1201, "ALREADY_IN_STATE");
+        tokio::task::block_in_place(|| {
+            assert_eq!(token_consumed(handle, &refused_token), Some(false))
+        });
+    }
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            metered_governance_ledger(handle),
+            after,
+            "{op:?} replay or refusal stays free"
+        );
+    });
+}
+
+#[test]
+fn native_mcp_governance_lease_uses_guard_epoch_and_original_replies() {
+    run_db_fixture::<Fixture, _>("native_mcp_governance_confirmed_lease", |mut handle| {
+        let prefix = format!("mgls{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let wire = format!("{prefix}.{}", "a".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            64,
+        );
+        let plan = seed_pin_lease_provenance(&mut handle);
+        let epoch: i64 = handle
+            .admin
+            .query_one(
+                "SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .expect("guard reads this tenant's trusted routing epoch")
+            .get(0);
+        let target = handle.seed_workspace_visible_context_record().memory_id;
+        let replacement = handle.seed_workspace_visible_context_record().memory_id;
+        let rt = handle.rt.handle().clone();
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("verified gateway pool");
+        let app = application(&handle, runtime);
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            let operands = (target, replacement);
+            for (index, op) in [
+                DestructiveOp::MemorySupersede,
+                DestructiveOp::MemoryRestore,
+                DestructiveOp::MemoryArchive,
+                DestructiveOp::MemoryUnarchive,
+                DestructiveOp::MemoryCorrect,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_metered_governance_op(
+                    &mut handle,
+                    address,
+                    &credential,
+                    operands,
+                    (epoch, plan),
+                    op,
+                    (index as u64) * 10,
+                )
+                .await;
+            }
+            stop_server(server).await.expect("server shutdown");
+        });
+    });
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // One real HTTP fixture carries the whole (a)-(g) acceptance matrix.
 fn native_mcp_memory_supersede_confirm_gate_acceptance() {

@@ -1970,6 +1970,7 @@ written by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_gateway`
@@ -3881,6 +3882,7 @@ written by:
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -3940,6 +3942,7 @@ written by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
+- (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -4518,6 +4521,7 @@ foreign keys (outgoing):
 - fk: tenant_id, entitlement_key, window_start -> control.quota_windows (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -7327,6 +7331,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::governance_quota`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11346,6 +11351,7 @@ foreign keys (outgoing):
 - fk: tenant_id, lease_id, window_start -> control.quota_leases (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::retention`

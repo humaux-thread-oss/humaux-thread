@@ -1,7 +1,7 @@
 //! `adapters::memory_governance_repo` — §36 `memory.supersede`, the first confirm-gated governance write (ADR-0018,
 //!   D-C).
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time, uuid]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, projection.stream_checkpoints, projection.stream_log] w=[private.memory_records] x=[ops.append_memory_lifecycle]]; env=[]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::memory_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::archive, application::confirm, application::correct, application::lifecycle_execution, application::supersede, domain::affect, domain::audit, domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::lifecycle, domain::memory, domain::subject, projection::stream]
-//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::consolidate_repo, adapters::operation_receipt, gateway::bootstrap, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time, uuid]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, projection.stream_checkpoints, projection.stream_log] w=[private.memory_records] x=[ops.append_memory_lifecycle]]; env=[]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::memory_repo, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_reservation_port, adapters::read_gate, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::archive, application::confirm, application::correct, application::lifecycle_execution, application::supersede, domain::affect, domain::audit, domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::lifecycle, domain::memory, domain::subject, projection::stream]
+//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::consolidate_repo, adapters::operation_receipt, adapters::postgres::governance_meter, gateway::bootstrap, tests]
 //! Invariants: [one role_gateway transaction: BMO reserve -> confirm token consume -> visibility -> successor rule ->
 //!   conditional UPDATE -> lifecycle ticket; the UPDATE's WHERE is the only status judge (0 rows = Conflict); any
 //!   failure rolls back everything; every status change carries a lifecycle ticket on the target's home stream
@@ -37,6 +37,9 @@
 //! consistency_token bound to that seq. Restore's idempotency is the lifecycle table's own
 //! `UNIQUE(tenant, actor, idempotency_key)`: a replay returns the original event instead of
 //! `Conflict` (unlike supersede), so a lost-response retry is safe.
+
+#[path = "postgres/governance_meter.rs"]
+pub mod governance_meter;
 
 use std::time::Duration;
 
@@ -1860,11 +1863,26 @@ pub async fn correct_atomically(
     })
 }
 
+/// A metering port bound to one direct lifecycle transaction.
+pub trait LifecycleQuota: QuotaReservationPort {
+    fn publish_after_commit(self: Box<Self>, auth: &AuthorizationScope);
+}
+
+pub trait LifecycleMeter: Send + Sync {
+    fn for_confirmed_write<'a>(
+        &self,
+        legacy: &'a dyn QuotaReservationPort,
+        authorization_epoch: i64,
+    ) -> Box<dyn LifecycleQuota + 'a>;
+}
+
 /// PostgreSQL whole-transaction lifecycle boundary (§36; ADR-0130).
 pub struct PostgresLifecycleStore<'a> {
     pool: &'a RuntimeDbPool,
     quota: &'a dyn QuotaReservationPort,
     attribution: &'a dyn memory_repo::MemoryAttribution,
+    meter: &'a dyn LifecycleMeter,
+    authorization_epoch: i64,
 }
 impl<'a> PostgresLifecycleStore<'a> {
     /// The composition root binds the trusted [quota port](QuotaReservationPort) for §36.
@@ -1872,12 +1890,21 @@ impl<'a> PostgresLifecycleStore<'a> {
         pool: &'a RuntimeDbPool,
         quota: &'a dyn QuotaReservationPort,
         attribution: &'a dyn memory_repo::MemoryAttribution,
+        meter: &'a dyn LifecycleMeter,
+        authorization_epoch: i64,
     ) -> Self {
         Self {
             pool,
             quota,
             attribution,
+            meter,
+            authorization_epoch,
         }
+    }
+
+    fn quota_for_write(&self) -> Box<dyn LifecycleQuota + '_> {
+        self.meter
+            .for_confirmed_write(self.quota, self.authorization_epoch)
     }
 }
 fn lifecycle_parts(
@@ -1948,7 +1975,12 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
         auth: &AuthorizationScope,
         command: humaux_application::lifecycle_execution::SupersedeRequest,
     ) -> Result<SupersedeOutcome, ErrorCode> {
-        supersede_atomically(self.pool, self.quota, auth, supersede_request(command)?).await
+        let quota = self.quota_for_write();
+        let done =
+            supersede_atomically(self.pool, quota.as_ref(), auth, supersede_request(command)?)
+                .await?;
+        quota.publish_after_commit(auth);
+        Ok(done)
     }
     async fn restore(
         &self,
@@ -1956,9 +1988,10 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
         command: humaux_application::lifecycle_execution::RestoreRequest,
     ) -> Result<RestoreResult, ErrorCode> {
         let (audit, claim) = lifecycle_parts(command.finished_audit, command.claim)?;
-        restore_atomically(
+        let quota = self.quota_for_write();
+        let result = restore_atomically(
             self.pool,
-            self.quota,
+            quota.as_ref(),
             auth,
             RestoreRequest {
                 request_id: command.request_id,
@@ -1971,7 +2004,11 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
                 consistency_token_ttl: command.consistency_token_ttl,
             },
         )
-        .await
+        .await?;
+        if matches!(result, RestoreResult::Restored(_)) {
+            quota.publish_after_commit(auth);
+        }
+        Ok(result)
     }
     async fn correct(
         &self,
@@ -1979,9 +2016,10 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
         command: humaux_application::lifecycle_execution::CorrectRequest,
     ) -> Result<CorrectDone, ErrorCode> {
         let (audit, claim) = lifecycle_parts(command.finished_audit, command.claim)?;
-        correct_atomically(
+        let quota = self.quota_for_write();
+        let done = correct_atomically(
             self.pool,
-            self.quota,
+            quota.as_ref(),
             auth,
             CorrectRequest {
                 request_id: command.request_id,
@@ -2001,7 +2039,9 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
             },
             self.attribution,
         )
-        .await
+        .await?;
+        quota.publish_after_commit(auth);
+        Ok(done)
     }
     async fn archive(
         &self,
@@ -2009,9 +2049,10 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
         command: humaux_application::lifecycle_execution::ArchiveRequest,
     ) -> Result<ArchiveResult, ErrorCode> {
         let (audit, claim) = lifecycle_parts(command.finished_audit, command.claim)?;
-        archive_or_unarchive_atomically(
+        let quota = self.quota_for_write();
+        let result = archive_or_unarchive_atomically(
             self.pool,
-            self.quota,
+            quota.as_ref(),
             auth,
             ArchiveRequest {
                 request_id: command.request_id,
@@ -2024,7 +2065,11 @@ impl humaux_application::lifecycle_execution::LifecycleStore for PostgresLifecyc
                 op: command.op,
             },
         )
-        .await
+        .await?;
+        if matches!(result, ArchiveResult::Done(_)) {
+            quota.publish_after_commit(auth);
+        }
+        Ok(result)
     }
 }
 

@@ -2224,6 +2224,10 @@ path = "crates/cache/src/region.rs"
 contexts = ["identity_access", "retrieval_read_model"]
 
 [[shared_file]]
+path = "crates/adapters/src/postgres/governance_meter.rs"
+contexts = ["commercial", "knowledge_lifecycle"]
+
+[[shared_file]]
 path = "crates/adapters/src/postgres.rs"
 contexts = ["code_intelligence", "commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_association", "knowledge_backup", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "protocol_integration", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 

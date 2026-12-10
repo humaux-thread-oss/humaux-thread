@@ -429,7 +429,9 @@ pub(crate) async fn supersede(
 ) -> Result<SupersedeOutcome, ErrorCode> {
     let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::supersede(
-        &bootstrap.ports.lifecycle(),
+        &bootstrap
+            .ports
+            .lifecycle(write.request.authorization_epoch()),
         &authorization,
         SupersedeRequest {
             request_id: write.request.request_id(),
@@ -456,7 +458,9 @@ pub(crate) async fn restore(
 ) -> Result<RestoreResult, ErrorCode> {
     let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::restore(
-        &bootstrap.ports.lifecycle(),
+        &bootstrap
+            .ports
+            .lifecycle(write.request.authorization_epoch()),
         &authorization,
         RestoreRequest {
             request_id: write.request.request_id(),
@@ -500,7 +504,9 @@ pub(crate) async fn correct(
 ) -> Result<CorrectDone, ErrorCode> {
     let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::correct(
-        &bootstrap.ports.lifecycle(),
+        &bootstrap
+            .ports
+            .lifecycle(write.request.authorization_epoch()),
         &authorization,
         CorrectRequest {
             request_id: write.request.request_id(),
@@ -796,7 +802,9 @@ pub(crate) async fn archive(
 ) -> Result<ArchiveResult, ErrorCode> {
     let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::archive(
-        &bootstrap.ports.lifecycle(),
+        &bootstrap
+            .ports
+            .lifecycle(write.request.authorization_epoch()),
         &authorization,
         ArchiveRequest {
             request_id: write.request.request_id(),
