@@ -595,13 +595,26 @@ pub fn classify_sourced_command(
 pub struct PostgresRememberStore<'a> {
     pool: &'a RuntimeDbPool,
     quota: &'a dyn QuotaReservationPort,
+    metering: Option<(&'a dyn crate::memory_governance_repo::LifecycleMeter, i64)>,
 }
 
 impl<'a> PostgresRememberStore<'a> {
     /// Bind the runtime role; transaction ownership remains inside operation_receipt (§60).
     /// The composition root binds the trusted [quota port](QuotaReservationPort).
     pub fn new(pool: &'a RuntimeDbPool, quota: &'a dyn QuotaReservationPort) -> Self {
-        Self { pool, quota }
+        Self {
+            pool,
+            quota,
+            metering: None,
+        }
+    }
+    pub fn with_receipt_meter(
+        mut self,
+        meter: &'a dyn crate::memory_governance_repo::LifecycleMeter,
+        authorization_epoch: i64,
+    ) -> Self {
+        self.metering = Some((meter, authorization_epoch));
+        self
     }
 }
 
@@ -626,16 +639,19 @@ impl humaux_application::remember::RememberStore for PostgresRememberStore<'_> {
         } else {
             (task_run, project)
         };
-        crate::operation_receipt::remember_with_receipt(
+        let quota = crate::operation_receipt::ReceiptQuota::new(self.quota, self.metering);
+        let outcome = crate::operation_receipt::remember_with_receipt(
             self.pool,
-            self.quota,
+            quota.port(),
             authorization,
             request,
             task_run,
             project,
             source.as_ref(),
         )
-        .await
+        .await?;
+        quota.publish_after_commit(authorization);
+        Ok(outcome)
     }
 }
 

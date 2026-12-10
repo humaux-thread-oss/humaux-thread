@@ -2726,24 +2726,24 @@ impl ContinuityFactory {
 pub(crate) struct RememberStoreFactory(Arc<RuntimeDbPool>);
 
 impl RememberStoreFactory {
-    pub(crate) fn create(&self) -> impl humaux_application::remember::RememberStore + '_ {
+    pub(crate) fn create(&self, epoch: i64) -> impl RememberStore + '_ {
         humaux_adapters::remember::PostgresRememberStore::new(&self.0, commercial_write_quota())
+            .with_receipt_meter(GOVERNANCE_LIFECYCLE_METER, epoch)
     }
 }
-
 #[derive(Clone)]
 pub(crate) struct NoteStoreFactory(Arc<RuntimeDbPool>);
 
 impl NoteStoreFactory {
-    pub(crate) fn create(&self) -> impl humaux_application::remember::NoteStore + '_ {
+    pub(crate) fn create(&self, epoch: i64) -> impl humaux_application::remember::NoteStore + '_ {
         humaux_adapters::operation_receipt::PostgresNoteStore::new(
             &self.0,
             commercial_write_quota(),
             &MEMORY_ATTRIBUTION,
         )
+        .with_receipt_meter(GOVERNANCE_LIFECYCLE_METER, epoch)
     }
 }
-
 /// Apply the operator's public client registrations as one transaction before exposing the OAuth surface.
 pub async fn provision_oauth_clients(
     registry: &dyn humaux_application::oauth_exchange::StaticClientRegistry,
@@ -3249,6 +3249,9 @@ fn lookup_budget(
         )
     })
 }
+
+use humaux_adapters::memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER;
+use humaux_application::remember::RememberStore;
 
 #[cfg(test)]
 mod tests {

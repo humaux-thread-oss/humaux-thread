@@ -182,6 +182,7 @@ impl LeaseCache {
 }
 
 pub(crate) struct CandidateLeaseSpend {
+    pub(crate) event_id: Uuid,
     pub(crate) expires_at: OffsetDateTime,
     new_block: Option<(LeaseTerms, Lease)>,
 }
@@ -262,8 +263,9 @@ pub(crate) async fn spend_candidate_in_txn(
         }
         (lease.slot(0)?, Some((terms, lease)))
     };
-    charge_slot(txn, auth, &slot, identity).await?;
+    let event_id = charge_slot(txn, auth, &slot, identity).await?;
     Ok(Some(CandidateLeaseSpend {
+        event_id,
         expires_at: slot.lease.expires_at,
         new_block,
     }))
@@ -290,9 +292,9 @@ async fn charge_slot(
     auth: &AuthorizationScope,
     slot: &Slot,
     identity: OperationIdentity<'_>,
-) -> Result<(), ErrorCode> {
+) -> Result<Uuid, ErrorCode> {
     match spend_in_txn(txn, auth, slot, identity, ChargeClass::Ordinary).await? {
-        SpendResult::Inserted(_) => Ok(()),
+        SpendResult::Inserted(event_id) => Ok(event_id),
         SpendResult::Existing(_) => Err(ErrorCode::Conflict),
     }
 }

@@ -40,6 +40,10 @@ pub trait ReservedQuota: Send + Sync {
     /// Reservation ID recorded by the receipt writer.
     fn id(&self) -> Uuid;
 
+    fn journal_event_id(&self) -> Option<Uuid> {
+        None
+    }
+
     /// Database deadline checked before the caller commits the write.
     fn expires_at(&self) -> OffsetDateTime;
 
