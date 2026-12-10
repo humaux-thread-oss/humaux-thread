@@ -4,7 +4,7 @@
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]
 //!   x=[control.claim_quota_lease, control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot],
-//!   PostgreSQL(owner) r=[control.audit_events, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
+//!   PostgreSQL(owner) r=[control.audit_events, control.memory_get_lease_slots, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
 //!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
