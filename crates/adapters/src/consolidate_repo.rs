@@ -1,5 +1,5 @@
 //! `adapters::consolidate_repo` — §11.6/§11.7 Private Memory Consolidation SQL, through [`ConsolidationDbPool`] only.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx]; services=[PostgreSQL(any) w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.context_bindings, private.events, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidation_reasoner, adapters::derived_job_lease, adapters::memory_governance_repo, adapters::memory_repo, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::consolidate, application::consolidation_execution, domain::authority, domain::consolidate, domain::error, domain::ids, domain::ticket_family, projection::stream]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[private.memory_consolidation_runs] w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.context_bindings, private.events, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidation_reasoner, adapters::derived_job_lease, adapters::memory_governance_repo, adapters::memory_repo, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::consolidate, application::consolidation_execution, domain::authority, domain::consolidate, domain::error, domain::ids, domain::ticket_family, projection::stream]
 //! Called-by: [adapters::consolidation_reasoner, adapters::distill_reasoner, tests]
 //! Invariants: [input selection and materialization happen in ONE REPEATABLE READ READ WRITE transaction (§11.7), so
 //!   no concurrent insert can leak into a run; a lost lease is LostRace and an unknown source UnknownSource, never a
@@ -479,6 +479,12 @@ pub async fn publish_rollup(
         .bind(manifest_hash)
         .execute(&mut *txn)
         .await?;
+        if let Some(lease) = fence
+            && !pool.settle_in_txn(&mut txn, lease).await.map_err(ConsolidateRepoError::Jobs)?
+        {
+            txn.rollback().await?;
+            return Ok(PublishOutcome::LostLease);
+        }
         txn.commit().await?;
         return Ok(PublishOutcome::NoOutput);
     }
@@ -646,6 +652,33 @@ impl ConsolidationStore for ConsolidationDbPool {
     ) -> Result<Vec<MaterializedInput>, Self::Error> {
         select_and_materialize_inputs(self, run_id, tenant_id, domain_id, workspace_id, max_inputs)
             .await
+    }
+
+    async fn latest_manifest_matches(
+        &self,
+        tenant_id: Uuid,
+        domain_id: Uuid,
+        workspace_id: Option<Uuid>,
+        manifest_hash: ContentSha256,
+    ) -> Result<bool, Self::Error> {
+        // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+        let mut txn = self.pool().begin().await?;
+        set_tenant_local(&mut txn, tenant_id).await?;
+        let matches: Option<bool> = sqlx::query_scalar(
+            "SELECT COALESCE(manifest_hash = $4, false) \
+             FROM private.memory_consolidation_runs \
+             WHERE tenant_id = $1 AND reasoning_domain_id = $2 \
+               AND workspace_id IS NOT DISTINCT FROM $3 AND status = 'SUCCEEDED' \
+             ORDER BY finished_at DESC NULLS LAST, run_id DESC LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(domain_id)
+        .bind(workspace_id)
+        .bind(manifest_hash.0.as_slice())
+        .fetch_optional(&mut *txn)
+        .await?;
+        txn.commit().await?;
+        Ok(matches.unwrap_or(false))
     }
 
     async fn recover_input_error(
