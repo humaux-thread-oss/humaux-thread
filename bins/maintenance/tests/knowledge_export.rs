@@ -1,5 +1,5 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.partition_registry, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.partition_registry, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, ops.usage_journal, private.conversations, private.memory_records, private.messages]
 //!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
@@ -1240,7 +1240,7 @@ for fault in stale-counter stale-cutover incomplete-set extra-fingerprint tenant
     refuse 'signed retirement acknowledgment differs from the fenced cutover' restore_with_ack
 done
 seal_ack m19 ack
-PATH="$root/bin:$PATH" restore_with_ack | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+PATH="$root/bin:$PATH" require_output '"outcome":"SCRATCH_RESTORED"' restore_with_ack
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
 test "$(cat "$root/handoff/retirement-witness")" = '1|1|1'
 printf 'G2 signed retired-key barriers and erased anchor survived scratch restore\n'
@@ -1304,6 +1304,31 @@ test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
     "SELECT (SELECT count(*) FROM control.audit_events WHERE action='REQUEST_FINGERPRINT_RETIRED'),
             (SELECT consumed FROM control.quota_windows WHERE entitlement_key='bmo')")" = '1|1'
 dropdb humaux_thread_ci_candidate
+
+# The journal and its receipt are C7-excluded. A settlement proof must
+# recover both barriers even if the settled daily journal leaf is no longer present.
+createdb --template "$PGDATABASE" humaux_thread_ci_candidate
+PGDATABASE=humaux_thread_ci_candidate psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch';
+BEGIN;
+SET LOCAL session_replication_role = replica;
+DELETE FROM control.operation_receipts r USING control.erasure_retirement_proofs p
+ WHERE r.reservation_id=p.reservation_id;
+DELETE FROM control.usage_reservations u USING control.erasure_retirement_proofs p
+ WHERE u.reservation_id=p.reservation_id;
+UPDATE control.erasure_retirement_proofs
+ SET journal_event_id='aaaaaaaa-6500-4000-8000-000000000001', reservation_id=NULL,
+     entitlement_key='mcp.billable_operations.per_period';
+COMMIT;
+SQL
+legacy_reconcile | grep -Fxq 'ERASURE_REPLAY_VERIFIED'
+test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc "
+    SELECT (SELECT count(*) FROM control.recovered_operation_keys),
+           (SELECT count(*) FROM control.recovered_usage_keys
+               WHERE reservation_id IS NULL AND journal_event_id='aaaaaaaa-6500-4000-8000-000000000001'),
+           (SELECT count(*) FROM ops.usage_journal)")" = '1|1|0'
+dropdb humaux_thread_ci_candidate
+
 "#;
 
 // dep: PostgreSQL(role_maintenance) — record the durable first receipt and run the real purge door.

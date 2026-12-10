@@ -4062,8 +4062,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.deletion_targets`
 - reads `control.erasure_retirement_proofs`
 - reads `control.operation_receipts`
+- reads `control.recovered_usage_keys`
 - reads `control.usage_reservations`
 - reads `ops.outbox`
+- reads `ops.usage_journal`
 - executes `control.stage_scratch_retirements`
 - service `fs(retirement registry)`
 - service `PostgreSQL(owner)`
@@ -8883,6 +8885,7 @@ read by:
 - process(humaux-consolidation-worker): `adapters::quota_repo`
 - process(humaux-gateway): `adapters::quota_repo`
 - process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
@@ -11579,8 +11582,10 @@ read by:
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
