@@ -1,12 +1,12 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
-//! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.pin_lease_plan, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.claim_quota_lease, control.pin_lease_plan, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
 //! Called-by: [adapters::context_repo, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
 use std::{collections::HashMap, sync::LazyLock, time::Duration};
 
-use humaux_domain::{error::ErrorCode, identity::AuthorizationScope, ids::TenantId};
+use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -65,7 +65,7 @@ impl PinSlot {
 
 struct LeaseCache {
     boot: Uuid,
-    tenants: [Mutex<HashMap<TenantId, CachedLease>>; CACHE_SHARDS],
+    tenants: [Mutex<HashMap<Uuid, CachedLease>>; CACHE_SHARDS],
 }
 
 static PIN_LEASES: LazyLock<LeaseCache> = LazyLock::new(|| LeaseCache {
@@ -112,8 +112,8 @@ impl LeaseCache {
         observed_at: OffsetDateTime,
         ttl: Duration,
     ) -> Result<PinSlot, ErrorCode> {
-        let tenant = auth.tenant_id();
-        let shard = (tenant.0.as_u128() % CACHE_SHARDS as u128) as usize;
+        let tenant = auth.tenant_id().0;
+        let shard = (tenant.as_u128() % CACHE_SHARDS as u128) as usize;
         let mut cache = self.tenants[shard].lock().await;
         if let Some(entry) = cache.get_mut(&tenant)
             && entry.plan_version == plan_version
