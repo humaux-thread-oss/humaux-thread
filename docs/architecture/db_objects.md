@@ -3718,6 +3718,7 @@ foreign keys (outgoing):
 - fk: drop_policy_id -> control.retention_policies (NULL)
 
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
@@ -11247,6 +11248,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 

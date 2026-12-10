@@ -8134,6 +8134,7 @@ executed by:
 
 ### `control.partition_registry`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
@@ -11482,6 +11483,7 @@ executed by:
 ### `ops.usage_journal`
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
