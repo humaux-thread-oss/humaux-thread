@@ -1798,6 +1798,8 @@ const ADDITIVE_SEAM_MATRIX: &[Cell] = &[
 /// §6.2.2 tables whose non-owner grants are all empty. A named entry overrides the schema's
 /// broader domain default even when no non-empty [`Cell`] carries the name.
 const NAMED_NO_NON_OWNER_GRANTS: &[&str] = &[
+    "control.quota_leases",
+    "ops.usage_journal",
     "control.dr_identity_head",
     "control.dr_identity_journal",
     "control.erasure_journal_v2",

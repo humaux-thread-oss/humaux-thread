@@ -15,7 +15,6 @@ use sqlx::{Connection, PgConnection};
 use std::{sync::Barrier, thread};
 use uuid::Uuid;
 
-#[allow(dead_code)]
 #[path = "support/throwaway_db.rs"]
 mod throwaway_db;
 

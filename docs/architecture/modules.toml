@@ -2644,6 +2644,10 @@ path = "crates/adapters/tests/quota_and_rate.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
+path = "crates/adapters/tests/quota_leases.rs"
+contexts = ["commercial", "contract_kernel", "identity_access"]
+
+[[shared_file]]
 path = "crates/adapters/tests/read_gate_closure.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
