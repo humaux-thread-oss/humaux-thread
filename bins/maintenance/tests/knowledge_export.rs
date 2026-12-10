@@ -1304,6 +1304,31 @@ test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
     "SELECT (SELECT count(*) FROM control.audit_events WHERE action='REQUEST_FINGERPRINT_RETIRED'),
             (SELECT consumed FROM control.quota_windows WHERE entitlement_key='bmo')")" = '1|1'
 dropdb humaux_thread_ci_candidate
+
+# The journal and its receipt are C7-excluded. A settlement proof must
+# recover both barriers even if the settled daily journal leaf is no longer present.
+createdb --template "$PGDATABASE" humaux_thread_ci_candidate
+PGDATABASE=humaux_thread_ci_candidate psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch';
+BEGIN;
+SET LOCAL session_replication_role = replica;
+DELETE FROM control.operation_receipts r USING control.erasure_retirement_proofs p
+ WHERE r.reservation_id=p.reservation_id;
+DELETE FROM control.usage_reservations u USING control.erasure_retirement_proofs p
+ WHERE u.reservation_id=p.reservation_id;
+UPDATE control.erasure_retirement_proofs
+ SET journal_event_id='aaaaaaaa-6500-4000-8000-000000000001', reservation_id=NULL,
+     entitlement_key='mcp.billable_operations.per_period';
+COMMIT;
+SQL
+legacy_reconcile | grep -Fxq 'ERASURE_REPLAY_VERIFIED'
+test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc "
+    SELECT (SELECT count(*) FROM control.recovered_operation_keys),
+           (SELECT count(*) FROM control.recovered_usage_keys
+               WHERE reservation_id IS NULL AND journal_event_id='aaaaaaaa-6500-4000-8000-000000000001'),
+           (SELECT count(*) FROM ops.usage_journal)")" = '1|1|0'
+dropdb humaux_thread_ci_candidate
+
 "#;
 
 // dep: PostgreSQL(role_maintenance) — record the durable first receipt and run the real purge door.

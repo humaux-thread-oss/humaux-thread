@@ -3785,3 +3785,114 @@ fn evidence_closure_census_marker_alone_blocks_owner_completion() {
         },
     );
 }
+
+#[test]
+fn journal_receipt_retires_through_the_real_gateway_and_owner_purge() {
+    run_db_fixture::<Fixture, _>("journal_receipt_owner_retirement", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        operation_receipt_fixture::seed_receipt_lease_plan(&mut h, 1);
+        let put = json!({
+            "action":"put", "content":"synthetic journal-backed private payload",
+            "visibility_class":"USER_PRIVATE", "workspace_id":h.workspace_id,
+            "idempotency_key":Uuid::new_v4(),
+        });
+        let rt = h.rt.handle().clone();
+        let call = |args| rt.block_on(call_tool(rig.address, &rig.bearer, "remember", args));
+        let root: Uuid =
+            serde_json::from_value(structured(&call(put.clone()))["evidence_id"].clone()).unwrap();
+        let row=h.admin.query_one(
+            "SELECT r.request_id,r.journal_event_id,r.request_fingerprint
+               FROM control.operation_receipts r JOIN ops.usage_journal j
+                 ON (j.tenant_id,j.event_id,j.occurred_at)=(r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+              WHERE r.evidence_id=$1 AND r.reservation_id IS NULL
+                AND j.request_fingerprint=r.request_fingerprint",
+            &[&root],
+        ).expect("gateway uses one journal proof");
+        let usage: Uuid = row.get(0);
+        let event: Uuid = row.get(1);
+        let fingerprint: String = row.get(2);
+        let (request, token) = prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+        assert!(
+            structured(&accept(&rig, &h, request, &token))["forgotten"]
+                .as_bool()
+                .unwrap()
+        );
+        record_journal(&h, request);
+
+        let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+        let tenant = h.tenant_id;
+        let mut rollback = maintenance.transaction().unwrap();
+        set_purge_tenant(&mut rollback, tenant).unwrap();
+        assert_eq!(
+            rollback
+                .query_one("SELECT control.purge_deletion_request($1)", &[&request])
+                .unwrap()
+                .get::<_, String>(0),
+            "PG_PURGED"
+        );
+        rollback.rollback().unwrap();
+        let still_active: bool=h.admin.query_one(
+            "SELECT j.request_fingerprint=$2 AND NOT EXISTS (
+                 SELECT FROM control.erasure_retirement_proofs p WHERE p.journal_event_id=j.event_id)
+             FROM ops.usage_journal j WHERE j.event_id=$1",
+            &[&event,&fingerprint],
+        ).unwrap().get(0);
+        assert!(
+            still_active,
+            "retirement audit, raw fingerprint clear and occupancy roll back together"
+        );
+        assert_eq!(
+            purge(&mut maintenance, tenant, request).unwrap(),
+            "PG_PURGED"
+        );
+        assert_eq!(
+            purge(&mut maintenance, tenant, request).unwrap(),
+            "PG_ALREADY_PURGED"
+        );
+        assert_retired_journal_receipt(&mut h, event, request);
+
+        let before = ordinary_retry_footprint(&mut h, rig.principal_id);
+        assert_retired_wire(&call(put.clone()));
+        let mut changed = put;
+        changed["content"] = json!("retired response ignores the old content");
+        assert_retired_wire(&call(changed));
+        assert_retired_reserve(&h, &rig, usage, &fingerprint);
+        assert_eq!(ordinary_retry_footprint(&mut h, rig.principal_id), before);
+    });
+}
+
+fn assert_retired_journal_receipt(h: &mut Handle, event: Uuid, request: Uuid) {
+    let row = h
+        .admin
+        .query_one(
+            "SELECT r.request_fingerprint IS NULL AND r.evidence_id IS NULL,
+                j.request_fingerprint IS NULL,
+                (j.occurred_at,j.window_start)=(p.finished_at,p.window_start),
+                p.units=1 AND p.reservation_id IS NULL,
+                (a.action,a.result,a.request_id)=('REQUEST_FINGERPRINT_RETIRED','OK',$2::text),
+                p.deletion_request=$2
+           FROM control.operation_receipts r
+           JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at)=
+                (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+           JOIN control.erasure_retirement_proofs p
+             ON (p.tenant_id,p.journal_event_id,p.retirement_event)=
+                (r.tenant_id,r.journal_event_id,r.fingerprint_retired_by)
+           JOIN control.recovered_usage_keys k
+             ON (k.tenant_id,k.request_id,k.journal_event_id,k.retirement_event)=
+                (r.tenant_id,r.request_id,r.journal_event_id,r.fingerprint_retired_by)
+           JOIN control.audit_events a ON (a.tenant_id,a.audit_event_id)=
+                (r.tenant_id,r.fingerprint_retired_by)
+          WHERE r.journal_event_id=$1 AND j.fingerprint_retired_by=r.fingerprint_retired_by",
+            &[&event, &request],
+        )
+        .expect(
+            "the owner purges exactly the journal-backed receipt and records its occupied keys",
+        );
+    for column in 0..6 {
+        assert!(
+            row.get::<_, bool>(column),
+            "retirement proof field {column}"
+        );
+    }
+}

@@ -24,9 +24,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
+    memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
     operation_receipt::{self, AtomicRememberRequest},
-    postgres::RuntimeDbPool,
+    postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,
+    quota_reservation_port::QuotaReservationPort,
     remember::RememberCommand,
 };
 use humaux_domain::{
@@ -46,6 +48,7 @@ mod operation_receipt_fixture;
 
 use operation_receipt_fixture::{
     DOMAIN, Fixture, Handle, OPERATION, PROJECTION_KIND, PROJECTION_VERSION,
+    seed_receipt_lease_plan,
 };
 
 fn finished_audit(handle: &Handle, request_id: Uuid, client_ip: &str) -> AuditEvent {
@@ -868,4 +871,137 @@ fn concurrent_same_key_never_commits_two_business_or_bmo_rows() {
             assert_eq!(counts(&mut handle), (1, 1, 1, 1, 1, 3));
         },
     );
+}
+
+fn journal_charges(handle: &mut Handle) -> (i64, i64) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+                (SELECT count(*) FROM control.quota_leases WHERE tenant_id=$1)",
+            &[&handle.tenant_id],
+        )
+        .expect("owner reads fixture charges");
+    (row.get(0), row.get(1))
+}
+
+fn lease_receipt_write(
+    handle: &Handle,
+    quota: &dyn QuotaReservationPort,
+    request: AtomicRememberRequest,
+) -> Result<operation_receipt::AtomicRememberResult, ErrorCode> {
+    handle.rt.block_on(operation_receipt::remember_atomically(
+        &handle.runtime,
+        quota,
+        &handle.auth,
+        request,
+    ))
+}
+
+#[test]
+fn journal_receipt_replays_both_versions_and_rolls_back() {
+    run_db_fixture::<Fixture, _>("journal_receipt_replay_and_rollback", |mut handle| {
+        handle.seed_current_entitlement_and_window(6);
+        let original = |handle: &Handle, key: &str, fingerprint: &str| {
+            workspace_request(
+                handle,
+                Uuid::new_v4(),
+                key,
+                fingerprint,
+                "synthetic receipt body",
+                OffsetDateTime::now_utc() + Duration::from_secs(45),
+            )
+        };
+        let fp = "a".repeat(64);
+        let legacy_request = original(&handle, "legacy-receipt", &fp);
+        let first = lease_receipt_write(&handle, commercial_write_quota(), legacy_request.clone())
+            .expect("old caller commits a consumed reservation and receipt");
+        let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let new_quota =
+            || GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(commercial_write_quota(), 37);
+        let legacy_replay = lease_receipt_write(
+            &handle,
+            new_quota().as_ref(),
+            original(&handle, "legacy-receipt", &fp),
+        )
+        .expect("new caller replays the old receipt before checking the lease");
+        assert!(legacy_replay.replayed);
+        assert_eq!(
+            legacy_replay.accepted.evidence_id,
+            first.accepted.evidence_id
+        );
+
+        let request = original(&handle, "journal-receipt", &fp);
+        let before = (counts(&mut handle), journal_charges(&mut handle));
+        {
+            let _failure = fail_receipt_insert_for(&handle);
+            assert!(matches!(
+                lease_receipt_write(&handle, new_quota().as_ref(), request.clone()),
+                Err(ErrorCode::InvalidInput)
+            ));
+        }
+        assert_eq!(
+            (counts(&mut handle), journal_charges(&mut handle)),
+            before,
+            "G-M04-6: failed receipt insertion rolls back every durable row and the cold claim"
+        );
+
+        let committed = lease_receipt_write(&handle, new_quota().as_ref(), request.clone())
+            .expect("the original request can safely retry after rollback");
+        let evidence = committed.accepted.evidence_id;
+        drop(committed);
+        let state = (counts(&mut handle), journal_charges(&mut handle));
+        assert_eq!(state.1, (1, 1));
+        let note = handle
+            .admin
+            .query_one(
+                "SELECT r.reservation_id IS NULL, j.authorization_epoch, l.plan_version_id
+             FROM control.operation_receipts r
+             JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
+                  (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+             JOIN control.quota_leases l ON l.lease_id=j.lease_id
+             WHERE r.tenant_id=$1 AND r.request_id=$2",
+                &[&handle.tenant_id, &request.request_id],
+            )
+            .expect("receipt has exactly its journal proof");
+        assert!(note.get::<_, bool>(0));
+        assert_eq!(note.get::<_, i64>(1), 37);
+        assert_eq!(note.get::<_, Uuid>(2), plan);
+
+        assert!(
+            matches!(
+                handle.rt.block_on(quota_repo::reserve_bmo(
+                    &handle.runtime,
+                    &handle.auth,
+                    request.request_id,
+                    OPERATION,
+                    &fp,
+                    Duration::from_secs(30)
+                )),
+                Err(ErrorCode::Conflict)
+            ),
+            "G-M04-5: old reservation cannot charge the journaled request UUID"
+        );
+        let replay = lease_receipt_write(
+            &handle,
+            commercial_write_quota(),
+            original(&handle, "journal-receipt", &fp),
+        )
+        .expect("old caller replays a journal receipt with a fresh HTTP request UUID");
+        assert!(replay.replayed);
+        assert_eq!(replay.accepted.evidence_id, evidence);
+        assert!(matches!(
+            lease_receipt_write(
+                &handle,
+                new_quota().as_ref(),
+                original(&handle, "journal-receipt", &"b".repeat(64))
+            ),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(
+            (counts(&mut handle), journal_charges(&mut handle)),
+            state,
+            "G-M04-5: compatible replay and changed-fingerprint refusal add no business or quota rows"
+        );
+    });
 }

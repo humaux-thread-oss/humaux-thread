@@ -17816,6 +17816,15 @@ fn wiring_continuity_production_rolls_back_failed_commit() {
 
 #[test]
 fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
+    assert_note_replace_checks_tokens_and_rolls_back(false);
+}
+
+#[test]
+fn wiring_note_production_lease_replace_checks_tokens_and_rolls_back() {
+    assert_note_replace_checks_tokens_and_rolls_back(true);
+}
+
+fn assert_note_replace_checks_tokens_and_rolls_back(journal: bool) {
     run_db_fixture::<Fixture, _>("wiring_note_production_replace", |mut handle| {
         let write =
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
@@ -17823,6 +17832,18 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
         let peer = wiring_note_peer_credential(&mut handle);
         handle.seed_current_entitlement_and_window(8);
+        let proof = journal.then(|| {
+            let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
+            let epoch = handle
+                .admin
+                .query_one(
+                    "SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1",
+                    &[&handle.tenant_id],
+                )
+                .expect("server owns the routing epoch")
+                .get::<_, i64>(0);
+            (plan, epoch)
+        });
         let workspace = handle.workspace_id;
         provision_stream_pair_blocking(&handle, workspace);
         let server = start_wiring_gateway(&handle);
@@ -17862,7 +17883,7 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         };
 
         let expired = challenge(&write, 2);
-        assert_wiring_note_state(&mut handle, 1, 1, 0);
+        assert_note_charge_state(&mut handle, 1, 1, 0, proof);
         invalid(confirm(&peer, &expired, 3), "subject binding");
         assert_eq!(token_consumed(&mut handle, &expired), Some(false));
         expire_wiring_note_token(&mut handle, &expired);
@@ -17874,13 +17895,13 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         let (status, _) = confirm(&revoked, &revoked_token, 6);
         assert_eq!(status, 401, "revocation between challenge and confirm");
         assert_eq!(token_consumed(&mut handle, &revoked_token), Some(false));
-        assert_wiring_note_state(&mut handle, 1, 1, 0);
+        assert_note_charge_state(&mut handle, 1, 1, 0, proof);
         assert_eq!(note_head(&mut handle, first), Some(first_id));
 
         let valid = challenge(&write, 7);
         let faulted =
             with_deferred_receipt_fault(&mut handle, "wiring_note", |_| confirm(&write, &valid, 8));
-        assert_wiring_note_state(&mut handle, 1, 1, 1);
+        assert_note_charge_state(&mut handle, 1, 1, 1, proof);
         assert_eq!(
             note_head(&mut handle, first),
             Some(first_id),
@@ -17916,7 +17937,7 @@ fn wiring_note_production_replace_checks_tokens_and_rolls_back() {
         assert_eq!(token_consumed(&mut handle, &valid), Some(true));
         let tenant = handle.tenant_id;
         assert_eq!(confirm_token_rows(&mut handle, tenant), 3);
-        assert_wiring_note_state(&mut handle, 2, 1, 1);
+        assert_note_charge_state(&mut handle, 2, 1, 1, proof);
     });
 }
 
@@ -29573,4 +29594,48 @@ fn native_mcp_sourced_put_source_version_conflict() {
             stop_server(server).await.expect("server shutdown");
         });
     });
+}
+
+fn assert_note_charge_state(
+    handle: &mut Handle,
+    writes: i64,
+    heads: i64,
+    unknown: i64,
+    proof: Option<(Uuid, i64)>,
+) {
+    let Some((plan, epoch)) = proof else {
+        assert_wiring_note_state(handle, writes, heads, unknown);
+        return;
+    };
+    let tickets = writes + (writes - heads);
+    assert_eq!(durable_counts(counts(handle)), (writes, tickets, writes, 0));
+    assert_eq!(read_window_counts(handle), (writes, 0));
+    assert_eq!(
+        stream_log_rows(handle, handle.tenant_id, handle.workspace_id),
+        tickets
+    );
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM private.note_heads WHERE tenant_id=$1),
+             (SELECT count(*) FROM private.memory_records WHERE tenant_id=$1),
+             (SELECT count(*) FROM control.audit_events WHERE tenant_id=$1
+                AND resource_id='memory.note_put' AND action='MCP_REQUEST_OUTCOME_UNKNOWN'),
+             (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+             (SELECT count(*) FROM control.operation_receipts r
+               JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
+                   (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+               JOIN control.quota_leases l ON l.lease_id=j.lease_id
+               JOIN control.audit_events a ON a.audit_event_id=r.audit_event_id
+               WHERE r.tenant_id=$1 AND r.reservation_id IS NULL AND j.operation='memory.note_put'
+                 AND j.authorization_epoch=$2 AND l.plan_version_id=$3
+                 AND a.resource_id='memory.note_put' AND a.result='OK')",
+            &[&handle.tenant_id, &epoch, &plan],
+        )
+        .expect("owner verifies the note transaction and the single charge proof");
+    assert_eq!(row.get::<_, i64>(0), heads);
+    assert_eq!(row.get::<_, i64>(1), writes);
+    assert_eq!(row.get::<_, i64>(2), unknown);
+    assert_eq!(row.get::<_, i64>(3), writes);
+    assert_eq!(row.get::<_, i64>(4), writes);
 }

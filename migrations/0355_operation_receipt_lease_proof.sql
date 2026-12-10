@@ -34,6 +34,13 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   j ops.usage_journal%ROWTYPE;
 BEGIN
+  IF NEW.journal_event_id IS NULL THEN
+    IF EXISTS (SELECT FROM ops.usage_journal j
+         WHERE (j.tenant_id,j.operation_id)=(NEW.tenant_id,NEW.request_id)) THEN
+      RAISE EXCEPTION 'receipt has two charge sources' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+  END IF;
   PERFORM control.assert_quota_lease_scope(NEW.tenant_id);
   SELECT * INTO STRICT j FROM ops.usage_journal
     WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.request_id;
@@ -58,7 +65,7 @@ $$;
 ALTER FUNCTION control.check_operation_receipt_journal() OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.check_operation_receipt_journal() FROM PUBLIC;
 CREATE TRIGGER operation_receipt_journal_integrity BEFORE INSERT ON control.operation_receipts
-FOR EACH ROW WHEN (NEW.journal_event_id IS NOT NULL) EXECUTE FUNCTION control.check_operation_receipt_journal();
+FOR EACH ROW EXECUTE FUNCTION control.check_operation_receipt_journal();
 
 CREATE OR REPLACE FUNCTION control.check_operation_receipt() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, control, private, projection, ops
