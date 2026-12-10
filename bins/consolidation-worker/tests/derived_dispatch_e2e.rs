@@ -569,6 +569,112 @@ fn dispatch_discovers_and_completes_work_in_two_tenants() {
     );
 }
 
+#[test]
+fn g_m15_7_repeated_manifest_skips_inference() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "g_m15_7_repeated_manifest_skips_inference",
+        |mut handle| {
+            let tenant = handle.tenants[0].tenant_id;
+            let domain = handle.tenants[0].reasoning_domain_id;
+            handle
+                .admin
+                .execute(
+                    "UPDATE control.tenants SET state = 'ACTIVE' WHERE tenant_id = $1",
+                    &[&tenant],
+                )
+                .expect("activate fixture tenant");
+            let memory = seed_memory(&mut handle, 0);
+            let redispatch = |handle: &mut Handle| {
+                handle.admin.execute(
+                "INSERT INTO ops.jobs (tenant_id, job_type, next_retry_at, idempotency_key, payload) \
+                 VALUES ($1, 'DERIVED_CONSOLIDATE', clock_timestamp(), $2, \
+                         jsonb_build_object('schema_version', 1, 'reasoning_domain_id', $3::uuid, 'memory_id', $4::uuid))",
+                &[&tenant, &format!("m15-7-redispatch:{}", Uuid::now_v7()), &domain, &memory],
+            ).expect("enqueue an independent fixture job");
+            };
+            let port = FakePort {
+                calls: AtomicUsize::new(0),
+            };
+            let config = config("m15-7-no-delta", 60.0);
+            let pass = |handle: &Handle| {
+                handle
+                    .rt
+                    .block_on(dispatch_pass(
+                        &handle.consolidation,
+                        |_tenant, _run| PortRef(&port),
+                        &config,
+                    ))
+                    .expect("scheduled consolidation pass")
+            };
+
+            let first = pass(&handle);
+            assert_eq!(
+                (
+                    first.claimed,
+                    first.published,
+                    port.calls.load(Ordering::SeqCst)
+                ),
+                (1, 1, 1)
+            );
+
+            redispatch(&mut handle);
+            let same = pass(&handle);
+            let calls = port.calls.load(Ordering::SeqCst);
+            let rollups = rollup_count(&mut handle, 0);
+            println!(
+                "G-M15-7 unchanged manifest: cumulative_calls={calls} rollups={rollups} job={same:?}"
+            );
+            assert_eq!(
+                calls, 1,
+                "G-M15-7: repeated manifest reached the inference port"
+            );
+            assert_eq!(
+                (same.claimed, same.no_output, same.last_error, rollups),
+                (1, 1, None, 1)
+            );
+
+            handle.admin.execute(
+            "UPDATE private.memory_records SET content = '{\"note\":\"updated input\"}'::jsonb, \
+                    updated_at = clock_timestamp() WHERE tenant_id = $1 AND memory_id = $2",
+            &[&tenant, &memory],
+        ).expect("change the selected input in place");
+            redispatch(&mut handle);
+            let changed = pass(&handle);
+            let calls = port.calls.load(Ordering::SeqCst);
+            let rollups = rollup_count(&mut handle, 0);
+            println!(
+                "G-M15-7 changed manifest: cumulative_calls={calls} rollups={rollups} job={changed:?}"
+            );
+            assert_eq!(
+                (changed.claimed, changed.published, calls, rollups),
+                (1, 1, 2, 2)
+            );
+
+            let manifests: Vec<(String, Vec<u8>)> = handle
+                .admin
+                .query(
+                    "SELECT status, manifest_hash FROM private.memory_consolidation_runs \
+             WHERE tenant_id = $1 ORDER BY finished_at, run_id",
+                    &[&tenant],
+                )
+                .expect("read exact run manifests")
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            assert_eq!(manifests.len(), 3);
+            assert_eq!(manifests[1].0, "SUCCEEDED_NO_OUTPUT");
+            assert_eq!(manifests[0].1, manifests[1].1);
+            assert_ne!(manifests[1].1, manifests[2].1);
+            let done: i64 = handle.admin.query_one(
+            "SELECT count(*) FROM ops.jobs WHERE tenant_id = $1 AND job_type = 'DERIVED_CONSOLIDATE' AND status = 'DONE'",
+            &[&tenant],
+        ).expect("all fixture leases settled").get(0);
+            assert_eq!(done, 3);
+        },
+    );
+}
+
 /// (2) The isolation half, asserted UNDER RLS: with tenant A's context installed — the context a
 /// claimed job runs its whole body under — a direct SELECT for tenant B's memories returns zero
 /// rows. This is the database refusing, not an application filter.
