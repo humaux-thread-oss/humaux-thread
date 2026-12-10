@@ -1,8 +1,9 @@
 //! `adapters::tests::operation_receipts` — §34.0.1 actual PostgreSQL acceptance for atomic `remember.put` operation
 //!   receipts.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
-//!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_leases, control.quota_windows,
-//!   control.usage_reservations, ops.usage_journal] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]];
+//!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
+//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log],
+//!   PostgreSQL(owner) r=[control.quota_leases, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember,
 //!   adapters::tests::support::operation_receipt_fixture, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
@@ -1052,6 +1053,7 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
             state,
             "G-M04-5: compatible replay and changed-fingerprint refusal add no business or quota rows"
         );
+        // dep: PostgreSQL(owner) — prove the receipt charge is immutable in the synthetic database.
         let changed_charge = handle.admin.execute(
             "UPDATE ops.usage_journal SET authorization_epoch=authorization_epoch+1
              WHERE tenant_id=$1 AND operation_id=$2",
