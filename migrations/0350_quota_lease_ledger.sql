@@ -55,6 +55,39 @@ CREATE POLICY usage_journal_owner_tenant ON ops.usage_journal TO role_migration_
   USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 
+ALTER TABLE control.partition_registry DROP CONSTRAINT partition_registry_table_key;
+ALTER TABLE control.partition_registry ADD CONSTRAINT partition_registry_table_key
+  CHECK (table_key IN ('MODEL_CALL_LEDGER', 'STAGE_RUNS', 'MESSAGES', 'MAINTENANCE_RECEIPTS',
+                       'EVENTS', 'AUDIT_EVENTS', 'RETRIEVAL_QUERY_LOG', 'USAGE_JOURNAL'));
+
+CREATE OR REPLACE FUNCTION control.partition_parent(p_table_key text, OUT parent regclass, OUT key_column name)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $$
+DECLARE v_rel text;
+BEGIN
+  SELECT m.rel, m.key INTO v_rel, key_column
+    FROM (VALUES ('STAGE_RUNS', 'ops.stage_runs', 'started_at'),
+                 ('MESSAGES', 'private.messages', 'created_at'),
+                 ('MAINTENANCE_RECEIPTS', 'ops.maintenance_receipts', 'ran_at'),
+                 ('EVENTS', 'private.events', 'recorded_at'),
+                 ('AUDIT_EVENTS', 'control.audit_events', 'occurred_at'),
+                 ('MODEL_CALL_LEDGER', 'ops.model_call_ledger', 'called_at'),
+                 ('RETRIEVAL_QUERY_LOG', 'ops.retrieval_query_log', 'called_at'),
+                 ('USAGE_JOURNAL', 'ops.usage_journal', 'occurred_at')) m(table_key, rel, key)
+   WHERE m.table_key = p_table_key;
+  IF v_rel IS NULL THEN
+    RAISE EXCEPTION 'partition: unknown table_key %', p_table_key USING ERRCODE = '22023';
+  END IF;
+  parent := to_regclass(v_rel);
+  IF NOT EXISTS (
+       SELECT 1 FROM pg_partitioned_table pt JOIN pg_attribute a ON a.attrelid = pt.partrelid
+        WHERE pt.partrelid = parent AND pt.partstrat = 'r' AND pt.partnatts = 1
+          AND a.attnum = pt.partattrs[0] AND a.attname = key_column) THEN
+    RAISE EXCEPTION 'partition: % is not range-partitioned on % (ADR-0063 D-A)', v_rel, key_column
+      USING ERRCODE = '55000';
+  END IF;
+END;
+$$;
+
 -- M04-6 owns retention. Bootstrap only the current UTC day and its successor; ADR-0063 forbids DEFAULT.
 CREATE FUNCTION control.ensure_usage_journal_days() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -74,8 +107,7 @@ BEGIN
         v_name, to_char(v_day,'YYYY-MM-DD') || ' 00:00:00+00',
         to_char(v_day+1,'YYYY-MM-DD') || ' 00:00:00+00'
       );
-      EXECUTE format('ALTER TABLE ops.%I ENABLE ROW LEVEL SECURITY', v_name);
-      EXECUTE format('ALTER TABLE ops.%I FORCE ROW LEVEL SECURITY', v_name);
+      PERFORM control.partition_adopt_leaf('USAGE_JOURNAL', to_regclass(format('ops.%I',v_name)));
     END IF;
   END LOOP;
 END;
