@@ -1053,17 +1053,21 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
             state,
             "G-M04-5: compatible replay and changed-fingerprint refusal add no business or quota rows"
         );
-        // dep: PostgreSQL(owner) — prove the receipt charge is immutable in the synthetic database.
-        let changed_charge = handle.admin.execute(
-            "UPDATE ops.usage_journal SET authorization_epoch=authorization_epoch+1
-             WHERE tenant_id=$1 AND operation_id=$2",
-            &[&handle.tenant_id, &request.request_id],
-        );
-        assert_eq!(
-            changed_charge
-                .expect_err("a receipt's charge identity is immutable")
-                .code(),
-            Some(&postgres::error::SqlState::CHECK_VIOLATION)
-        );
+        assert_receipt_charge_immutable(&mut handle, request.request_id);
     });
+}
+
+fn assert_receipt_charge_immutable(handle: &mut Handle, request_id: Uuid) {
+    // dep: PostgreSQL(owner) — prove the receipt charge is immutable in the synthetic database.
+    let changed_charge = handle.admin.execute(
+        "UPDATE ops.usage_journal SET authorization_epoch=authorization_epoch+1
+         WHERE tenant_id=$1 AND operation_id=$2",
+        &[&handle.tenant_id, &request_id],
+    );
+    assert_eq!(
+        changed_charge
+            .expect_err("a receipt's charge identity is immutable")
+            .code(),
+        Some(&postgres::error::SqlState::CHECK_VIOLATION)
+    );
 }
