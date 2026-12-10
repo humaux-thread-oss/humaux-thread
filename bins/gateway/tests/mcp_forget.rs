@@ -3812,6 +3812,7 @@ fn journal_receipt_retires_through_the_real_gateway_and_owner_purge() {
         let usage: Uuid = row.get(0);
         let event: Uuid = row.get(1);
         let fingerprint: String = row.get(2);
+        assert!(!legacy_cutover_refused(&mut h));
         let (request, token) = prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
         assert!(
             structured(&accept(&rig, &h, request, &token))["forgotten"]
@@ -3819,6 +3820,7 @@ fn journal_receipt_retires_through_the_real_gateway_and_owner_purge() {
                 .unwrap()
         );
         record_journal(&h, request);
+        assert!(legacy_cutover_refused(&mut h), "old exporter rejects an unproved confirmed deletion");
 
         let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
         let tenant = h.tenant_id;
@@ -3851,6 +3853,8 @@ fn journal_receipt_retires_through_the_real_gateway_and_owner_purge() {
             "PG_ALREADY_PURGED"
         );
         assert_retired_journal_receipt(&mut h, event, request);
+        assert!(legacy_cutover_refused(&mut h), "old exporter fails closed with a committed journal retirement");
+        println!("legacy G2 inventory: active admitted, pending and journal-retired denied");
 
         let before = ordinary_retry_footprint(&mut h, rig.principal_id);
         assert_retired_wire(&call(put.clone()));
@@ -3895,4 +3899,69 @@ fn assert_retired_journal_receipt(h: &mut Handle, event: Uuid, request: Uuid) {
             "retirement proof field {column}"
         );
     }
+}
+
+fn legacy_cutover_refused(h: &mut Handle) -> bool {
+    let mut transaction=h.admin.transaction().expect("synthetic fenced cutover");
+    transaction.batch_execute(r#"LOCK TABLE control.deletion_requests, control.erasure_journal_v2_head IN SHARE MODE NOWAIT"#).unwrap();
+    let inventory=transaction.query_one(r#"SELECT COALESCE(array_agg(deletion_request_id ORDER BY deletion_request_id), ARRAY[]::uuid[]),
+                    COALESCE(bool_or(scope_kind = 'EVIDENCE_CLOSURE'), false)
+             FROM control.deletion_requests WHERE logical_deleted_at IS NOT NULL"#,&[]).unwrap();
+    if !inventory.get::<_,bool>(1) {
+        return false;
+    }
+    transaction.batch_execute(r#"SET LOCAL TIME ZONE 'UTC';
+         SET LOCAL bytea_output = 'hex';
+         LOCK TABLE control.operation_receipts, control.usage_reservations,
+                    control.erasure_retirement_proofs IN SHARE MODE NOWAIT"#).unwrap();
+    transaction.query_one(r#"SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.ordinal)
+                          FROM control.erasure_retirement_proofs p), '[]'::jsonb),
+                COALESCE((SELECT max(p.ordinal) FROM control.erasure_retirement_proofs p), 0),
+                EXISTS (
+                    SELECT FROM control.operation_receipts r
+                     WHERE (r.fingerprint_retired_by IS NOT NULL OR EXISTS (
+                         SELECT FROM ops.outbox o
+                         JOIN control.deletion_targets t ON (t.tenant_id,t.kind,t.id) =
+                             (o.tenant_id,'EVIDENCE',o.evidence_id)
+                         JOIN control.deletion_requests d
+                           ON (d.tenant_id,d.deletion_request_id) = (t.tenant_id,t.request_id)
+                         WHERE (o.tenant_id,o.commit_seq,o.event_type) = (r.tenant_id,r.commit_seq,'EVIDENCE_ACCEPTED')
+                           AND d.scope_kind='EVIDENCE_CLOSURE' AND d.logical_deleted_at IS NOT NULL
+                     )) AND NOT EXISTS (
+                         SELECT FROM control.erasure_retirement_proofs p
+                         WHERE (p.reservation_id,p.tenant_id,p.retirement_event) =
+                               (r.reservation_id,r.tenant_id,r.fingerprint_retired_by)
+                     )
+                ) OR EXISTS (
+                    SELECT FROM control.usage_reservations u
+                     WHERE u.fingerprint_retired_by IS NOT NULL AND NOT EXISTS (
+                         SELECT FROM control.erasure_retirement_proofs p
+                         WHERE (p.reservation_id,p.tenant_id,p.retirement_event) =
+                               (u.reservation_id,u.tenant_id,u.fingerprint_retired_by)
+                     )
+                ) OR EXISTS (
+                    SELECT FROM control.audit_events a
+                     WHERE a.action='REQUEST_FINGERPRINT_RETIRED' AND a.result='OK'
+                       AND NOT EXISTS (
+                           SELECT FROM control.erasure_retirement_proofs p
+                           WHERE (p.tenant_id,p.retirement_event,p.deletion_request::text) =
+                                 (a.tenant_id,a.audit_event_id,a.request_id)
+                       )
+                ) OR EXISTS (
+                    SELECT FROM control.erasure_retirement_proofs p
+                     WHERE NOT EXISTS (
+                         SELECT FROM control.operation_receipts r
+                         JOIN control.usage_reservations u USING (reservation_id)
+                         WHERE (r.tenant_id,r.principal_id,r.scope_kind,r.scope_id,r.operation,
+                                r.idempotency_key,r.request_id,r.fingerprint_retired_by) =
+                               (p.tenant_id,p.principal_id,p.scope_kind,p.scope_id,p.operation,
+                                p.idempotency_key,p.request_id,p.retirement_event)
+                           AND (u.tenant_id,u.principal_id,u.operation,u.request_id,u.fingerprint_retired_by,
+                                u.entitlement_key,u.window_start,u.units,u.finished_at) =
+                               (p.tenant_id,p.principal_id,p.operation,p.request_id,p.retirement_event,
+                                p.entitlement_key,p.window_start,p.units,p.finished_at)
+                           AND r.status='COMMITTED' AND r.request_fingerprint IS NULL
+                           AND u.status='CONSUMED' AND u.request_fingerprint IS NULL
+                     )
+                )"#,&[]).unwrap().get(2)
 }
