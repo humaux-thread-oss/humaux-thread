@@ -1185,6 +1185,15 @@ fn insert_get_hold(handle: &Handle, request: Uuid, plan: Uuid) -> Result<AuditEv
 }
 
 fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<SpendResult, ErrorCode> {
+    spend_get_slot_at(handle, lease, request, 0)
+}
+
+fn spend_get_slot_at(
+    handle: &Handle,
+    lease: &Lease,
+    request: Uuid,
+    slot: i32,
+) -> Result<SpendResult, ErrorCode> {
     let dsn = handle.gateway_application_dsn("memory-get-lease-spend");
     handle.rt.block_on(async {
         // dep: PostgreSQL(role_gateway) — the actual journal door in its own settlement transaction.
@@ -1198,7 +1207,7 @@ fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<Spend
         let result = meter::spend_in_txn(
             &mut txn,
             &handle.auth,
-            &lease.slot(0).unwrap(),
+            &lease.slot(slot).unwrap(),
             OperationIdentity {
                 id: request,
                 name: "memory.get",
@@ -1215,6 +1224,67 @@ fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<Spend
         }
         result
     })
+}
+
+#[test]
+fn memory_get_activation_requires_released_hold_to_preclude_spend() {
+    run_db_fixture::<Fixture, _>("memory_get_released_hold", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let request = Uuid::new_v4();
+        insert_get_hold(&handle, request, plan).unwrap();
+        let mut released = get_reserved_audit(&handle, request, "memory.get");
+        released.action = McpAuditAction::McpQuotaReleased.as_str().into();
+        released.result = ErrorCode::DependencyUnavailable.as_str().into();
+        released.metadata.insert("plan", plan.to_string()).unwrap();
+        handle
+            .rt
+            .block_on(audit_event_insert(
+                &handle.runtime,
+                AuditTenant::Authenticated(&handle.auth),
+                &released,
+            ))
+            .unwrap();
+        let result = spend_get_slot(&handle, &lease, request);
+        let proof = get_charge_rows(&mut handle, request);
+        let release: bool = handle
+            .admin
+            .query_one(
+                "SELECT EXISTS (SELECT FROM control.audit_events WHERE tenant_id=$1
+               AND request_id=$2::uuid::text AND resource_id='memory.get'
+               AND action='MCP_QUOTA_RELEASED' AND metadata->>'plan'=$3)",
+                &[&handle.tenant_id, &request, &plan.to_string()],
+            )
+            .unwrap()
+            .get(0);
+        assert!(release, "release audit is durably visible");
+        println!(
+            "memory.get same identity after committed RELEASED: {result:?}, legacy/hold/journal={proof:?}"
+        );
+        assert_eq!(
+            result,
+            Err(ErrorCode::Conflict),
+            "release must prevent a later spend"
+        );
+    });
+}
+
+#[test]
+fn memory_get_activation_requires_slot_bound_to_the_hold() {
+    run_db_fixture::<Fixture, _>("memory_get_wrong_hold_slot", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let request = Uuid::new_v4();
+        insert_get_hold(&handle, request, plan).unwrap();
+        let result = spend_get_slot_at(&handle, &lease, request, 1);
+        let proof = get_charge_rows(&mut handle, request);
+        println!(
+            "memory.get plan-only hold with alternative slot index 1: {result:?}, legacy/hold/journal={proof:?}"
+        );
+        assert_eq!(
+            result,
+            Err(ErrorCode::Conflict),
+            "plan-only hold cannot prove ownership of a particular slot"
+        );
+    });
 }
 
 fn get_charge_rows(handle: &mut Handle, request: Uuid) -> (i64, i64, i64) {
