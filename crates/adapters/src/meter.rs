@@ -1,6 +1,6 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
 //! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
-//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::postgres, tests]
+//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo::governance_meter, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
