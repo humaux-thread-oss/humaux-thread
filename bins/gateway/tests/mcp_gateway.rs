@@ -19713,7 +19713,7 @@ async fn verify_candidate_replay(
     credential: &operation_receipt_fixture::SyntheticServiceCredential,
     terminal: &MeteredCandidate,
     pending: &MeteredCandidate,
-) {
+) -> String {
     let bearer = credential.bearer.as_str();
     let token = terminal.mint(address, bearer, 4).await;
     let (status, retry) = terminal.call(address, bearer, 5, Some(&token)).await;
@@ -19734,6 +19734,19 @@ async fn verify_candidate_replay(
     });
     let auth = binding_fixture_auth(handle, credential.api_key_id);
     let pending_token = pending.mint(address, bearer, 6).await;
+    let legacy_reserve = humaux_adapters::quota_repo::reserve_bmo(
+        &handle.runtime,
+        &auth,
+        key.id,
+        pending.op.operation_key(),
+        &key.fingerprint,
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        matches!(legacy_reserve, Err(ErrorCode::Conflict)),
+        "G-M04-5: an old instance cannot reserve a journaled candidate key",
+    );
     let legacy_key = BindingOperationKey {
         id: key.id,
         fingerprint: key.fingerprint.clone(),
@@ -19784,6 +19797,7 @@ async fn verify_candidate_replay(
         );
         assert_eq!(token_consumed(handle, &pending_token), Some(false));
     });
+    pending_token
 }
 
 fn run_candidate_lease_case(name: &str, op: DestructiveOp) {
@@ -19828,7 +19842,19 @@ fn run_candidate_lease_case(name: &str, op: DestructiveOp) {
                 ).expect("claim uses the projected plan").get(0);
                 assert_eq!(actual_plan, plan);
             });
-            verify_candidate_replay(&mut handle, address, &credential, &terminal, &pending).await;
+            let pending_token =
+                verify_candidate_replay(&mut handle, address, &credential, &terminal, &pending).await;
+            let (status, done) = pending.call(address, bearer, 7, Some(&pending_token)).await;
+            assert_eq!(status, 200, "{done}");
+            assert_eq!(assert_tool_response(&done, ToolName::Memory)["candidate_id"], pending.id.to_string());
+            tokio::task::block_in_place(|| {
+                let row = handle.admin.query_one(
+                    "SELECT count(*),count(DISTINCT lease_id) FROM ops.usage_journal
+                     WHERE tenant_id=$1 AND operation=$2",
+                    &[&handle.tenant_id, &op.operation_key()],
+                ).expect("two valid operations spend separate slots on one cached lease");
+                assert_eq!((row.get::<_, i64>(0),row.get::<_, i64>(1)), (2, 1));
+            });
             stop_server(server).await.expect("server shutdown");
         });
     });

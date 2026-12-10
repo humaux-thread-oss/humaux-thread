@@ -254,7 +254,7 @@ pub(crate) async fn spend_candidate_in_txn(
             Uuid::now_v7(),
             BINDING_LEASES.boot,
             terms.plan_version,
-            ttl,
+            i32::try_from(ttl.as_millis()).map_err(|_| ErrorCode::InvalidInput)?,
         )
         .await?;
         if lease.window_start != terms.window_start {
@@ -341,6 +341,10 @@ pub async fn claim(
     ttl: Duration,
 ) -> Result<Lease, ErrorCode> {
     validate_auth(auth)?;
+    if claim_id.is_nil() || boot.is_nil() || plan_version.is_nil() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let ttl = i32::try_from(ttl.as_millis()).map_err(|_| ErrorCode::InvalidInput)?;
     // dep: PostgreSQL(role_gateway) — claim commits the reserved block before its slots are used.
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
@@ -355,12 +359,8 @@ async fn claim_in_txn(
     claim_id: Uuid,
     boot: Uuid,
     plan_version: Uuid,
-    ttl: Duration,
+    ttl_ms: i32,
 ) -> Result<Lease, ErrorCode> {
-    if claim_id.is_nil() || boot.is_nil() || plan_version.is_nil() {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let ttl = i32::try_from(ttl.as_millis()).map_err(|_| ErrorCode::InvalidInput)?;
     let row = sqlx::query(
         "SELECT lease_id, gateway_boot_id, window_start, expires_at, granted_slots, fence_generation \
          FROM control.claim_quota_lease($1,$2,$3,$4,$5)",
@@ -368,7 +368,7 @@ async fn claim_in_txn(
     .bind(auth.tenant_id().0)
     .bind(claim_id)
     .bind(boot)
-    .bind(ttl)
+    .bind(ttl_ms)
     .bind(plan_version)
     .fetch_optional(&mut **txn)
     .await
