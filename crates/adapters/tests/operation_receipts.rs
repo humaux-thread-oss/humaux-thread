@@ -1054,3 +1054,56 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
         );
     });
 }
+
+#[test]
+fn mixed_receipt_writers_share_a_held_request_key() {
+    for journal_first in [false, true] {
+        run_db_fixture::<Fixture, _>("mixed_receipt_writer_lock", |mut handle| {
+            handle.seed_current_entitlement_and_window(4);
+            seed_receipt_lease_plan(&mut handle, 2);
+            let key = format!("mixed-{}", Uuid::new_v4());
+            let request = |handle: &Handle, id| {
+                workspace_request(handle, id, &key, &"a".repeat(64), "synthetic mixed receipt",
+                    OffsetDateTime::now_utc() + Duration::from_secs(45))
+            };
+            let app_name = format!("mixed-receipt-{}", Uuid::new_v4().simple());
+            let dsn = handle.gateway_application_dsn(&app_name);
+            let winning = request(&handle, Uuid::new_v4());
+            let retry = request(&handle, Uuid::new_v4());
+            let auth = handle.auth.clone();
+            let mut owner = handle.owner_client().expect("actual owner lock holder");
+            let mut holder = owner.transaction().unwrap();
+            holder.batch_execute("LOCK TABLE control.operation_receipts IN SHARE ROW EXCLUSIVE MODE").unwrap();
+            let actor = std::thread::spawn(move || {
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let legacy = commercial_write_quota();
+                let metered = GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(legacy, 37);
+                let quota = if journal_first { metered.as_ref() } else { legacy };
+                rt.block_on(operation_receipt::remember_atomically(&pool, quota, &auth, winning))
+            });
+            let wait = wait_for_receipt_insert_lock_wait(&mut handle.admin, &app_name);
+            let legacy = commercial_write_quota();
+            let metered = GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(legacy, 37);
+            let quota = if journal_first { legacy } else { metered.as_ref() };
+            let refused = handle.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5),
+                    operation_receipt::remember_atomically(&handle.runtime, quota, &handle.auth, retry.clone())
+                ).await
+            });
+            holder.rollback().unwrap();
+            let winner = actor.join().unwrap().expect("winner commits after release");
+            assert!(wait.is_ok(), "real PG receipt relation wait: {wait:?}");
+            assert!(matches!(refused, Ok(Err(ErrorCode::Conflict))), "overlapping opposite-version request must yield Conflict");
+            assert!(!winner.replayed);
+            let replay = lease_receipt_write(&handle, quota, retry).expect("the same key replays after release");
+            assert!(replay.replayed);
+            assert_eq!(winner.accepted.evidence_id, replay.accepted.evidence_id);
+            let rows = counts(&mut handle);
+            assert_eq!((rows.0, rows.1, rows.2, rows.3, rows.4), (1, 1, 1, 1, i64::from(!journal_first)));
+            assert_eq!(journal_charges(&mut handle).0, i64::from(journal_first));
+            println!("mixed writer overlap: journal_first={journal_first}; real relation wait observed; contender Conflict; single receipt and charge");
+        });
+    }
+}
+
