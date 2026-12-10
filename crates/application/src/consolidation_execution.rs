@@ -98,6 +98,15 @@ pub trait ConsolidationStore: Sync {
         max_inputs: i64,
     ) -> Result<Vec<MaterializedInput>, Self::Error>;
 
+    /// Compare with the latest published manifest for this consolidation scope.
+    async fn latest_manifest_matches(
+        &self,
+        tenant_id: Uuid,
+        domain_id: Uuid,
+        workspace_id: Option<Uuid>,
+        manifest_hash: ContentSha256,
+    ) -> Result<bool, Self::Error>;
+
     /// Turn a serialization conflict into a recorded stale run, or propagate the error.
     async fn recover_input_error(
         &self,
@@ -284,8 +293,6 @@ pub async fn run_once_bound<P: PrivateReasoningPort, S: ConsolidationStore + Rol
         .create_run(tenant_id, reasoning_domain_id, workspace_id)
         .await
         .map_err(RunOnceError::Repo)?;
-    let port = bind_port(run_id);
-
     let inputs = match store
         .select_inputs(
             run_id,
@@ -304,60 +311,60 @@ pub async fn run_once_bound<P: PrivateReasoningPort, S: ConsolidationStore + Rol
                 .map_err(RunOnceError::Repo);
         }
     };
-    let auto_ids: Vec<AutoMutableMemoryId> = inputs.iter().map(|m| m.memory_id).collect();
-
-    match next_step(auto_ids.len()) {
-        NextStep::SkipToNoOutput => {
-            // §11.5.1: don't spend a BYOK inference call on a guaranteed-empty result.
-            // `rollup_class` is unused on this branch (`publish_rollup` short-circuits on an
-            // empty `sources` slice before its §11.9 ceiling check ever runs) — `PublicKnowledge`
-            // is the lowest-ranked class, chosen only so the placeholder can never look like a
-            // real classification decision if this branch's plumbing ever changes.
-            store
-                .publish_rollup(
-                    run_id,
-                    tenant_id,
-                    workspace_id,
-                    serde_json::Value::Null,
-                    AuthorityClass::PublicKnowledge,
-                    None,
-                    &[],
-                    fence,
-                )
-                .await
-                .map_err(RunOnceError::Repo)
+    let manifest = match next_step(inputs.len()) {
+        NextStep::SkipToNoOutput => None,
+        NextStep::RunInference => Some(store.manifest_hash(&inputs)),
+    };
+    let unchanged = if let (Some(hash), Some(_)) = (manifest, fence) {
+        store
+            .latest_manifest_matches(tenant_id, reasoning_domain_id, workspace_id, hash)
+            .await
+            .map_err(RunOnceError::Repo)?
+    } else {
+        false
+    };
+    if let (Some(manifest_hash), false) = (manifest, unchanged) {
+        let req = SealedPrivateReasoningRequest {
+            reasoning_domain_id: PrivateReasoningDomainId(reasoning_domain_id),
+            binding_id,
+            binding_version,
+            input_manifest_hash: manifest_hash,
+            purpose: PrivateReasoningPurpose::Consolidate,
+            contribution_attempt: None,
+        };
+        let inference = bind_port(run_id).infer(req).await?;
+        let (content, rollup_class, sources) = build_rollup(&inputs, &inference)?;
+        store
+            .publish_rollup(
+                run_id,
+                tenant_id,
+                workspace_id,
+                content,
+                rollup_class,
+                Some(&manifest_hash.0),
+                &sources,
+                fence,
+            )
+            .await
+            .map_err(RunOnceError::Repo)
+    } else {
+        let outcome = store
+            .publish_rollup(
+                run_id,
+                tenant_id,
+                workspace_id,
+                serde_json::Value::Null,
+                AuthorityClass::PublicKnowledge,
+                manifest.as_ref().map(|hash| hash.0.as_slice()),
+                &[],
+                fence,
+            )
+            .await
+            .map_err(RunOnceError::Repo)?;
+        if unchanged && outcome == PublishOutcome::NoOutput {
+            eprintln!("humaux-consolidation-worker: run {run_id} outcome=SKIP_NO_DELTA");
         }
-        NextStep::RunInference => {
-            // Reaching `port.infer` at all is the G11-R1 positive sentinel's real call site;
-            // the fake-port version of that same call lives in
-            // `humaux_application::consolidate`'s own unit tests (no network stack needed to
-            // prove the trait boundary is usable), and `tests/run_once_e2e.rs` in this crate
-            // drives this exact call site end to end against a real `ConsolidationDbPool`.
-            let manifest_hash = store.manifest_hash(&inputs);
-            let req = SealedPrivateReasoningRequest {
-                reasoning_domain_id: PrivateReasoningDomainId(reasoning_domain_id),
-                binding_id,
-                binding_version,
-                input_manifest_hash: manifest_hash,
-                purpose: PrivateReasoningPurpose::Consolidate,
-                contribution_attempt: None,
-            };
-            let inference = port.infer(req).await?;
-            let (content, rollup_class, sources) = build_rollup(&inputs, &inference)?;
-            store
-                .publish_rollup(
-                    run_id,
-                    tenant_id,
-                    workspace_id,
-                    content,
-                    rollup_class,
-                    Some(&manifest_hash.0),
-                    &sources,
-                    fence,
-                )
-                .await
-                .map_err(RunOnceError::Repo)
-        }
+        Ok(outcome)
     }
 }
 
@@ -489,7 +496,7 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
             }
             Ok(ClaimedRunOutcome::Run(PublishOutcome::NoOutput)) => {
                 report.no_output += 1;
-                JobOutcome::Done
+                continue;
             }
             Ok(ClaimedRunOutcome::SkipBudget) => {
                 eprintln!(
