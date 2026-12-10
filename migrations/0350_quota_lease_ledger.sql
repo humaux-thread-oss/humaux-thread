@@ -42,7 +42,6 @@ CREATE TABLE ops.usage_journal (
   occurred_at timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, operation_id, occurred_at),
   UNIQUE (event_id, occurred_at),
-  UNIQUE (lease_id, slot, occurred_at),
   FOREIGN KEY (tenant_id, lease_id, window_start)
     REFERENCES control.quota_leases (tenant_id, lease_id, window_start)
 ) PARTITION BY RANGE (occurred_at);
@@ -108,6 +107,8 @@ BEGIN
         v_name, to_char(v_day,'YYYY-MM-DD') || ' 00:00:00+00',
         to_char(v_day+1,'YYYY-MM-DD') || ' 00:00:00+00'
       );
+      EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (tenant_id, operation_id)', v_name);
+      EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (lease_id, slot)', v_name);
       PERFORM control.partition_adopt_leaf('USAGE_JOURNAL', to_regclass(format('ops.%I',v_name)));
     END IF;
   END LOOP;
