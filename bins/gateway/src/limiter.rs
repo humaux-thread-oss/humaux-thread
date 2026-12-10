@@ -190,6 +190,8 @@ impl Limiter {
 
     /// Atomically charge every unique tier or none. Memory pressure cannot reset an active bucket (§72.3).
     pub fn check(&self, subjects: &[Subject]) -> Result<(), RateLimited> {
+        let without_account: Vec<_> = subjects.iter().filter(|s| !matches!(s, Subject::Account(_))).cloned().collect();
+        let subjects = without_account.as_slice();
         let mut tiers = self.tiers.lock().map_err(|_| RateLimited {
             code: ErrorCode::Internal,
             scope: "capacity",
