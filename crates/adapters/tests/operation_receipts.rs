@@ -33,7 +33,7 @@ use humaux_adapters::{
     quota_repo,
     quota_reservation_port::QuotaReservationPort,
     remember::RememberCommand,
-    request_guard_repo::{AuditTenant, audit_event_insert},
+    request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
 use humaux_application::read_quota::ReadQuotaStore;
 use humaux_domain::{
@@ -1227,6 +1227,185 @@ fn get_charge_rows(handle: &mut Handle, request: Uuid) -> (i64, i64, i64) {
         &[&handle.tenant_id,&request],
     ).unwrap();
     (row.get(0), row.get(1), row.get(2))
+}
+
+fn wait_for_memory_get_blocker(admin: &mut Client, name: &str, blocker: i32) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let row = admin
+            .query_opt(
+                "SELECT wait_event FROM pg_stat_activity
+                 WHERE application_name=$1 AND wait_event_type='Lock'
+                   AND $2=ANY(pg_blocking_pids(pid))",
+                &[&name, &blocker],
+            )
+            .unwrap();
+        if let Some(row) = row {
+            return Some(row.get(0));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+#[test]
+fn memory_get_overlap_same_request_waits_in_both_orders() {
+    for lease_first in [false, true] {
+        run_db_fixture::<Fixture, _>("memory_get_same_request_overlap", |mut handle| {
+            let (plan, _) = memory_get_compat_lease(&mut handle);
+            let request = Uuid::new_v4();
+            let legacy = get_reserved_audit(&handle, request, "memory.get");
+            let mut hold = get_reserved_audit(&handle, request, "memory.get");
+            hold.metadata.insert("plan", plan.to_string()).unwrap();
+            let owner = AuditTenant::Authenticated(&handle.auth);
+            let writer_name = format!("memory-get-winner-{}", request.simple());
+            let waiter_name = format!("memory-get-contender-{}", request.simple());
+            // dep: PostgreSQL(role_gateway) — hold an actual uncommitted read admission.
+            let mut writer = handle
+                .rt
+                .block_on(PgConnection::connect(
+                    &handle.gateway_application_dsn(&writer_name),
+                ))
+                .unwrap();
+            let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+            let writer_pid = handle.rt.block_on(async {
+                let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&mut *txn)
+                    .await
+                    .unwrap();
+                if !lease_first {
+                    let reserved = quota_repo::reserve_bmo_in_txn(
+                        &mut txn,
+                        &handle.auth,
+                        request,
+                        "memory.get",
+                        &"a".repeat(64),
+                        Duration::from_secs(30),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(matches!(reserved, quota_repo::ReserveResult::Created(_)));
+                }
+                let audit = if lease_first { &hold } else { &legacy };
+                audit_event_insert_in_txn(&mut txn, owner, audit)
+                    .await
+                    .unwrap();
+                pid
+            });
+            assert_eq!(get_charge_rows(&mut handle, request), (0, 0, 0));
+
+            let dsn = handle.gateway_application_dsn(&waiter_name);
+            let auth = handle.auth.clone();
+            let contender = handle.rt.spawn(async move {
+                let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
+                if lease_first {
+                    return PostgresReadQuota::new(&pool)
+                        .reserve(
+                            &auth,
+                            "memory.get",
+                            &"a".repeat(64),
+                            Duration::from_secs(30),
+                            &legacy,
+                        )
+                        .await
+                        .map(|_| ());
+                }
+                audit_event_insert(&pool, AuditTenant::Authenticated(&auth), &hold)
+                    .await
+                    .map(|_| ())
+            });
+            let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter_name, writer_pid);
+            handle.rt.block_on(txn.commit()).unwrap();
+            let outcome = handle.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), contender)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert_eq!(wait.as_deref(), Some("advisory"));
+            assert_eq!(outcome, Err(ErrorCode::Conflict));
+            let rows = if lease_first { (0, 1, 0) } else { (1, 0, 0) };
+            assert_eq!(get_charge_rows(&mut handle, request), rows);
+            println!(
+                "memory.get mixed overlap lease_first={lease_first}: advisory wait on writer, Conflict after commit, durable rows={rows:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
+    run_db_fixture::<Fixture, _>("memory_get_last_unit_overlap", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let request = Uuid::new_v4();
+        let other_request = Uuid::new_v4();
+        let mut hold = get_reserved_audit(&handle, request, "memory.get");
+        hold.metadata.insert("plan", plan.to_string()).unwrap();
+        let legacy = get_reserved_audit(&handle, other_request, "memory.get");
+        let waiter_name = format!("memory-get-capacity-{}", request.simple());
+        // dep: PostgreSQL(role_gateway) — use the lease claim door and RESERVED audit in one transaction.
+        let mut writer = handle
+            .rt
+            .block_on(PgConnection::connect(
+                &handle.gateway_application_dsn("memory-get-last-unit-writer"),
+            ))
+            .unwrap();
+        let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+        let writer_pid = handle.rt.block_on(async {
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *txn)
+                .await
+                .unwrap();
+            audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &hold)
+                .await
+                .unwrap();
+            let slots: i32 = sqlx::query_scalar(
+                "SELECT granted_slots FROM control.claim_quota_lease($1,$2,$3,$4,$5)",
+            )
+            .bind(handle.tenant_id)
+            .bind(Uuid::new_v4())
+            .bind(Uuid::new_v4())
+            .bind(30_000_i32)
+            .bind(plan)
+            .fetch_one(&mut *txn)
+            .await
+            .unwrap();
+            assert_eq!(slots, 1);
+            pid
+        });
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 0, 0));
+        let dsn = handle.gateway_application_dsn(&waiter_name);
+        let auth = handle.auth.clone();
+        let contender = handle.rt.spawn(async move {
+            let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
+            PostgresReadQuota::new(&pool)
+                .reserve(
+                    &auth,
+                    "memory.get",
+                    &"a".repeat(64),
+                    Duration::from_secs(30),
+                    &legacy,
+                )
+                .await
+                .map(|_| ())
+        });
+        let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter_name, writer_pid);
+        handle.rt.block_on(txn.commit()).unwrap();
+        let outcome = handle.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), contender)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(wait.as_deref(), Some("transactionid"));
+        assert_eq!(outcome, Err(ErrorCode::QuotaExhausted));
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 0));
+        assert_eq!(get_charge_rows(&mut handle, other_request), (0, 0, 0));
+        println!(
+            "memory.get last unit: quota-window transaction wait, QuotaExhausted after commit, one hold and zero journal rows"
+        );
+    });
 }
 
 #[test]
