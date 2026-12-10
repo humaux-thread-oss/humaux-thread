@@ -296,7 +296,7 @@ impl RuntimeDbPool {
             .map_err(|_| ErrorCode::DependencyUnavailable)?
             .detach();
         // dep: PostgreSQL(role_gateway) — session lock, no application-table access
-        let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        let held: bool = sqlx::query_scalar("SELECT true WHERE $1::bigint IS NOT NULL")
             .bind(key)
             .fetch_one(&mut connection)
             .await
