@@ -2,7 +2,8 @@
 //!   receipts.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
-//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log],
+//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]
+//!   x=[control.claim_quota_lease, control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot],
 //!   PostgreSQL(owner) r=[control.audit_events, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
 //!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
@@ -33,7 +34,7 @@ use humaux_adapters::{
     quota_repo,
     quota_reservation_port::QuotaReservationPort,
     remember::RememberCommand,
-    request_guard_repo::{AuditTenant, audit_event_insert},
+    request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
 use humaux_application::read_quota::ReadQuotaStore;
 use humaux_domain::{
@@ -46,7 +47,7 @@ use humaux_domain::{
 use humaux_testkit::run_db_fixture;
 use postgres::Client;
 use sqlx::{
-    Connection, PgConnection,
+    Connection, PgConnection, Postgres, Transaction,
     types::{Uuid, time::OffsetDateTime},
 };
 
@@ -1079,21 +1080,30 @@ fn assert_receipt_charge_immutable(handle: &mut Handle, request_id: Uuid) {
     );
 }
 
-fn memory_get_compat_lease(handle: &mut Handle) -> (Uuid, Lease) {
+#[derive(Clone, Copy)]
+struct GetLease {
+    id: Uuid,
+    boot: Uuid,
+    lease: Lease,
+}
+
+fn memory_get_compat_lease(handle: &mut Handle) -> (Uuid, GetLease) {
     handle.seed_current_entitlement_and_window(8);
     let plan = seed_receipt_lease_plan(handle, 2);
+    let id = Uuid::new_v4();
+    let boot = Uuid::new_v4();
     let lease = handle
         .rt
         .block_on(meter::claim(
             &handle.runtime,
             &handle.auth,
-            Uuid::new_v4(),
-            Uuid::new_v4(),
+            id,
+            boot,
             plan,
             Duration::from_secs(30),
         ))
         .expect("a published plan provides committed slot capacity");
-    (plan, lease)
+    (plan, GetLease { id, boot, lease })
 }
 
 #[test]
@@ -1108,7 +1118,7 @@ fn memory_get_compat_legacy_first_excludes_lease_hold() {
             Err(ErrorCode::Conflict)
         ));
         assert!(matches!(
-            spend_get_slot(&handle, &lease, old_request),
+            spend_get_slot(&handle, &lease.lease, old_request, 0),
             Err(ErrorCode::Conflict)
         ));
         assert_eq!(get_charge_rows(&mut handle, old_request), (1, 0, 0));
@@ -1120,7 +1130,8 @@ fn memory_get_compat_lease_hold_first_excludes_legacy_before_and_after_journal()
     run_db_fixture::<Fixture, _>("memory_get_lease_hold_first", |mut handle| {
         let (plan, lease) = memory_get_compat_lease(&mut handle);
         let new_request = Uuid::new_v4();
-        insert_get_hold(&handle, new_request, plan).expect("the lease hold audit commits");
+        commit_get_hold(&handle, new_request, plan, &lease, 0)
+            .expect("the lease hold audit commits");
         assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 0));
         assert!(
             matches!(
@@ -1135,10 +1146,11 @@ fn memory_get_compat_lease_hold_first_excludes_legacy_before_and_after_journal()
         ));
         assert_eq!(get_charge_rows(&mut handle, new_request), (0, 1, 0));
 
-        assert!(matches!(
-            spend_get_slot(&handle, &lease, new_request),
-            Ok(SpendResult::Inserted(_))
-        ));
+        let (state, event, transitioned) =
+            finish_get_hold(&handle, new_request, plan, (&lease, 0), true, true)
+                .expect("the matching audit and journal commit");
+        assert_eq!(state, "CONSUMED");
+        assert!(event.is_some() && transitioned);
         assert!(matches!(
             reserve_legacy_get(&handle, new_request, "memory.get"),
             Err(ErrorCode::Conflict)
@@ -1184,7 +1196,176 @@ fn insert_get_hold(handle: &Handle, request: Uuid, plan: Uuid) -> Result<AuditEv
     ))
 }
 
-fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<SpendResult, ErrorCode> {
+fn get_slot_audit(
+    handle: &Handle,
+    request: Uuid,
+    plan: Uuid,
+    action: McpAuditAction,
+) -> AuditEvent {
+    let mut audit = get_reserved_audit(handle, request, "memory.get");
+    audit.action = action.as_str().into();
+    audit.metadata.insert("plan", plan.to_string()).unwrap();
+    audit
+}
+
+async fn bind_get_fixture(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('humaux.tenant_id',$1,true)")
+        .bind(auth.tenant_id().0.to_string())
+        .execute(&mut **txn)
+        .await?;
+    Ok(())
+}
+
+async fn hold_get_slot_in_txn(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    request: Uuid,
+    lease: &GetLease,
+    slot: i32,
+    audit_id: AuditEventId,
+) -> Result<Uuid, sqlx::Error> {
+    bind_get_fixture(txn, auth).await?;
+    sqlx::query_scalar(
+        "SELECT plan_version_id FROM control.hold_memory_get_slot($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(request)
+    .bind(auth.principal().0)
+    .bind(0_i64)
+    .bind("a".repeat(64))
+    .bind(lease.id)
+    .bind(lease.boot)
+    .bind(1_i64) // These probes only claim fresh boot-fenced leases.
+    .bind(lease.lease.window_start)
+    .bind(slot)
+    .bind(audit_id.0)
+    .fetch_one(&mut **txn)
+    .await
+}
+
+fn commit_get_hold(
+    handle: &Handle,
+    request: Uuid,
+    plan: Uuid,
+    lease: &GetLease,
+    slot: i32,
+) -> Result<(), sqlx::Error> {
+    let audit = get_slot_audit(handle, request, plan, McpAuditAction::McpQuotaReserved);
+    let dsn = handle.gateway_application_dsn("memory-get-durable-hold");
+    handle.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — the future read admission uses one real transaction.
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        // dep: PostgreSQL(role_gateway) — reserve the exact slot and write its audit before commit.
+        let mut txn = conn.begin().await.unwrap();
+        assert_eq!(
+            hold_get_slot_in_txn(&mut txn, &handle.auth, request, lease, slot, audit.event_id)
+                .await?,
+            plan
+        );
+        audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &audit)
+            .await
+            .unwrap();
+        txn.commit().await
+    })
+}
+
+type GetSettlement = (String, Option<Uuid>, bool);
+
+fn finish_get_hold(
+    handle: &Handle,
+    request: Uuid,
+    plan: Uuid,
+    (lease, slot): (&GetLease, i32),
+    consume: bool,
+    write_audit: bool,
+) -> Result<GetSettlement, sqlx::Error> {
+    let action = if consume {
+        McpAuditAction::McpQuotaConsumed
+    } else {
+        McpAuditAction::McpQuotaReleased
+    };
+    let audit = get_slot_audit(handle, request, plan, action);
+    let dsn = handle.gateway_application_dsn("memory-get-durable-finish");
+    handle.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — complete a committed hold in another runtime session.
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        // dep: PostgreSQL(role_gateway) — write one quota audit only for a successful transition.
+        let mut txn = conn.begin().await.unwrap();
+        bind_get_fixture(&mut txn, &handle.auth).await?;
+        let outcome: GetSettlement = sqlx::query_as(
+            "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot(
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        )
+        .bind(handle.tenant_id)
+        .bind(request)
+        .bind(handle.principal_id)
+        .bind(0_i64)
+        .bind("a".repeat(64))
+        .bind(lease.id)
+        .bind(lease.boot)
+        .bind(1_i64)
+        .bind(lease.lease.window_start)
+        .bind(slot)
+        .bind(consume)
+        .bind(audit.event_id.0)
+        .fetch_one(&mut *txn)
+        .await?;
+        if outcome.2 && write_audit {
+            audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &audit)
+                .await
+                .unwrap();
+        }
+        txn.commit().await?;
+        Ok(outcome)
+    })
+}
+
+fn read_get_hold(
+    handle: &Handle,
+    request: Uuid,
+    epoch: i64,
+) -> Option<(String, Option<Uuid>, bool)> {
+    let dsn = handle.gateway_application_dsn("memory-get-durable-readback");
+    handle.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — reconcile a request on a new connection after commit.
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        // dep: PostgreSQL(role_gateway) — serializes the trusted status read with the original decision.
+        let mut txn = conn.begin().await.unwrap();
+        bind_get_fixture(&mut txn, &handle.auth).await.unwrap();
+        let row = sqlx::query_as(
+            "SELECT state,event_id,reusable FROM control.read_memory_get_slot($1,$2,$3,$4,$5)",
+        )
+        .bind(handle.tenant_id)
+        .bind(request)
+        .bind(handle.principal_id)
+        .bind(epoch)
+        .bind("a".repeat(64))
+        .fetch_optional(&mut *txn)
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        row
+    })
+}
+
+fn get_sqlstate<T: std::fmt::Debug>(outcome: Result<T, sqlx::Error>) -> String {
+    outcome
+        .expect_err("expected the database to reject the transition")
+        .as_database_error()
+        .and_then(|error| error.code())
+        .expect("PostgreSQL SQLSTATE")
+        .into_owned()
+}
+
+fn spend_get_slot(
+    handle: &Handle,
+    lease: &Lease,
+    request: Uuid,
+    slot: i32,
+) -> Result<SpendResult, ErrorCode> {
     let dsn = handle.gateway_application_dsn("memory-get-lease-spend");
     handle.rt.block_on(async {
         // dep: PostgreSQL(role_gateway) — the actual journal door in its own settlement transaction.
@@ -1198,7 +1379,7 @@ fn spend_get_slot(handle: &Handle, lease: &Lease, request: Uuid) -> Result<Spend
         let result = meter::spend_in_txn(
             &mut txn,
             &handle.auth,
-            &lease.slot(0).unwrap(),
+            &lease.slot(slot).unwrap(),
             OperationIdentity {
                 id: request,
                 name: "memory.get",
@@ -1227,6 +1408,464 @@ fn get_charge_rows(handle: &mut Handle, request: Uuid) -> (i64, i64, i64) {
         &[&handle.tenant_id,&request],
     ).unwrap();
     (row.get(0), row.get(1), row.get(2))
+}
+
+#[test]
+fn memory_get_durable_historical_hold_fences_legacy_without_owning_a_slot() {
+    run_db_fixture::<Fixture, _>("memory_get_historical_hold", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let request = Uuid::new_v4();
+        insert_get_hold(&handle, request, plan).unwrap();
+        assert_eq!(read_get_hold(&handle, request, 0), None);
+        assert_eq!(
+            spend_get_slot(&handle, &lease.lease, request, 1),
+            Err(ErrorCode::Conflict)
+        );
+        let mut released = get_slot_audit(&handle, request, plan, McpAuditAction::McpQuotaReleased);
+        released.result = ErrorCode::DependencyUnavailable.as_str().into();
+        handle
+            .rt
+            .block_on(audit_event_insert(
+                &handle.runtime,
+                AuditTenant::Authenticated(&handle.auth),
+                &released,
+            ))
+            .expect("the historic audit remains readable without a typed hold");
+        assert_eq!(
+            spend_get_slot(&handle, &lease.lease, request, 0),
+            Err(ErrorCode::Conflict)
+        );
+        assert_eq!(
+            get_sqlstate(commit_get_hold(&handle, request, plan, &lease, 0)),
+            "40001"
+        );
+        assert!(matches!(
+            reserve_legacy_get(&handle, request, "memory.get"),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 0));
+        println!(
+            "0357 rejects both 882c24d3 arms: an unbound alternative slot and a request with a committed RELEASED audit produce no charge"
+        );
+    });
+}
+
+#[test]
+fn memory_get_durable_release_allows_only_another_request_to_reuse_the_slot() {
+    run_db_fixture::<Fixture, _>("memory_get_terminal_release", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let first = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        commit_get_hold(&handle, first, plan, &lease, 0).unwrap();
+        let unsigned = get_slot_audit(&handle, first, plan, McpAuditAction::McpQuotaReleased);
+        assert!(
+            handle
+                .rt
+                .block_on(audit_event_insert(
+                    &handle.runtime,
+                    AuditTenant::Authenticated(&handle.auth),
+                    &unsigned,
+                ))
+                .is_err(),
+            "a terminal audit cannot advance the held row on its own"
+        );
+        assert_eq!(
+            finish_get_hold(&handle, first, plan, (&lease, 0), false, true).unwrap(),
+            ("RELEASED".into(), None, true)
+        );
+        let released = read_get_hold(&handle, first, 0);
+        assert_eq!(released, Some(("RELEASED".into(), None, true)));
+        assert_eq!(read_get_hold(&handle, first, 1), None);
+        assert_eq!(
+            get_sqlstate(commit_get_hold(&handle, first, plan, &lease, 0)),
+            "40001"
+        );
+        assert_eq!(
+            spend_get_slot(&handle, &lease.lease, first, 0),
+            Err(ErrorCode::Conflict)
+        );
+        assert_eq!(
+            finish_get_hold(&handle, first, plan, (&lease, 0), true, true).unwrap(),
+            ("RELEASED".into(), None, false)
+        );
+        assert_eq!(get_charge_rows(&mut handle, first), (0, 1, 0));
+
+        commit_get_hold(&handle, next, plan, &lease, 0).unwrap();
+        assert_eq!(
+            read_get_hold(&handle, first, 0),
+            Some(("RELEASED".into(), None, false))
+        );
+        assert_eq!(
+            spend_get_slot(&handle, &lease.lease, next, 1),
+            Err(ErrorCode::Conflict)
+        );
+        assert_eq!(
+            get_sqlstate(finish_get_hold(
+                &handle,
+                next,
+                plan,
+                (&lease, 1),
+                true,
+                true
+            )),
+            "40001"
+        );
+        let (state, event, changed) =
+            finish_get_hold(&handle, next, plan, (&lease, 0), true, true).unwrap();
+        assert_eq!((state.as_str(), changed), ("CONSUMED", true));
+        assert!(event.is_some());
+        assert_eq!(
+            read_get_hold(&handle, next, 0),
+            Some(("CONSUMED".into(), event, false))
+        );
+        assert_eq!(
+            finish_get_hold(&handle, next, plan, (&lease, 0), true, true).unwrap(),
+            ("CONSUMED".into(), event, false)
+        );
+        assert_eq!(
+            finish_get_hold(&handle, next, plan, (&lease, 0), false, true).unwrap(),
+            ("CONSUMED".into(), event, false)
+        );
+        assert_eq!(get_charge_rows(&mut handle, next), (0, 1, 1));
+        let terminal_counts = handle.admin.query_one(
+            "SELECT count(*) FILTER (WHERE request_id=$2::uuid::text AND action='MCP_QUOTA_RELEASED'),
+                    count(*) FILTER (WHERE request_id=$3::uuid::text AND action='MCP_QUOTA_CONSUMED')
+             FROM control.audit_events WHERE tenant_id=$1 AND resource_id='memory.get' AND metadata ? 'plan'",
+            &[&handle.tenant_id, &first, &next],
+        ).unwrap();
+        assert_eq!(
+            (
+                terminal_counts.get::<_, i64>(0),
+                terminal_counts.get::<_, i64>(1)
+            ),
+            (1, 1)
+        );
+        println!(
+            "0357 rejects the 882c24d3 release arm: the released request adds zero journal rows; the next request reuses its released slot once"
+        );
+    });
+}
+
+#[test]
+fn memory_get_durable_audit_failure_rolls_back_hold_and_settlement() {
+    run_db_fixture::<Fixture, _>("memory_get_durable_audit_failure", |mut handle| {
+        let (plan, lease) = memory_get_compat_lease(&mut handle);
+        let request = Uuid::new_v4();
+        let dsn = handle.gateway_application_dsn("memory-get-no-reserved-audit");
+        let no_audit = handle.rt.block_on(async {
+            // dep: PostgreSQL(role_gateway) — prove commit rejects the hold without its audit.
+            let mut conn = PgConnection::connect(&dsn).await.unwrap();
+            // dep: PostgreSQL(role_gateway) — observe the actual deferred-constraint failure.
+            let mut txn = conn.begin().await.unwrap();
+            hold_get_slot_in_txn(
+                &mut txn,
+                &handle.auth,
+                request,
+                &lease,
+                0,
+                AuditEventId::new(),
+            )
+            .await
+            .unwrap();
+            txn.commit().await
+        });
+        assert_eq!(get_sqlstate(no_audit), "23514");
+        assert_eq!(read_get_hold(&handle, request, 0), None);
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 0, 0));
+        commit_get_hold(&handle, request, plan, &lease, 0).unwrap();
+        for consume in [true, false] {
+            assert_eq!(
+                get_sqlstate(finish_get_hold(
+                    &handle,
+                    request,
+                    plan,
+                    (&lease, 0),
+                    consume,
+                    false
+                )),
+                "23514"
+            );
+            assert_eq!(
+                read_get_hold(&handle, request, 0),
+                Some(("HELD".into(), None, false))
+            );
+            assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 0));
+        }
+        // A retry after losing the response reconciles against the original durable identity.
+        let (state, event, changed) =
+            finish_get_hold(&handle, request, plan, (&lease, 0), true, true).unwrap();
+        assert_eq!((state.as_str(), changed), ("CONSUMED", true));
+        assert_eq!(
+            read_get_hold(&handle, request, 0),
+            Some(("CONSUMED".into(), event, false))
+        );
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 1));
+    });
+}
+
+fn wait_for_memory_get_blocker(admin: &mut Client, name: &str, blocker: i32) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let row = admin
+            .query_opt(
+                "SELECT wait_event FROM pg_stat_activity
+                 WHERE application_name=$1 AND wait_event_type='Lock'
+                   AND $2=ANY(pg_blocking_pids(pid))",
+                &[&name, &blocker],
+            )
+            .unwrap();
+        if let Some(row) = row {
+            return Some(row.get(0));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+#[test]
+fn memory_get_durable_competing_requests_cannot_both_hold_the_last_slot() {
+    run_db_fixture::<Fixture, _>("memory_get_typed_slot_overlap", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let id = Uuid::new_v4();
+        let boot = Uuid::new_v4();
+        let lease = handle
+            .rt
+            .block_on(meter::claim(
+                &handle.runtime,
+                &handle.auth,
+                id,
+                boot,
+                plan,
+                Duration::from_secs(30),
+            ))
+            .unwrap();
+        assert_eq!(lease.granted_slots, 1);
+        let lease = GetLease { id, boot, lease };
+        let first = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        let a = get_slot_audit(&handle, first, plan, McpAuditAction::McpQuotaReserved);
+        let b = get_slot_audit(&handle, next, plan, McpAuditAction::McpQuotaReserved);
+        let waiter_name = format!("memory-get-typed-contender-{}", first.simple());
+        let dsn = handle.gateway_application_dsn(&waiter_name);
+        // dep: PostgreSQL(role_gateway) — hold the exact slot on an independent session.
+        let mut writer = handle
+            .rt
+            .block_on(PgConnection::connect(
+                &handle.gateway_application_dsn("memory-get-typed-holder"),
+            ))
+            .unwrap();
+        // dep: PostgreSQL(role_gateway) — keep the ownership uncommitted until the contender waits.
+        let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+        let writer_pid = handle.rt.block_on(async {
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *txn)
+                .await
+                .unwrap();
+            assert_eq!(
+                hold_get_slot_in_txn(&mut txn, &handle.auth, first, &lease, 0, a.event_id)
+                    .await
+                    .unwrap(),
+                plan
+            );
+            audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &a)
+                .await
+                .unwrap();
+            pid
+        });
+        let auth = handle.auth.clone();
+        let contender = handle.rt.spawn(async move {
+            // dep: PostgreSQL(role_gateway) — compete with a different trusted request for slot zero.
+            let mut conn = PgConnection::connect(&dsn).await.unwrap();
+            // dep: PostgreSQL(role_gateway) — this contender must wait for the first slot decision.
+            let mut txn = conn.begin().await.unwrap();
+            hold_get_slot_in_txn(&mut txn, &auth, next, &lease, 0, b.event_id).await
+        });
+        let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter_name, writer_pid);
+        handle.rt.block_on(txn.commit()).unwrap();
+        let outcome = handle.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), contender)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(wait.as_deref(), Some("advisory"));
+        assert_eq!(get_sqlstate(outcome), "23505");
+        assert_eq!(
+            read_get_hold(&handle, first, 0),
+            Some(("HELD".into(), None, false))
+        );
+        assert_eq!(read_get_hold(&handle, next, 0), None);
+        assert_eq!(get_charge_rows(&mut handle, first), (0, 1, 0));
+        assert_eq!(get_charge_rows(&mut handle, next), (0, 0, 0));
+        println!(
+            "0357 one last slot: independent requests overlap; advisory wait; one committed HELD and no journal"
+        );
+    });
+}
+
+#[test]
+fn memory_get_overlap_same_request_waits_in_both_orders() {
+    for lease_first in [false, true] {
+        run_db_fixture::<Fixture, _>("memory_get_same_request_overlap", |mut handle| {
+            let (plan, _) = memory_get_compat_lease(&mut handle);
+            let request = Uuid::new_v4();
+            let legacy = get_reserved_audit(&handle, request, "memory.get");
+            let mut hold = get_reserved_audit(&handle, request, "memory.get");
+            hold.metadata.insert("plan", plan.to_string()).unwrap();
+            let owner = AuditTenant::Authenticated(&handle.auth);
+            let writer_name = format!("memory-get-winner-{}", request.simple());
+            let waiter_name = format!("memory-get-contender-{}", request.simple());
+            // dep: PostgreSQL(role_gateway) — hold an actual uncommitted read admission.
+            let mut writer = handle
+                .rt
+                .block_on(PgConnection::connect(
+                    &handle.gateway_application_dsn(&writer_name),
+                ))
+                .unwrap();
+            // dep: PostgreSQL(role_gateway) — preserve the writer's request lock until observed.
+            let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+            let writer_pid = handle.rt.block_on(async {
+                let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&mut *txn)
+                    .await
+                    .unwrap();
+                if !lease_first {
+                    let reserved = quota_repo::reserve_bmo_in_txn(
+                        &mut txn,
+                        &handle.auth,
+                        request,
+                        "memory.get",
+                        &"a".repeat(64),
+                        Duration::from_secs(30),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(matches!(reserved, quota_repo::ReserveResult::Created(_)));
+                }
+                let audit = if lease_first { &hold } else { &legacy };
+                audit_event_insert_in_txn(&mut txn, owner, audit)
+                    .await
+                    .unwrap();
+                pid
+            });
+            assert_eq!(get_charge_rows(&mut handle, request), (0, 0, 0));
+
+            let dsn = handle.gateway_application_dsn(&waiter_name);
+            let auth = handle.auth.clone();
+            let contender = handle.rt.spawn(async move {
+                // dep: PostgreSQL(role_gateway) — independent connection competing on the same request.
+                let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
+                if lease_first {
+                    return PostgresReadQuota::new(&pool)
+                        .reserve(
+                            &auth,
+                            "memory.get",
+                            &"a".repeat(64),
+                            Duration::from_secs(30),
+                            &legacy,
+                        )
+                        .await
+                        .map(|_| ());
+                }
+                audit_event_insert(&pool, AuditTenant::Authenticated(&auth), &hold)
+                    .await
+                    .map(|_| ())
+            });
+            let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter_name, writer_pid);
+            handle.rt.block_on(txn.commit()).unwrap();
+            let outcome = handle.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), contender)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert_eq!(wait.as_deref(), Some("advisory"));
+            assert_eq!(outcome, Err(ErrorCode::Conflict));
+            let rows = if lease_first { (0, 1, 0) } else { (1, 0, 0) };
+            assert_eq!(get_charge_rows(&mut handle, request), rows);
+            println!(
+                "memory.get mixed overlap lease_first={lease_first}: advisory wait on writer, Conflict after commit, durable rows={rows:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
+    run_db_fixture::<Fixture, _>("memory_get_last_unit_overlap", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let request = Uuid::new_v4();
+        let other_request = Uuid::new_v4();
+        let mut hold = get_reserved_audit(&handle, request, "memory.get");
+        hold.metadata.insert("plan", plan.to_string()).unwrap();
+        let legacy = get_reserved_audit(&handle, other_request, "memory.get");
+        let waiter_name = format!("memory-get-capacity-{}", request.simple());
+        // dep: PostgreSQL(role_gateway) — use the lease claim door and RESERVED audit in one transaction.
+        let mut writer = handle
+            .rt
+            .block_on(PgConnection::connect(
+                &handle.gateway_application_dsn("memory-get-last-unit-writer"),
+            ))
+            .unwrap();
+        // dep: PostgreSQL(role_gateway) — keep the last unit uncommitted while the old path waits.
+        let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+        let writer_pid = handle.rt.block_on(async {
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *txn)
+                .await
+                .unwrap();
+            audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(&handle.auth), &hold)
+                .await
+                .unwrap();
+            let slots: i32 = sqlx::query_scalar(
+                "SELECT granted_slots FROM control.claim_quota_lease($1,$2,$3,$4,$5)",
+            )
+            .bind(handle.tenant_id)
+            .bind(Uuid::new_v4())
+            .bind(Uuid::new_v4())
+            .bind(30_000_i32)
+            .bind(plan)
+            .fetch_one(&mut *txn)
+            .await
+            .unwrap();
+            assert_eq!(slots, 1);
+            pid
+        });
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 0, 0));
+        let dsn = handle.gateway_application_dsn(&waiter_name);
+        let auth = handle.auth.clone();
+        let contender = handle.rt.spawn(async move {
+            // dep: PostgreSQL(role_gateway) — legacy request uses a separate connection.
+            let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
+            PostgresReadQuota::new(&pool)
+                .reserve(
+                    &auth,
+                    "memory.get",
+                    &"a".repeat(64),
+                    Duration::from_secs(30),
+                    &legacy,
+                )
+                .await
+                .map(|_| ())
+        });
+        let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter_name, writer_pid);
+        handle.rt.block_on(txn.commit()).unwrap();
+        let outcome = handle.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), contender)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(wait.as_deref(), Some("transactionid"));
+        assert_eq!(outcome, Err(ErrorCode::QuotaExhausted));
+        assert_eq!(get_charge_rows(&mut handle, request), (0, 1, 0));
+        assert_eq!(get_charge_rows(&mut handle, other_request), (0, 0, 0));
+        println!(
+            "memory.get last unit: quota-window transaction wait, QuotaExhausted after commit, one hold and zero journal rows"
+        );
+    });
 }
 
 #[test]

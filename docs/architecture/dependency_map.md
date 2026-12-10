@@ -855,6 +855,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.mcp_group_members`
 - reads `control.mcp_groups`
 - reads `control.memberships`
+- reads `control.memory_get_lease_slots`
 - reads `control.oauth_authorization_codes`
 - reads `control.oauth_client_registrations`
 - reads `control.oauth_grants`
@@ -4171,6 +4172,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.mcp_group_members`
 - reads `control.mcp_groups`
 - reads `control.memberships`
+- reads `control.memory_get_lease_slots`
 - reads `control.oauth_authorization_codes`
 - reads `control.oauth_client_registrations`
 - reads `control.oauth_grants`
@@ -6979,6 +6981,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - process(cargo-xtask): `adapters::meter`
 - process(humaux-gateway): `adapters::meter`
@@ -7532,6 +7535,22 @@ written by:
 
 executed by:
 
+### `control.finish_memory_get_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
+### `control.hold_memory_get_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
 ### `control.import_scratch_credential_projection`
 read by:
 
@@ -7781,6 +7800,16 @@ written by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
+
+executed by:
+
+### `control.memory_get_lease_slots`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 
@@ -8610,6 +8639,14 @@ executed by:
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
+
+### `control.read_memory_get_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 
 ### `control.reap_quota_leases`
 read by:

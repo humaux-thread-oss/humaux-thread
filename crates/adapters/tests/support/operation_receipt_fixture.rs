@@ -1,7 +1,7 @@
 //! `adapters::tests::support::operation_receipt_fixture` — Shared, isolated §34.0.1 PostgreSQL fixture for adapter
 //!   and gateway integration tests.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio];
-//!   services=[PostgreSQL(owner) r=[control.plans, control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_grants, control.entitlement_snapshots, control.erasure_retirement_proofs, control.plans, control.plan_versions, control.quota_leases, ops.usage_journal,
+//!   services=[PostgreSQL(owner) r=[control.plans, control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_grants, control.entitlement_snapshots, control.erasure_retirement_proofs, control.memory_get_lease_slots, control.plans, control.plan_versions, control.quota_leases, ops.usage_journal,
 //!   control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.recovered_operation_keys, control.recovered_usage_keys,
 //!   control.tenants, control.usage_reservations, control.users, control.workspace_memberships,
 //!   control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, ops.retrieval_query_log, ops.selection_snapshot_items,
@@ -481,6 +481,7 @@ impl Drop for Handle {
                 "DELETE FROM control.recovered_usage_keys WHERE tenant_id=$1",
                 "DELETE FROM control.audit_events WHERE tenant_id=$1",
                 "DELETE FROM ops.usage_journal WHERE tenant_id=$1",
+                "DELETE FROM control.memory_get_lease_slots WHERE tenant_id=$1",
                 "DELETE FROM control.quota_leases WHERE tenant_id=$1",
                 "DELETE FROM control.usage_reservations WHERE tenant_id=$1",
                 "DELETE FROM control.quota_windows WHERE tenant_id=$1",
