@@ -1,8 +1,8 @@
 //! `adapters::tests::operation_receipts` — §34.0.1 actual PostgreSQL acceptance for atomic `remember.put` operation
 //!   receipts.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
-//!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
-//!   control.usage_reservations] w=[ops.outbox, private.events, private.evidence_objects, projection.stream_log]];
+//!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_leases, control.quota_windows,
+//!   control.usage_reservations, ops.usage_journal] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]];
 //!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember,
 //!   adapters::tests::support::operation_receipt_fixture, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
@@ -912,6 +912,7 @@ fn assert_rejects_inconsistent_charge_proof(handle: &mut Handle, request: Uuid, 
             .admin
             .transaction()
             .expect("fixture attempts a receipt proof");
+        // dep: PostgreSQL(role_gateway) — exercise the receipt trigger as the synthetic runtime role.
         txn.batch_execute("SET LOCAL ROLE role_gateway")
             .expect("use the runtime role");
         txn.query_one(

@@ -29628,8 +29628,9 @@ fn assert_note_charge_state(
                JOIN control.quota_leases l ON l.lease_id=j.lease_id
                JOIN control.audit_events a ON a.audit_event_id=r.audit_event_id
                WHERE r.tenant_id=$1 AND r.reservation_id IS NULL AND j.operation='memory.note_put'
-                 AND j.authorization_epoch=$2 AND l.plan_version_id=$3
-                 AND a.resource_id='memory.note_put' AND a.result='OK')",
+                 AND j.authorization_epoch=CASE WHEN r.idempotency_key='create' THEN $2
+                     ELSE (SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1) END
+                 AND l.plan_version_id=$3 AND a.resource_id='memory.note_put' AND a.result='OK')",
             &[&handle.tenant_id, &epoch, &plan],
         )
         .expect("owner verifies the note transaction and the single charge proof");
