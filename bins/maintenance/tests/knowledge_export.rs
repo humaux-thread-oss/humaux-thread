@@ -1240,7 +1240,7 @@ for fault in stale-counter stale-cutover incomplete-set extra-fingerprint tenant
     refuse 'signed retirement acknowledgment differs from the fenced cutover' restore_with_ack
 done
 seal_ack m19 ack
-PATH="$root/bin:$PATH" restore_with_ack | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+PATH="$root/bin:$PATH" require_output '"outcome":"SCRATCH_RESTORED"' restore_with_ack
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
 test "$(cat "$root/handoff/retirement-witness")" = '1|1|1'
 printf 'G2 signed retired-key barriers and erased anchor survived scratch restore\n'

@@ -1,7 +1,7 @@
 //! `adapters::remember` — T3.2 `remember` (§34 / §34.1 / §60 transaction B).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, sqlx]; services=[PostgreSQL(role_gateway)
 //!   r=[control.private_reasoning_domains, ops.outbox, private.evidence_sources, projection.stream_log]];
-//!   env=[]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::evidence_repo, adapters::ingest_ticket_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::quota_reservation_port, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::remember, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::source, projection::stream]
+//!   env=[]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::evidence_repo, adapters::ingest_ticket_repo, adapters::memory_repo, adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::quota_reservation_port, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::remember, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::source, projection::stream]
 //! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::note_repo, adapters::operation_receipt, adapters::projection_worker, gateway::bootstrap, tests]
 //! Invariants: [role_gateway's single Evidence write path, one transaction in §60 order; ingest tickets are only
 //!   UPDATEd (no INSERT grant); the stream ticket and its outbox row come only from stream_repo::issue_ticket_in_txn
@@ -593,28 +593,18 @@ pub fn classify_sourced_command(
 
 /// PostgreSQL composition for the whole remember operation (§34.0.1 / §60).
 pub struct PostgresRememberStore<'a> {
-    pool: &'a RuntimeDbPool,
+    wiring: crate::operation_receipt::ReceiptStoreWiring<'a>,
     quota: &'a dyn QuotaReservationPort,
-    metering: Option<(&'a dyn crate::memory_governance_repo::LifecycleMeter, i64)>,
 }
 
 impl<'a> PostgresRememberStore<'a> {
     /// Bind the runtime role; transaction ownership remains inside operation_receipt (§60).
     /// The composition root binds the trusted [quota port](QuotaReservationPort).
-    pub fn new(pool: &'a RuntimeDbPool, quota: &'a dyn QuotaReservationPort) -> Self {
-        Self {
-            pool,
-            quota,
-            metering: None,
-        }
-    }
-    pub fn with_receipt_meter(
-        mut self,
-        meter: &'a dyn crate::memory_governance_repo::LifecycleMeter,
-        authorization_epoch: i64,
+    pub fn new(
+        wiring: crate::operation_receipt::ReceiptStoreWiring<'a>,
+        quota: &'a dyn QuotaReservationPort,
     ) -> Self {
-        self.metering = Some((meter, authorization_epoch));
-        self
+        Self { wiring, quota }
     }
 }
 
@@ -639,10 +629,10 @@ impl humaux_application::remember::RememberStore for PostgresRememberStore<'_> {
         } else {
             (task_run, project)
         };
-        let quota = crate::operation_receipt::ReceiptQuota::new(self.quota, self.metering);
+        let quota = self.wiring.quota(self.quota);
         let outcome = crate::operation_receipt::remember_with_receipt(
-            self.pool,
-            quota.port(),
+            self.wiring.pool,
+            quota.as_ref(),
             authorization,
             request,
             task_run,
