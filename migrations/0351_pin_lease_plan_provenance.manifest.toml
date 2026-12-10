@@ -1,0 +1,27 @@
+migration_id = "0351_pin_lease_plan_provenance"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.quota_leases') IS NOT NULL
+   AND to_regclass('control.entitlement_grants') IS NOT NULL
+   AND to_regclass('control.entitlement_snapshots') IS NOT NULL
+   AND to_regprocedure('control.pin_lease_plan(uuid)') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT (SELECT count(*) = 2 FROM pg_attribute
+          WHERE attrelid IN ('control.entitlement_grants'::regclass, 'control.entitlement_snapshots'::regclass)
+            AND attname = 'bmo_plan_version_id' AND NOT attisdropped)
+   AND has_function_privilege('role_gateway', 'control.pin_lease_plan(uuid)', 'EXECUTE')
+   AND has_function_privilege('role_gateway', 'control.route_pin_charge(uuid,uuid,uuid,timestamptz)', 'EXECUTE')
+   AND NOT has_table_privilege('role_gateway', 'control.entitlement_grants', 'SELECT')
+   AND NOT has_function_privilege('role_private_worker', 'control.pin_lease_plan(uuid)', 'EXECUTE')
+   AND NOT has_function_privilege('role_maintenance', 'control.route_pin_charge(uuid,uuid,uuid,timestamptz)', 'EXECUTE')
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='control.usage_reservations'::regclass
+                AND tgname='reject_legacy_pin_after_journal' AND NOT tgisinternal)
+   AND NOT has_function_privilege('role_gateway', 'control.reject_legacy_pin_after_journal()', 'EXECUTE')
+   AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Disable new pin lease wiring while retaining both ledgers and migrated provenance. Let outstanding leases seal and settle before removing the new doors."
+backup_restore_requirement = "Restore selected plan provenance with its entitlement grants and snapshots. A missing value retains the legacy charge path."

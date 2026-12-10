@@ -1,5 +1,5 @@
 //! `adapters::context_repo` — §25.4 Mandatory Context Lane 的 SQL 侧。
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.outbox, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants] x=[projection.stream_point_ledger_scoped]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.outbox, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants] x=[projection.stream_point_ledger_scoped]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::meter, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
 //! Called-by: [adapters::continuity_read, adapters::coord_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, tests]
 //! Invariants: [pure reads on role_gateway; each selector enumerates twice without LIMIT so expected is never derived
 //!   from returned rows; both passes re-check readability through `read_gate::readable_memory_ids` (the read gate and
@@ -61,7 +61,6 @@ use crate::confirm_token_repo::{self, ConfirmationClaim};
 use crate::evidence_repo::{self, NewEvidence, OccurredAt};
 use crate::exact_census::{CensusInputs, bind_note_axes, census_in_txn, note_axes};
 use crate::postgres::RuntimeDbPool;
-use crate::quota_repo::{self, ReservationStatus, ReserveResult};
 use crate::read_gate::{ReadAuthorization, readable_memory_ids};
 use crate::read_materialize::{
     CustomerContext, GateReadable, context_customer_in_txn, final_memory_ids_with_readable_in_txn,
@@ -77,6 +76,10 @@ use crate::selection_repo::{
     store_frozen_census_in_txn,
 };
 use crate::stream_repo::close_ledger_in_txn;
+use crate::{
+    meter,
+    quota_repo::{self, QuotaReservation, ReservationStatus, ReserveResult},
+};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -2508,6 +2511,7 @@ pub async fn revoke_binding(
 /// transaction (`confirm_token_repo::consume_in_txn`, the only consume entry).
 pub struct BindingWriteRequest {
     pub request_id: Uuid,
+    pub pin_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: std::time::Duration,
     pub memory: MemoryId,
@@ -3000,7 +3004,56 @@ async fn apply_binding_write(
     }
 }
 
-/// One `role_gateway` transaction, in this order: reserve BMO -> quota audit -> **consume the
+struct BindingCharge {
+    expires_at: sqlx::types::time::OffsetDateTime,
+    reservation: Option<QuotaReservation>,
+}
+
+async fn start_binding_charge(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    op: DestructiveOp,
+    request: &BindingWriteRequest,
+    pin_slot: Option<&meter::PinSlot>,
+) -> Result<BindingCharge, ErrorCode> {
+    if let Some(epoch) = request.pin_authorization_epoch
+        && meter::spend_pin_in_txn(
+            txn,
+            auth,
+            pin_slot,
+            meter::OperationIdentity {
+                id: request.request_id,
+                name: op.operation_key(),
+                fingerprint: &request.request_fingerprint,
+                authorization_epoch: epoch,
+            },
+        )
+        .await?
+    {
+        return Ok(BindingCharge {
+            expires_at: pin_slot.ok_or(ErrorCode::Internal)?.expires_at(),
+            reservation: None,
+        });
+    }
+    match quota_repo::reserve_bmo_in_txn(
+        txn,
+        auth,
+        request.request_id,
+        op.operation_key(),
+        &request.request_fingerprint,
+        request.reservation_ttl,
+    )
+    .await?
+    {
+        ReserveResult::Created(reservation) => Ok(BindingCharge {
+            expires_at: reservation.expires_at(),
+            reservation: Some(reservation),
+        }),
+        ReserveResult::Existing(_) => Err(ErrorCode::Conflict),
+    }
+}
+
+/// One `role_gateway` transaction, in this order: spend or reserve BMO -> quota audit -> **consume the
 /// confirm token** (0 rows = `Conflict`, nothing below runs) -> visibility of the memory
 /// (`readable_memory_ids`, the workspace's own `can_read` judge) -> the binding write ->
 /// quota CONSUMED -> audits -> COMMIT.
@@ -3020,23 +3073,17 @@ async fn write_binding_confirmed(
     validate_binding_write(auth, op, &request)?;
     let user_id = auth.user_id().ok_or(ErrorCode::Unauthorized)?.0;
     let tenant_id = auth.tenant_id().0;
+    let pin_slot = match (op, request.pin_authorization_epoch) {
+        (DestructiveOp::MemoryPin, Some(epoch)) if epoch >= 0 => {
+            meter::pin_slot(pool, auth, request.reservation_ttl).await?
+        }
+        (_, Some(_)) => return Err(ErrorCode::InvalidInput),
+        (_, None) => None,
+    };
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(|_| ErrorCode::Internal)?;
     set_authorization_local(&mut txn, auth).await?;
-
-    let reservation = match quota_repo::reserve_bmo_in_txn(
-        &mut txn,
-        auth,
-        request.request_id,
-        op.operation_key(),
-        &request.request_fingerprint,
-        request.reservation_ttl,
-    )
-    .await?
-    {
-        ReserveResult::Created(reservation) => reservation,
-        ReserveResult::Existing(_) => return Err(ErrorCode::Conflict),
-    };
+    let charge = start_binding_charge(&mut txn, auth, op, &request, pin_slot.as_ref()).await?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
@@ -3093,8 +3140,9 @@ async fn write_binding_confirmed(
     )
     .await?;
 
-    if quota_repo::finish_reservation_in_txn(&mut txn, auth, &reservation, true).await?
-        != ReservationStatus::Consumed
+    if let Some(reservation) = charge.reservation.as_ref()
+        && quota_repo::finish_reservation_in_txn(&mut txn, auth, reservation, true).await?
+            != ReservationStatus::Consumed
     {
         return Err(ErrorCode::Conflict);
     }
@@ -3117,7 +3165,7 @@ async fn write_binding_confirmed(
             .fetch_one(&mut *txn)
             .await
             .map_err(|_| ErrorCode::Internal)?;
-    if finalized_at >= reservation.expires_at() {
+    if finalized_at >= charge.expires_at {
         return Err(ErrorCode::Conflict);
     }
     // A COMMIT error cannot establish rollback (§34.0.1); the caller reports retryable.
@@ -3242,6 +3290,7 @@ fn binding_request(
     };
     Ok(BindingWriteRequest {
         request_id: request.request_id,
+        pin_authorization_epoch: request.pin_authorization_epoch,
         request_fingerprint: request.request_fingerprint,
         reservation_ttl: request.reservation_ttl,
         memory: request.memory,

@@ -317,6 +317,8 @@ pub enum BindingPurpose {
 
 pub struct BindingWriteRequest {
     pub request_id: Uuid,
+    /// The gateway's confirmed pin authorization epoch, carried from verified request scope.
+    pub pin_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: Duration,
     pub memory: MemoryId,

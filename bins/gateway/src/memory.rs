@@ -831,6 +831,8 @@ pub(crate) async fn write_binding(
     let purpose = purpose.map(domain_to_app_binding_purpose);
     let request = BindingWriteRequest {
         request_id: write.request.request_id(),
+        pin_authorization_epoch: (op == DestructiveOp::MemoryPin)
+            .then(|| write.request.authorization_epoch()),
         request_fingerprint: write.request_fingerprint,
         reservation_ttl: write.reservation_ttl,
         memory,

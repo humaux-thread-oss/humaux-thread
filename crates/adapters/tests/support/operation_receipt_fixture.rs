@@ -1,7 +1,7 @@
 //! `adapters::tests::support::operation_receipt_fixture` — Shared, isolated §34.0.1 PostgreSQL fixture for adapter
 //!   and gateway integration tests.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio];
-//!   services=[PostgreSQL(owner) r=[control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_snapshots,
+//!   services=[PostgreSQL(owner) r=[control.plans, control.confirm_tokens, control.operation_receipts, control.usage_reservations, ops.jobs, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records] w=[control.api_keys, control.audit_events, control.entitlement_grants, control.entitlement_snapshots, control.plans, control.plan_versions, control.quota_leases, ops.usage_journal,
 //!   control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows,
 //!   control.tenants, control.usage_reservations, control.users, control.workspace_memberships,
 //!   control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, ops.retrieval_query_log, ops.selection_snapshot_items,
@@ -109,6 +109,10 @@ pub struct Handle {
 }
 
 pub struct Fixture;
+
+pub fn pin_fixture_plan_key(tenant: Uuid) -> String {
+    format!("pin_{}", &tenant.simple().to_string()[..28])
+}
 
 fn setup_failed<T>(_: T) -> DbFixtureSkipReason {
     DbFixtureSkipReason::IsolationSetupFailed("operation receipt fixture setup failed".into())
@@ -437,9 +441,12 @@ impl Drop for Handle {
             )?;
             for statement in [
                 "DELETE FROM control.audit_events WHERE tenant_id=$1",
+                "DELETE FROM ops.usage_journal WHERE tenant_id=$1",
+                "DELETE FROM control.quota_leases WHERE tenant_id=$1",
                 "DELETE FROM control.usage_reservations WHERE tenant_id=$1",
                 "DELETE FROM control.quota_windows WHERE tenant_id=$1",
                 "DELETE FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                "DELETE FROM control.entitlement_grants WHERE tenant_id=$1",
                 "DELETE FROM control.api_keys WHERE tenant_id=$1",
                 "DELETE FROM control.private_reasoning_domains WHERE tenant_id=$1",
                 "DELETE FROM control.memberships WHERE tenant_id=$1",
@@ -451,6 +458,27 @@ impl Drop for Handle {
                 "DELETE FROM coord.tasks WHERE tenant_id=$1",
             ] {
                 txn.execute(statement, &[&self.tenant_id])?;
+            }
+            let pin_fixture_plan = pin_fixture_plan_key(self.tenant_id);
+            if let Some(row) = txn.query_opt(
+                "SELECT plan_id FROM control.plans WHERE plan_key=$1",
+                &[&pin_fixture_plan],
+            )? {
+                let plan: Uuid = row.get(0);
+                txn.batch_execute(
+                    "ALTER TABLE control.plan_versions DISABLE TRIGGER plan_versions_pin",
+                )?;
+                txn.execute(
+                    "DELETE FROM control.plan_versions WHERE plan_id=$1",
+                    &[&plan],
+                )?;
+                txn.batch_execute(
+                    "ALTER TABLE control.plan_versions ENABLE TRIGGER plan_versions_pin",
+                )?;
+                txn.execute(
+                    "DELETE FROM control.plans WHERE plan_id=$1 AND plan_key=$2",
+                    &[&plan, &pin_fixture_plan],
+                )?;
             }
             txn.execute(
                 "DELETE FROM control.workspaces WHERE tenant_id=$1 AND workspace_id=ANY($2)",

@@ -1034,8 +1034,12 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::meter`
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.complete_scratch_erasure`
 - kind: function
@@ -1927,6 +1931,7 @@ grants (runtime roles):
 - role_migration_owner: UPDATE
 
 foreign keys (outgoing):
+- fk: bmo_plan_version_id -> control.plan_versions (NULL)
 - fk: created_by -> control.users (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
 
@@ -1943,7 +1948,9 @@ written by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 
 executed by:
@@ -2010,6 +2017,7 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
+- fk: bmo_plan_version_id -> control.plan_versions (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
@@ -2018,6 +2026,7 @@ read by:
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`
@@ -3799,6 +3808,28 @@ written by:
 
 executed by:
 
+### `control.pin_lease_plan`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0351_pin_lease_plan_provenance
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
+
 ### `control.plan_versions`
 - kind: table
 - owner: role_migration_owner
@@ -3835,7 +3866,9 @@ written by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 
@@ -3884,6 +3917,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 written by:
 - (no process): `adapters::tests::billing_doors`
@@ -3891,7 +3925,9 @@ written by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 
@@ -4466,11 +4502,13 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 
@@ -5545,6 +5583,22 @@ executed by:
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.reject_legacy_pin_after_journal`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0351_pin_lease_plan_provenance
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.reject_partition_key_update`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -5916,6 +5970,28 @@ executed by:
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.route_pin_charge`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0351_pin_lease_plan_provenance
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
+
 ### `control.scratch_apply_identity`
 - kind: function
 - owner: role_migration_owner
@@ -6250,8 +6326,12 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::meter`
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.stage_scratch_erasure_checkpoint`
 - kind: function
@@ -7229,6 +7309,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::entitlement_repo`
@@ -11248,12 +11329,14 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 

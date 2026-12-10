@@ -402,7 +402,7 @@ fn grant_source_enum_matches_the_check() {
             .query_one(
                 "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
                   WHERE conrelid = 'control.entitlement_grants'::regclass AND contype = 'c' \
-                    AND pg_get_constraintdef(oid) LIKE '%source%'",
+                    AND conname = 'entitlement_grants_source_check'",
                 &[],
             )
             .expect("the source CHECK")
@@ -577,8 +577,23 @@ fn onboarding_grants_the_plan_and_the_projector_stores_its_terms() {
                 .expect("count")
                 .get(0);
             assert_eq!(snapshots, 0, "onboarding writes grants, never the snapshot");
+            let selected_plan: Uuid = h.admin.query_one(
+                "SELECT v.plan_version_id FROM control.plan_versions v JOIN control.plans p USING (plan_id)
+                   WHERE p.plan_key = 't_ok' AND v.version = 1",
+                &[],
+            ).expect("offered version").get(0);
+            let authored: Option<Uuid> = h.admin.query_one(
+                "SELECT bmo_plan_version_id FROM control.entitlement_grants WHERE tenant_id=$1 AND feature=$2",
+                &[&tenant, &PER_PERIOD],
+            ).expect("authored provenance").get(0);
+            assert_eq!(authored, Some(selected_plan));
 
             assert_eq!(h.recompute(tenant), Ok(RecomputeOutcome::Written));
+            let projected: Option<Uuid> = h.admin.query_one(
+                "SELECT bmo_plan_version_id FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                &[&tenant],
+            ).expect("projected provenance").get(0);
+            assert_eq!(projected, Some(selected_plan));
             assert_eq!(
                 h.effective(tenant),
                 json!({
