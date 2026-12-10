@@ -2,7 +2,7 @@
 //!   receipts.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
-//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log],
+//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log] x=[control.claim_quota_lease],
 //!   PostgreSQL(owner) r=[control.audit_events, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
 //!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
@@ -1267,6 +1267,7 @@ fn memory_get_overlap_same_request_waits_in_both_orders() {
                     &handle.gateway_application_dsn(&writer_name),
                 ))
                 .unwrap();
+            // dep: PostgreSQL(role_gateway) — preserve the writer's request lock until observed.
             let mut txn = handle.rt.block_on(writer.begin()).unwrap();
             let writer_pid = handle.rt.block_on(async {
                 let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -1297,6 +1298,7 @@ fn memory_get_overlap_same_request_waits_in_both_orders() {
             let dsn = handle.gateway_application_dsn(&waiter_name);
             let auth = handle.auth.clone();
             let contender = handle.rt.spawn(async move {
+                // dep: PostgreSQL(role_gateway) — independent connection competing on the same request.
                 let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
                 if lease_first {
                     return PostgresReadQuota::new(&pool)
@@ -1351,6 +1353,7 @@ fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
                 &handle.gateway_application_dsn("memory-get-last-unit-writer"),
             ))
             .unwrap();
+        // dep: PostgreSQL(role_gateway) — keep the last unit uncommitted while the old path waits.
         let mut txn = handle.rt.block_on(writer.begin()).unwrap();
         let writer_pid = handle.rt.block_on(async {
             let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -1378,6 +1381,7 @@ fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
         let dsn = handle.gateway_application_dsn(&waiter_name);
         let auth = handle.auth.clone();
         let contender = handle.rt.spawn(async move {
+            // dep: PostgreSQL(role_gateway) — legacy request uses a separate connection.
             let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
             PostgresReadQuota::new(&pool)
                 .reserve(
