@@ -2982,6 +2982,7 @@ pub fn lifecycle_store(
         pool,
         commercial_write_quota(),
         &MEMORY_ATTRIBUTION,
+        humaux_adapters::postgres::GOVERNANCE_LIFECYCLE_METER,
         authorization_epoch,
     )
 }

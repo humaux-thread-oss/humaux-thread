@@ -1,6 +1,6 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
 //! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
-//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, tests]
+//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::postgres, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
@@ -182,7 +182,6 @@ impl LeaseCache {
 }
 
 pub(crate) struct CandidateLeaseSpend {
-    pub(crate) journal_id: Uuid,
     pub(crate) expires_at: OffsetDateTime,
     new_block: Option<(LeaseTerms, Lease)>,
 }
@@ -215,8 +214,8 @@ impl CandidateLeaseSpend {
     }
 }
 
-/// A cold claim joins the caller's transaction. The unused block becomes visible to the
-/// cache only after the confirmed write commits.
+/// The caller already holds the candidate row and has consumed its token. A cold claim
+/// joins the same transaction; the unused block becomes visible to the cache only on commit.
 pub(crate) async fn spend_candidate_in_txn(
     txn: &mut Txn<'_>,
     auth: &AuthorizationScope,
@@ -263,9 +262,8 @@ pub(crate) async fn spend_candidate_in_txn(
         }
         (lease.slot(0)?, Some((terms, lease)))
     };
-    let journal_id = charge_slot(txn, auth, &slot, identity).await?;
+    charge_slot(txn, auth, &slot, identity).await?;
     Ok(Some(CandidateLeaseSpend {
-        journal_id,
         expires_at: slot.lease.expires_at,
         new_block,
     }))
@@ -292,9 +290,9 @@ async fn charge_slot(
     auth: &AuthorizationScope,
     slot: &Slot,
     identity: OperationIdentity<'_>,
-) -> Result<Uuid, ErrorCode> {
+) -> Result<(), ErrorCode> {
     match spend_in_txn(txn, auth, slot, identity, ChargeClass::Ordinary).await? {
-        SpendResult::Inserted(id) => Ok(id),
+        SpendResult::Inserted(_) => Ok(()),
         SpendResult::Existing(_) => Err(ErrorCode::Conflict),
     }
 }

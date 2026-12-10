@@ -14,10 +14,10 @@ use std::time::Duration;
 use humaux_adapters::{
     confirm_token_repo::ConfirmationClaim,
     memory_governance_repo::{
-        self as governance, ArchiveRequest, ArchiveResult, CorrectRequest, LifecycleWriteQuota,
+        self as governance, ArchiveRequest, ArchiveResult, CorrectRequest, LifecycleQuota,
         RestoreRequest, RestoreResult, SupersedeRequest,
     },
-    postgres::{RuntimeDbPool, commercial_write_quota},
+    postgres::{GOVERNANCE_LIFECYCLE_METER, RuntimeDbPool, commercial_write_quota},
     quota_repo::{self, ReserveResult},
     quota_reservation_port::QuotaReservationPort,
     request_guard_repo::{self, AuditTenant},
@@ -67,7 +67,7 @@ fn governance_quota_state(handle: &mut Handle, target: Uuid) -> GovernanceQuotaS
 
 async fn execute_confirmed_governance(
     pool: &RuntimeDbPool,
-    quota: &dyn QuotaReservationPort,
+    quota: LifecycleQuota<'_>,
     auth: &AuthorizationScope,
     stream: &StreamKey,
     claim: &ConfirmationClaim,
@@ -230,7 +230,7 @@ fn assert_governance_quota_case(
     let execute = |handle: &Handle, quota: &dyn QuotaReservationPort, finished_audit| {
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
-            quota,
+            quota.into(),
             auth,
             stream,
             &claim,
@@ -316,9 +316,9 @@ fn seed_governance_lease_plan(handle: &mut Handle) -> Uuid {
         "WITH plan AS (INSERT INTO control.plans(plan_key) VALUES($1) RETURNING plan_id)
          INSERT INTO control.plan_versions
            (plan_id,version,price_cents,billing_interval,entitlement_template,lease_block,valid_from)
-         SELECT plan_id,1,0,'month','{}',8,clock_timestamp() FROM plan RETURNING plan_version_id",
+         SELECT plan_id,1,0,'month','{}',1,clock_timestamp() FROM plan RETURNING plan_version_id",
         &[&operation_receipt_fixture::pin_fixture_plan_key(handle.tenant_id)],
-    ).expect("published synthetic plan").get(0);
+    ).expect("single-slot plan exercises a cold claim for each operation").get(0);
     let row = txn
         .query_one(
             "INSERT INTO control.entitlement_grants
@@ -456,10 +456,11 @@ fn assert_governance_lease_case(
     let fingerprint = governance_ops::fingerprint();
     let finished_audit = governance_ops::audit(auth, op, request_id, false);
     let execute = |handle: &Handle, id, audit| {
-        let quota = LifecycleWriteQuota::new(commercial_write_quota(), Some(11));
+        let quota =
+            LifecycleQuota::metered(commercial_write_quota(), GOVERNANCE_LIFECYCLE_METER, 11);
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
-            &quota,
+            quota,
             auth,
             stream,
             &claim,
