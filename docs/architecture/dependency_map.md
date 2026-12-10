@@ -263,8 +263,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::meter`
+- executes `control.binding_lease_plan`
 - executes `control.claim_quota_lease`
-- executes `control.pin_lease_plan`
 - executes `control.route_pin_charge`
 - executes `control.spend_quota_lease`
 - service `PostgreSQL(role_gateway)`
@@ -2304,8 +2304,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::meter`
+- executes `control.binding_lease_plan`
 - executes `control.claim_quota_lease`
-- executes `control.pin_lease_plan`
 - executes `control.route_pin_charge`
 - executes `control.spend_quota_lease`
 - service `PostgreSQL(role_gateway)`
@@ -3369,8 +3369,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::meter`
+- executes `control.binding_lease_plan`
 - executes `control.claim_quota_lease`
-- executes `control.pin_lease_plan`
 - executes `control.route_pin_charge`
 - executes `control.spend_quota_lease`
 - service `PostgreSQL(role_gateway)`
@@ -4885,8 +4885,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::meter`
+- executes `control.binding_lease_plan`
 - executes `control.claim_quota_lease`
-- executes `control.pin_lease_plan`
 - executes `control.route_pin_charge`
 - executes `control.spend_quota_lease`
 - service `PostgreSQL(role_gateway)`
@@ -5855,8 +5855,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::meter`
+- executes `control.binding_lease_plan`
 - executes `control.claim_quota_lease`
-- executes `control.pin_lease_plan`
 - executes `control.route_pin_charge`
 - executes `control.spend_quota_lease`
 - service `PostgreSQL(role_gateway)`
@@ -6911,6 +6911,18 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.binding_lease_plan`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.bootstrap_contribution_deidentify_shadow`
 read by:
@@ -8215,18 +8227,6 @@ written by:
 
 executed by:
 
-### `control.pin_lease_plan`
-read by:
-
-written by:
-
-executed by:
-- process(cargo-xtask): `adapters::meter`
-- process(humaux-gateway): `adapters::meter`
-- process(humaux-maintenance): `adapters::meter`
-- process(humaux-private-worker): `adapters::meter`
-- process(humaux-retrieval-worker): `adapters::meter`
-
 ### `control.plan_versions`
 read by:
 - (no process): `adapters::tests::facet_contract`
@@ -8876,6 +8876,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -15491,6 +15492,14 @@ executed by:
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `public.humaux_binding_meter_fault`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_gateway`
 
 ### `public.humaux_test_membership_fault_`
 read by:
