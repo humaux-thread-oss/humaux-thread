@@ -573,12 +573,12 @@ DECLARE
   j ops.usage_journal%ROWTYPE;
 BEGIN
   IF p.reservation_id IS NOT NULL THEN
-    IF EXISTS (SELECT FROM ops.usage_journal j
-        WHERE (j.tenant_id,j.operation_id)=(p.tenant_id,p.request_id))
-      OR EXISTS (SELECT FROM control.operation_receipts r
-        WHERE r.journal_event_id IS NOT NULL AND r.tenant_id=p.tenant_id
-          AND (r.request_id=p.request_id OR
-            (r.principal_id,r.scope_kind,r.scope_id,r.operation,r.idempotency_key)=
+    IF EXISTS (SELECT FROM ops.usage_journal prior_charge
+        WHERE (prior_charge.tenant_id,prior_charge.operation_id)=(p.tenant_id,p.request_id))
+      OR EXISTS (SELECT FROM control.operation_receipts prior_receipt
+        WHERE prior_receipt.journal_event_id IS NOT NULL AND prior_receipt.tenant_id=p.tenant_id
+          AND (prior_receipt.request_id=p.request_id OR
+            (prior_receipt.principal_id,prior_receipt.scope_kind,prior_receipt.scope_id,prior_receipt.operation,prior_receipt.idempotency_key)=
             (p.principal_id,p.scope_kind,p.scope_id,p.operation,p.idempotency_key))) THEN
       RAISE EXCEPTION 'ERASURE_RETIREMENT_SETTLEMENT_UNPROVED' USING ERRCODE='23514';
     END IF;
