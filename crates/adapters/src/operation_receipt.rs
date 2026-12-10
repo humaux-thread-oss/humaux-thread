@@ -923,20 +923,23 @@ async fn atomically_with_source(
         .await?
         .checked_add(replay_duration)
         .ok_or(ErrorCode::InvalidInput)?;
+    let journal_event_id = reservation.journal_event_id();
+    let reservation_id = journal_event_id.is_none().then(|| reservation.id());
     sqlx::query(
         "INSERT INTO control.operation_receipts \
          (tenant_id,principal_id,operation,idempotency_key,request_fingerprint,user_id,workspace_id, \
           request_id,reservation_id,evidence_id,scope_kind,scope_id,domain,projection_kind, \
-          projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+          projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,journal_event_id) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
     )
     .bind(auth.tenant_id().0).bind(auth.principal().0).bind(operation)
     .bind(&request.idempotency_key).bind(&request.request_fingerprint)
     .bind(auth.user_id().map(|id| id.0)).bind(request.workspace_id.map(|id| id.0))
-    .bind(request.request_id).bind(reservation.id()).bind(refs.evidence_id)
+    .bind(request.request_id).bind(reservation_id).bind(refs.evidence_id)
     .bind(&refs.scope_kind).bind(refs.scope_id).bind(&refs.domain)
     .bind(&refs.projection_kind).bind(&refs.projection_version)
     .bind(refs.stream_seq).bind(refs.commit_seq).bind(audit_id.0).bind(replay_expires_at)
+    .bind(journal_event_id)
     .execute(&mut *txn).await.map_err(db_error)?;
     let finalized_at = db_now(&mut txn).await?;
     if finalized_at >= reservation.expires_at() || finalized_at >= token_expires_at {
