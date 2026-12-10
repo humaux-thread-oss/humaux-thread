@@ -855,6 +855,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.mcp_group_members`
 - reads `control.mcp_groups`
 - reads `control.memberships`
+- reads `control.memory_get_lease_slots`
 - reads `control.oauth_authorization_codes`
 - reads `control.oauth_client_registrations`
 - reads `control.oauth_grants`
@@ -4171,6 +4172,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.mcp_group_members`
 - reads `control.mcp_groups`
 - reads `control.memberships`
+- reads `control.memory_get_lease_slots`
 - reads `control.oauth_authorization_codes`
 - reads `control.oauth_client_registrations`
 - reads `control.oauth_grants`
@@ -7803,6 +7805,8 @@ executed by:
 
 ### `control.memory_get_lease_slots`
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`

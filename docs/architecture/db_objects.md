@@ -3018,6 +3018,8 @@ foreign keys (outgoing):
 - fk: tenant_id, lease_id, window_start -> control.quota_leases (NOT NULL)
 
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
