@@ -1,0 +1,23 @@
+migration_id = "0352_confirmed_binding_lease_replay"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.pin_lease_plan(uuid)') IS NOT NULL
+   AND to_regprocedure('control.route_pin_charge(uuid,uuid,uuid,timestamptz)') IS NOT NULL
+   AND to_regprocedure('control.binding_lease_plan(uuid,uuid)') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT has_function_privilege('role_gateway', 'control.binding_lease_plan(uuid,uuid)', 'EXECUTE')
+   AND NOT has_function_privilege('role_private_worker', 'control.binding_lease_plan(uuid,uuid)', 'EXECUTE')
+   AND NOT has_function_privilege('role_maintenance', 'control.binding_lease_plan(uuid,uuid)', 'EXECUTE')
+   AND NOT has_table_privilege('role_gateway', 'control.entitlement_grants', 'SELECT')
+   AND EXISTS (
+     SELECT FROM pg_trigger WHERE tgrelid = 'control.usage_reservations'::regclass
+       AND tgname = 'reject_legacy_pin_after_journal' AND NOT tgisinternal
+       AND pg_get_triggerdef(oid) LIKE '%memory.unpin%memory.bind%memory.unbind%'
+   ) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Return the gateway binding operations to the legacy reservation path. Retain the legacy insert guard and settle outstanding leases before retiring the new binding plan door."
+backup_restore_requirement = "Preserve the journal, reservations and recovered request keys when restoring either gateway version."

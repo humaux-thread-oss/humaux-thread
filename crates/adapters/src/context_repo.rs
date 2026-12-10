@@ -2511,7 +2511,7 @@ pub async fn revoke_binding(
 /// transaction (`confirm_token_repo::consume_in_txn`, the only consume entry).
 pub struct BindingWriteRequest {
     pub request_id: Uuid,
-    pub pin_authorization_epoch: Option<i64>,
+    pub lease_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: std::time::Duration,
     pub memory: MemoryId,
@@ -3014,13 +3014,13 @@ async fn start_binding_charge(
     auth: &AuthorizationScope,
     op: DestructiveOp,
     request: &BindingWriteRequest,
-    pin_slot: Option<&meter::PinSlot>,
+    binding_slot: Option<&meter::BindingSlot>,
 ) -> Result<BindingCharge, ErrorCode> {
-    if let Some(epoch) = request.pin_authorization_epoch
-        && meter::spend_pin_in_txn(
+    if let Some(epoch) = request.lease_authorization_epoch
+        && meter::spend_binding_in_txn(
             txn,
             auth,
-            pin_slot,
+            binding_slot,
             meter::OperationIdentity {
                 id: request.request_id,
                 name: op.operation_key(),
@@ -3031,7 +3031,7 @@ async fn start_binding_charge(
         .await?
     {
         return Ok(BindingCharge {
-            expires_at: pin_slot.ok_or(ErrorCode::Internal)?.expires_at(),
+            expires_at: binding_slot.ok_or(ErrorCode::Internal)?.expires_at(),
             reservation: None,
         });
     }
@@ -3073,17 +3073,17 @@ async fn write_binding_confirmed(
     validate_binding_write(auth, op, &request)?;
     let user_id = auth.user_id().ok_or(ErrorCode::Unauthorized)?.0;
     let tenant_id = auth.tenant_id().0;
-    let pin_slot = match (op, request.pin_authorization_epoch) {
-        (DestructiveOp::MemoryPin, Some(epoch)) if epoch >= 0 => {
-            meter::pin_slot(pool, auth, request.reservation_ttl).await?
+    let binding_slot = match request.lease_authorization_epoch {
+        Some(epoch) if epoch >= 0 => {
+            meter::binding_slot(pool, auth, request.request_id, request.reservation_ttl).await?
         }
-        (_, Some(_)) => return Err(ErrorCode::InvalidInput),
-        (_, None) => None,
+        Some(_) => return Err(ErrorCode::InvalidInput),
+        None => None,
     };
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(|_| ErrorCode::Internal)?;
     set_authorization_local(&mut txn, auth).await?;
-    let charge = start_binding_charge(&mut txn, auth, op, &request, pin_slot.as_ref()).await?;
+    let charge = start_binding_charge(&mut txn, auth, op, &request, binding_slot.as_ref()).await?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
@@ -3290,7 +3290,7 @@ fn binding_request(
     };
     Ok(BindingWriteRequest {
         request_id: request.request_id,
-        pin_authorization_epoch: request.pin_authorization_epoch,
+        lease_authorization_epoch: request.lease_authorization_epoch,
         request_fingerprint: request.request_fingerprint,
         reservation_ttl: request.reservation_ttl,
         memory: request.memory,
