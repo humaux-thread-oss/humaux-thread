@@ -368,7 +368,6 @@ fn intake_error(error: sqlx::Error) -> ErrorCode {
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 enum Media {
@@ -647,7 +646,7 @@ fn valid_png_header(bytes: &[u8]) -> bool {
     }
     let width = u32::from_be_bytes(bytes[16..20].try_into().expect("validated PNG header size"));
     let height = u32::from_be_bytes(bytes[20..24].try_into().expect("validated PNG header size"));
-    width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+    width > 0 && height > 0
 }
 
 fn object(prefix: &ObjectPrefix, suffix: &str) -> Result<ObjectKey, ErrorCode> {
