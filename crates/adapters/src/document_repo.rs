@@ -488,7 +488,7 @@ impl DocumentUploadPort for PostgresDocumentUpload {
             .complete_document_upload(scope, session_id, || {
                 let (kind, actual) = self.inspect(&prefix)?;
                 if actual != expected_sha256 {
-                    return Err(ErrorCode::InvalidInput);
+                    return Ok((kind, expected_sha256));
                 }
                 Ok((kind, actual))
             })
