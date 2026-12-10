@@ -2780,10 +2780,16 @@ foreign keys (outgoing):
 - fk: user_id -> control.users (NOT NULL)
 
 read by:
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
 
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::support::distill_lane`
 
 executed by:
 
