@@ -94,7 +94,9 @@ use humaux_application::confirm::{
     ConfirmationMint as MintCommand, ConfirmationMintPort, ConfirmationNotePort,
 };
 use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore};
-use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
+use humaux_application::read_quota::{
+    QuotaPolicyFacts, ReadQuotaStore, ReadReservationRequest, ReservationLease,
+};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_application::{
     recall_read::{GenerationStamp, MemoryEnumerationReadPort, MemoryGetReadPort, RerankLane},
@@ -2906,11 +2908,17 @@ impl GuardCredentials for GuardPersistence {
 }
 
 /// Opaque lease wrapping the PG reservation so the guard can use the quota port.
-pub(crate) struct GuardReservation(humaux_adapters::quota_repo::QuotaReservation);
+pub(crate) enum GuardReservation {
+    Legacy(humaux_adapters::quota_repo::QuotaReservation),
+    MemoryGet(humaux_adapters::audited_read_quota::ReadLeaseHold),
+}
 
 impl ReservationLease for GuardReservation {
     fn valid_for(&self) -> Duration {
-        self.0.valid_for()
+        match self {
+            Self::Legacy(reservation) => reservation.valid_for(),
+            Self::MemoryGet(hold) => hold.valid_for(),
+        }
     }
 }
 
@@ -2928,15 +2936,19 @@ impl ReadQuotaStore for GuardPersistence {
     async fn reserve(
         &self,
         auth: &AuthorizationScope,
-        operation: &str,
-        fingerprint: &str,
-        ttl: Duration,
+        request: ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<GuardReservation, ErrorCode> {
-        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
-            .reserve(auth, operation, fingerprint, ttl, audit)
+        let store = humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0);
+        if request.operation == "memory.get"
+            && let Some(hold) = store.reserve_memory_get(auth, &request, audit).await?
+        {
+            return Ok(GuardReservation::MemoryGet(hold));
+        }
+        store
+            .reserve(auth, request, audit)
             .await
-            .map(GuardReservation)
+            .map(GuardReservation::Legacy)
     }
 
     async fn settle(
@@ -2945,15 +2957,22 @@ impl ReadQuotaStore for GuardPersistence {
         reservation: Option<&GuardReservation>,
         consume: bool,
         audit: &AuditEvent,
+        duration: Duration,
     ) -> Result<bool, ErrorCode> {
-        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
-            .settle(
-                auth,
-                reservation.map(|reservation| &reservation.0),
-                consume,
-                audit,
-            )
-            .await
+        let store = humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0);
+        match reservation {
+            Some(GuardReservation::MemoryGet(hold)) => {
+                store
+                    .settle_memory_get(auth, hold, consume, audit, duration)
+                    .await
+            }
+            Some(GuardReservation::Legacy(reservation)) => {
+                store
+                    .settle(auth, Some(reservation), consume, audit, duration)
+                    .await
+            }
+            None => store.settle(auth, None, consume, audit, duration).await,
+        }
     }
 }
 

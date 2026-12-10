@@ -1,22 +1,31 @@
 //! `adapters::audited_read_quota` — PG binding for the commercial read port and its §77 audit envelope.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway)]; env=[]; modules=[adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(role_gateway)]; env=[]; modules=[adapters::meter, adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [commits each quota transition and its quota audit in one transaction]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
 use crate::{
+    meter::{
+        self, BindingSlot, MemoryGetLeaseState, OperationIdentity, ReadSlotDecision, ReadSlotStatus,
+    },
     postgres::RuntimeDbPool,
     quota_repo::{self, QuotaReservation, ReservationStatus, ReserveResult},
     request_guard_repo::{self, AuditTenant, audit_event_insert_in_txn, db_error},
 };
-use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
+use humaux_application::read_quota::{
+    QuotaPolicyFacts, ReadQuotaStore, ReadReservationRequest, ReservationLease,
+};
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, McpAuditAction},
     error::ErrorCode,
     identity::AuthorizationScope,
 };
-use sqlx::types::{Uuid, time::OffsetDateTime};
-use std::time::Duration;
+use sqlx::{
+    Postgres, Transaction,
+    types::{Uuid, time::OffsetDateTime},
+};
+use std::{sync::atomic::AtomicBool, time::Duration};
+use tokio::time::{Instant, timeout, timeout_at};
 
 /// Request-scoped access to the existing runtime pool.
 pub struct PostgresReadQuota<'a>(&'a RuntimeDbPool);
@@ -25,6 +34,229 @@ impl<'a> PostgresReadQuota<'a> {
     /// Wire the runtime pool at bootstrap.
     pub fn new(pool: &'a RuntimeDbPool) -> Self {
         Self(pool)
+    }
+
+    /// Reserve on the projected plan. An unprojected legacy window stays on its existing path.
+    pub async fn reserve_memory_get(
+        &self,
+        auth: &AuthorizationScope,
+        request: &ReadReservationRequest<'_>,
+        audit: &AuditEvent,
+    ) -> Result<Option<ReadLeaseHold>, ErrorCode> {
+        let id = validate_request_audit(auth, audit, McpAuditAction::McpQuotaReserved)?;
+        if request.operation != "memory.get"
+            || audit.resource_id != request.operation
+            || audit.result != "OK"
+            || request.authorization_epoch < 0
+            || request.fingerprint.len() != 64
+            || !request
+                .fingerprint
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let deadline = Instant::now() + request.timeout;
+        let binding = timeout_at(deadline, meter::read_slot(self.0, auth, id, request.ttl))
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        let Some(binding) = binding else {
+            return Ok(None);
+        };
+        let (txn, hold) = timeout_at(
+            deadline,
+            self.prepare_hold(auth, request, audit, id, binding),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        if !matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
+            let status = self.read_back(auth, &hold, request.timeout).await?;
+            if !matches!(status, Some(s) if s.state == MemoryGetLeaseState::Held) {
+                return Err(ErrorCode::DependencyUnavailable);
+            }
+        }
+        Ok(Some(hold))
+    }
+
+    async fn prepare_hold(
+        &self,
+        auth: &AuthorizationScope,
+        request: &ReadReservationRequest<'_>,
+        audit: &AuditEvent,
+        id: Uuid,
+        binding: BindingSlot,
+    ) -> Result<(Transaction<'_, Postgres>, ReadLeaseHold), ErrorCode> {
+        // dep: PostgreSQL(role_gateway) — the held slot and its RESERVED audit share one commit.
+        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
+        let identity = OperationIdentity {
+            id,
+            name: request.operation,
+            fingerprint: request.fingerprint,
+            authorization_epoch: request.authorization_epoch,
+        };
+        let (plan, valid_for) =
+            meter::hold_read_slot(&mut txn, auth, identity, binding, audit.event_id.0).await?;
+        let mut audit = audit.clone();
+        audit.metadata.insert("plan", plan.to_string())?;
+        audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &audit).await?;
+        Ok((
+            txn,
+            ReadLeaseHold {
+                id,
+                plan,
+                binding,
+                valid_for,
+                fingerprint: request.fingerprint.to_owned(),
+                authorization_epoch: request.authorization_epoch,
+                returned: AtomicBool::new(false),
+            },
+        ))
+    }
+
+    /// Recheck durable state after a lost or timed-out COMMIT acknowledgement.
+    async fn read_back(
+        &self,
+        auth: &AuthorizationScope,
+        hold: &ReadLeaseHold,
+        duration: Duration,
+    ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
+        timeout(duration, async {
+            // dep: PostgreSQL(role_gateway) — a fresh transaction waits for the original request decision.
+            let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+            quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0))
+                .await?;
+            let status =
+                meter::read_slot_status(&mut txn, auth, hold.identity(), hold.binding).await?;
+            txn.commit().await.map_err(db_error)?;
+            Ok(status)
+        })
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?
+    }
+
+    /// Settle once, preserving the existing immediate/deferred finished-audit boundary.
+    pub async fn settle_memory_get(
+        &self,
+        auth: &AuthorizationScope,
+        hold: &ReadLeaseHold,
+        consume: bool,
+        audit: &AuditEvent,
+        duration: Duration,
+    ) -> Result<bool, ErrorCode> {
+        let (finish_now, action) = settlement_action(audit, consume)?;
+        let id = validate_request_audit(auth, audit, action)?;
+        if id != hold.id || audit.resource_id != "memory.get" {
+            return Err(ErrorCode::Conflict);
+        }
+        let deadline = Instant::now() + duration;
+        let (txn, decision) = timeout_at(
+            deadline,
+            self.prepare_settlement(auth, hold, consume, audit, finish_now),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        let acknowledged = matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(())));
+        if consume && acknowledged {
+            return Ok(true);
+        }
+        let status = self.read_back(auth, hold, duration).await;
+        match status {
+            Ok(Some(status))
+                if status.state == decision.state && status.event == decision.event =>
+            {
+                if !consume && status.reusable {
+                    meter::return_read_slot(auth, hold.binding, &hold.returned).await;
+                }
+                Ok(consume)
+            }
+            _ if acknowledged => Ok(false),
+            _ => Err(ErrorCode::DependencyUnavailable),
+        }
+    }
+
+    async fn prepare_settlement(
+        &self,
+        auth: &AuthorizationScope,
+        hold: &ReadLeaseHold,
+        consume: bool,
+        audit: &AuditEvent,
+        finish_now: bool,
+    ) -> Result<(Transaction<'_, Postgres>, ReadSlotDecision), ErrorCode> {
+        // dep: PostgreSQL(role_gateway) — settlement, journal and quota audit must share one commit.
+        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
+        let mut quota_audit = audit.clone();
+        quota_audit.event_id = AuditEventId::new();
+        quota_audit.action = if consume {
+            McpAuditAction::McpQuotaConsumed
+        } else {
+            McpAuditAction::McpQuotaReleased
+        }
+        .as_str()
+        .to_owned();
+        quota_audit.metadata.insert("plan", hold.plan.to_string())?;
+        let decision = meter::finish_read_slot(
+            &mut txn,
+            auth,
+            hold.identity(),
+            hold.binding,
+            consume,
+            quota_audit.event_id.0,
+        )
+        .await?;
+        let expected = if consume {
+            MemoryGetLeaseState::Consumed
+        } else {
+            MemoryGetLeaseState::Released
+        };
+        if !decision.transitioned
+            || decision.state != expected
+            || decision.event.is_some() != consume
+        {
+            return Err(ErrorCode::Conflict);
+        }
+        audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &quota_audit).await?;
+        if finish_now {
+            audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), audit).await?;
+        }
+        if consume {
+            let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *txn)
+                .await
+                .map_err(db_error)?;
+            if now >= hold.binding.expires_at() {
+                return Err(ErrorCode::Conflict);
+            }
+        }
+        Ok((txn, decision))
+    }
+}
+
+pub struct ReadLeaseHold {
+    id: Uuid,
+    plan: Uuid,
+    binding: BindingSlot,
+    valid_for: Duration,
+    fingerprint: String,
+    authorization_epoch: i64,
+    returned: AtomicBool,
+}
+
+impl ReadLeaseHold {
+    fn identity(&self) -> OperationIdentity<'_> {
+        OperationIdentity {
+            id: self.id,
+            name: "memory.get",
+            fingerprint: &self.fingerprint,
+            authorization_epoch: self.authorization_epoch,
+        }
+    }
+}
+
+impl ReservationLease for ReadLeaseHold {
+    fn valid_for(&self) -> Duration {
+        self.valid_for
     }
 }
 
@@ -51,12 +283,22 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
     async fn reserve(
         &self,
         auth: &AuthorizationScope,
-        operation: &str,
-        fingerprint: &str,
-        ttl: Duration,
+        request: ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<QuotaReservation, ErrorCode> {
-        reserve_read_with_audit(self.0, auth, operation, fingerprint, ttl, audit).await
+        timeout(
+            request.timeout,
+            reserve_read_with_audit(
+                self.0,
+                auth,
+                request.operation,
+                request.fingerprint,
+                request.ttl,
+                audit,
+            ),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?
     }
 
     async fn settle(
@@ -65,8 +307,14 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
         reservation: Option<&QuotaReservation>,
         consume: bool,
         audit: &AuditEvent,
+        duration: Duration,
     ) -> Result<bool, ErrorCode> {
-        settle_read_with_audit(self.0, auth, reservation, consume, audit).await
+        timeout(
+            duration,
+            settle_read_with_audit(self.0, auth, reservation, consume, audit),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?
     }
 }
 
@@ -133,14 +381,7 @@ async fn settle_read_with_audit(
     consume: bool,
     finished_audit: &AuditEvent,
 ) -> Result<bool, ErrorCode> {
-    let finish_now = finished_audit.action == McpAuditAction::McpRequestFinished.as_str();
-    let action = if finish_now {
-        McpAuditAction::McpRequestFinished
-    } else if consume {
-        McpAuditAction::McpQuotaConsumed
-    } else {
-        return Err(ErrorCode::InvalidInput);
-    };
+    let (finish_now, action) = settlement_action(finished_audit, consume)?;
     let request_id = validate_request_audit(auth, finished_audit, action)?;
     if reservation.is_some_and(|r| r.request_id() != request_id) {
         return Err(ErrorCode::Conflict);
@@ -181,4 +422,17 @@ async fn settle_read_with_audit(
     }
     txn.commit().await.map_err(db_error)?;
     Ok(consumed || reservation.is_none())
+}
+
+fn settlement_action(
+    audit: &AuditEvent,
+    consume: bool,
+) -> Result<(bool, McpAuditAction), ErrorCode> {
+    if audit.action == McpAuditAction::McpRequestFinished.as_str() {
+        Ok((true, McpAuditAction::McpRequestFinished))
+    } else if consume {
+        Ok((false, McpAuditAction::McpQuotaConsumed))
+    } else {
+        Err(ErrorCode::InvalidInput)
+    }
 }

@@ -1,10 +1,17 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
-//! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
-//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::postgres::governance_meter, tests]
+//! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
+//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo, adapters::postgres::governance_meter, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
-use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
 use time::OffsetDateTime;
@@ -77,6 +84,7 @@ impl CachedLease {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct BindingSlot {
     plan_version: Uuid,
     slot: Slot,
@@ -91,11 +99,13 @@ impl BindingSlot {
 struct LeaseCache {
     boot: Uuid,
     tenants: [Mutex<HashMap<Uuid, CachedLease>>; CACHE_SHARDS],
+    released_reads: [Mutex<Vec<(Uuid, BindingSlot)>>; CACHE_SHARDS],
 }
 
 static BINDING_LEASES: LazyLock<LeaseCache> = LazyLock::new(|| LeaseCache {
     boot: Uuid::now_v7(),
     tenants: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+    released_reads: std::array::from_fn(|_| Mutex::new(Vec::new())),
 });
 
 /// Fetch the owner-projected lease terms only for a fresh operation. Historical plans
@@ -106,13 +116,67 @@ pub(crate) async fn binding_slot(
     request_id: Uuid,
     ttl: Duration,
 ) -> Result<Option<BindingSlot>, ErrorCode> {
+    let Some(terms) = projected_lease_terms(pool, auth, request_id).await? else {
+        return Ok(None);
+    };
+    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+}
+
+pub(crate) async fn read_slot(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    ttl: Duration,
+) -> Result<Option<BindingSlot>, ErrorCode> {
+    let Some(terms) = projected_lease_terms(pool, auth, request_id).await? else {
+        return Ok(None);
+    };
+    let tenant = auth.tenant_id().0;
+    {
+        let mut released = BINDING_LEASES.released_reads[lease_shard(tenant)]
+            .lock()
+            .await;
+        released.retain(|(_, binding)| binding.expires_at() > terms.observed_at);
+        if let Some(index) = released.iter().position(|(id, binding)| {
+            *id == tenant
+                && binding.plan_version == terms.plan_version
+                && binding.slot.lease.window_start == terms.window_start
+        }) {
+            return Ok(Some(released.swap_remove(index).1));
+        }
+    }
+    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+}
+
+pub(crate) async fn return_read_slot(
+    auth: &AuthorizationScope,
+    binding: BindingSlot,
+    returned: &AtomicBool,
+) {
+    let tenant = auth.tenant_id().0;
+    let mut released = BINDING_LEASES.released_reads[lease_shard(tenant)]
+        .lock()
+        .await;
+    if !returned.swap(true, Ordering::Relaxed) {
+        released.push((tenant, binding));
+    }
+}
+
+fn lease_shard(tenant: Uuid) -> usize {
+    (tenant.as_u128() % CACHE_SHARDS as u128) as usize
+}
+
+async fn projected_lease_terms(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+) -> Result<Option<LeaseTerms>, ErrorCode> {
     // dep: PostgreSQL(role_gateway) — projected facts for the already-issued window.
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
     let terms = lease_terms(&mut txn, auth, request_id).await?;
     txn.commit().await.map_err(db_error)?;
-    let Some(terms) = terms else { return Ok(None) };
-    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+    Ok(terms)
 }
 
 async fn lease_terms(
@@ -141,7 +205,7 @@ async fn lease_terms(
 
 impl LeaseCache {
     fn shard(&self, tenant: Uuid) -> &Mutex<HashMap<Uuid, CachedLease>> {
-        &self.tenants[(tenant.as_u128() % CACHE_SHARDS as u128) as usize]
+        &self.tenants[lease_shard(tenant)]
     }
 
     async fn slot(
@@ -321,6 +385,163 @@ pub struct OperationIdentity<'a> {
     pub name: &'a str,
     pub fingerprint: &'a str,
     pub authorization_epoch: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryGetLeaseState {
+    Held,
+    Consumed,
+    Released,
+}
+
+impl MemoryGetLeaseState {
+    pub const ALL: [Self; 3] = [Self::Held, Self::Consumed, Self::Released];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "HELD",
+            Self::Consumed => "CONSUMED",
+            Self::Released => "RELEASED",
+        }
+    }
+
+    fn parse(row: &sqlx::postgres::PgRow) -> Result<Self, ErrorCode> {
+        let state: String = field(row, "state")?;
+        Self::ALL
+            .into_iter()
+            .find(|item| item.as_str() == state)
+            .ok_or(ErrorCode::Internal)
+    }
+}
+
+pub(crate) struct ReadSlotDecision {
+    pub(crate) state: MemoryGetLeaseState,
+    pub(crate) event: Option<Uuid>,
+    pub(crate) transitioned: bool,
+}
+
+pub(crate) struct ReadSlotStatus {
+    pub(crate) state: MemoryGetLeaseState,
+    pub(crate) event: Option<Uuid>,
+    pub(crate) reusable: bool,
+}
+
+pub(crate) async fn hold_read_slot(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    binding: BindingSlot,
+    audit: Uuid,
+) -> Result<(Uuid, Duration), ErrorCode> {
+    let slot = binding.slot;
+    let row = sqlx::query(
+        "SELECT plan_version_id,expires_at,observed_at FROM control.hold_memory_get_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .bind(slot.lease.id)
+    .bind(slot.lease.boot)
+    .bind(slot.lease.fence)
+    .bind(slot.lease.window_start)
+    .bind(slot.index)
+    .bind(audit)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let plan = field(&row, "plan_version_id")?;
+    let expires: OffsetDateTime = field(&row, "expires_at")?;
+    let observed: OffsetDateTime = field(&row, "observed_at")?;
+    if plan != binding.plan_version || expires != binding.expires_at() {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok((
+        plan,
+        Duration::try_from(expires - observed).map_err(|_| ErrorCode::Conflict)?,
+    ))
+}
+
+pub(crate) async fn finish_read_slot(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    binding: BindingSlot,
+    consume: bool,
+    audit: Uuid,
+) -> Result<ReadSlotDecision, ErrorCode> {
+    let slot = binding.slot;
+    let row = sqlx::query(
+        "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .bind(slot.lease.id)
+    .bind(slot.lease.boot)
+    .bind(slot.lease.fence)
+    .bind(slot.lease.window_start)
+    .bind(slot.index)
+    .bind(consume)
+    .bind(audit)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    Ok(ReadSlotDecision {
+        state: MemoryGetLeaseState::parse(&row)?,
+        event: field(&row, "event_id")?,
+        transitioned: field(&row, "transitioned")?,
+    })
+}
+
+pub(crate) async fn read_slot_status(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    expected: BindingSlot,
+) -> Result<Option<ReadSlotStatus>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT state,event_id,reusable,lease_id,gateway_boot_id,fence_generation,window_start,slot
+           FROM control.read_memory_get_slot($1,$2,$3,$4,$5)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let Some(row) = row else { return Ok(None) };
+    let slot = expected.slot;
+    let actual: (Uuid, Uuid, i64, OffsetDateTime, i32) = (
+        field(&row, "lease_id")?,
+        field(&row, "gateway_boot_id")?,
+        field(&row, "fence_generation")?,
+        field(&row, "window_start")?,
+        field(&row, "slot")?,
+    );
+    if actual
+        != (
+            slot.lease.id,
+            slot.lease.boot,
+            slot.lease.fence,
+            slot.lease.window_start,
+            slot.index,
+        )
+    {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(Some(ReadSlotStatus {
+        state: MemoryGetLeaseState::parse(&row)?,
+        event: field(&row, "event_id")?,
+        reusable: field(&row, "reusable")?,
+    }))
 }
 
 pub enum ChargeClass {

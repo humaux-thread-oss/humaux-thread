@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 use humaux_adapters::{
     audited_read_quota::PostgresReadQuota,
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
-    meter::{self, ChargeClass, Lease, OperationIdentity, SpendResult},
+    meter::{self, ChargeClass, Lease, MemoryGetLeaseState, OperationIdentity, SpendResult},
     operation_receipt::{self, AtomicRememberRequest},
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,
@@ -36,7 +36,7 @@ use humaux_adapters::{
     remember::RememberCommand,
     request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
-use humaux_application::read_quota::ReadQuotaStore;
+use humaux_application::read_quota::{ReadQuotaStore, ReadReservationRequest};
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     error::ErrorCode,
@@ -1179,11 +1179,44 @@ fn reserve_legacy_get(
         .rt
         .block_on(PostgresReadQuota::new(&handle.runtime).reserve(
             &handle.auth,
-            operation,
-            &"a".repeat(64),
-            Duration::from_secs(30),
+            fixture_read_request(operation, &"a".repeat(64)),
             &get_reserved_audit(handle, request, operation),
         ))
+}
+
+fn fixture_read_request<'a>(
+    operation: &'a str,
+    fingerprint: &'a str,
+) -> ReadReservationRequest<'a> {
+    ReadReservationRequest {
+        operation,
+        fingerprint,
+        authorization_epoch: 0,
+        ttl: Duration::from_secs(30),
+        timeout: Duration::from_secs(30),
+    }
+}
+
+#[test]
+fn memory_get_deployed_state_check_matches_rust() {
+    run_db_fixture::<Fixture, _>("memory_get_state_check", |mut handle| {
+        let definition: String = handle
+            .admin
+            .query_one(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid=to_regclass($1) AND conname='memory_get_lease_slots_state_check'",
+                &[&"control.memory_get_lease_slots"],
+            )
+            .unwrap()
+            .get(0);
+        let database: std::collections::BTreeSet<_> =
+            definition.split('\'').skip(1).step_by(2).collect();
+        let rust = MemoryGetLeaseState::ALL
+            .map(MemoryGetLeaseState::as_str)
+            .into_iter()
+            .collect();
+        assert_eq!(database, rust, "{definition}");
+    });
 }
 
 fn insert_get_hold(handle: &Handle, request: Uuid, plan: Uuid) -> Result<AuditEventId, ErrorCode> {
@@ -1760,9 +1793,7 @@ fn memory_get_overlap_same_request_waits_in_both_orders() {
                     return PostgresReadQuota::new(&pool)
                         .reserve(
                             &auth,
-                            "memory.get",
-                            &"a".repeat(64),
-                            Duration::from_secs(30),
+                            fixture_read_request("memory.get", &"a".repeat(64)),
                             &legacy,
                         )
                         .await
@@ -1842,9 +1873,7 @@ fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
             PostgresReadQuota::new(&pool)
                 .reserve(
                     &auth,
-                    "memory.get",
-                    &"a".repeat(64),
-                    Duration::from_secs(30),
+                    fixture_read_request("memory.get", &"a".repeat(64)),
                     &legacy,
                 )
                 .await
