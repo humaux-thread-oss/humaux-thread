@@ -2949,9 +2949,14 @@ impl ReadQuotaStore for GuardPersistence {
         audit: &AuditEvent,
         timeout: Duration,
     ) -> Result<bool, ErrorCode> {
-        let reservation = reservation.map(|reservation| &reservation.0);
         humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0, false)
-            .settle(auth, reservation, consume, audit, timeout)
+            .settle(
+                auth,
+                reservation.map(|reservation| &reservation.0),
+                consume,
+                audit,
+                timeout,
+            )
             .await
     }
 }
