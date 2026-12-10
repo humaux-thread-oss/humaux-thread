@@ -63,6 +63,15 @@ pub trait ReservationLease: Send + Sync {
     fn valid_for(&self) -> Duration;
 }
 
+/// Service-owned terms for a metered read admission.
+pub struct ReadReservationRequest<'a> {
+    pub operation: &'a str,
+    pub fingerprint: &'a str,
+    pub authorization_epoch: i64,
+    pub ttl: Duration,
+    pub timeout: Duration,
+}
+
 /// Persistence operations for §72.2.1 reads. The adapter binds the audit envelope.
 #[async_trait::async_trait]
 pub trait ReadQuotaStore: Send + Sync {
@@ -76,9 +85,7 @@ pub trait ReadQuotaStore: Send + Sync {
     async fn reserve(
         &self,
         auth: &AuthorizationScope,
-        operation: &str,
-        fingerprint: &str,
-        ttl: Duration,
+        request: ReadReservationRequest<'_>,
         audit: &Self::Audit,
     ) -> Result<Self::Reservation, ErrorCode>;
     /// Commit the terminal transition and its required audits atomically.
@@ -88,6 +95,7 @@ pub trait ReadQuotaStore: Send + Sync {
         reservation: Option<&Self::Reservation>,
         consume: bool,
         audit: &Self::Audit,
+        timeout: Duration,
     ) -> Result<bool, ErrorCode>;
 }
 
@@ -104,14 +112,10 @@ pub async fn charge_policy_for(
 pub async fn reserve_read<S: ReadQuotaStore>(
     store: &S,
     auth: &AuthorizationScope,
-    operation: &str,
-    fingerprint: &str,
-    ttl: Duration,
+    request: ReadReservationRequest<'_>,
     audit: &S::Audit,
 ) -> Result<S::Reservation, ErrorCode> {
-    store
-        .reserve(auth, operation, fingerprint, ttl, audit)
-        .await
+    store.reserve(auth, request, audit).await
 }
 
 /// Finish a read and its audit, returning the store's actual settlement outcome.
@@ -121,8 +125,11 @@ pub async fn settle_read<S: ReadQuotaStore>(
     reservation: Option<&S::Reservation>,
     consume: bool,
     audit: &S::Audit,
+    timeout: Duration,
 ) -> Result<bool, ErrorCode> {
-    store.settle(auth, reservation, consume, audit).await
+    store
+        .settle(auth, reservation, consume, audit, timeout)
+        .await
 }
 
 /// §72.2.1 billing rule from the effective projected entitlement.

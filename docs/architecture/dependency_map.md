@@ -2025,6 +2025,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::audited_read_quota`
+- executes `control.finish_memory_get_slot`
+- executes `control.hold_memory_get_slot`
+- executes `control.read_memory_get_slot`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::billing_repo`
@@ -7542,6 +7545,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.hold_memory_get_slot`
 read by:
@@ -7550,6 +7554,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.import_scratch_credential_projection`
 read by:
@@ -7805,6 +7810,8 @@ executed by:
 
 ### `control.memory_get_lease_slots`
 read by:
+- (no process): `adapters::tests::operation_receipts`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -8647,6 +8654,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 read by:
@@ -17096,6 +17104,7 @@ executed by:
 why: process-local bounded lease cache synchronization
 
 modules naming it:
+- `adapters::audited_read_quota`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`
@@ -18825,6 +18834,7 @@ modules naming it:
 why: async runtime driving pool-connect fixtures
 
 modules naming it:
+- `adapters::audited_read_quota`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`
@@ -24954,9 +24964,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4812` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4817` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4822` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4831` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4836` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4841` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

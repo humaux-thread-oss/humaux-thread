@@ -11,7 +11,9 @@ use humaux_application::independent_audit::{
     AuditIdentity, IndependentAuditStore, record_independent_audit,
 };
 use humaux_application::lifecycle_execution::LifecycleConfirmation;
-use humaux_application::read_quota::{self, ChargePolicy, ReadQuotaStore, ReservationLease};
+use humaux_application::read_quota::{
+    self, ChargePolicy, ReadQuotaStore, ReadReservationRequest, ReservationLease,
+};
 use humaux_application::remember::{
     AtomicRememberRequest, AtomicRememberResult, ReceiptRateAdmission, ReceiptWriteError,
     RememberCommand, SourcedPutError,
@@ -1874,12 +1876,9 @@ impl GatewayGuard {
             error: result.as_ref().err().copied(),
             defer_finished,
         };
-        let settled = tokio::time::timeout(
-            self.settings.finalize_timeout,
-            self.finish_read(store, context, operation, admitted, completion),
-        )
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        let settled = self
+            .finish_read(store, context, operation, admitted, completion)
+            .await?;
         let result = if consume && !settled {
             Err(ErrorCode::Conflict)
         } else {
@@ -1994,19 +1993,20 @@ impl GatewayGuard {
             None,
         );
         let digest = hex::encode(Sha256::digest(raw_arguments.as_bytes()));
-        let result = tokio::time::timeout(
-            self.settings.finalize_timeout,
-            store.reserve(
+        let result = store
+            .reserve(
                 admitted.request.authorization(),
-                operation.operation_key(),
-                &digest,
-                self.settings.reservation_ttl,
+                ReadReservationRequest {
+                    operation: operation.operation_key(),
+                    fingerprint: &digest,
+                    authorization_epoch: admitted.request.authorization_epoch(),
+                    ttl: self.settings.reservation_ttl,
+                    timeout: self.settings.finalize_timeout,
+                },
                 &event,
-            ),
-        )
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?
-        .map(Some);
+            )
+            .await
+            .map(Some);
         self.metrics.increment(
             &families::MCP_QUOTA_RESERVATIONS_TOTAL,
             &[if result.is_ok() { "ok" } else { "denied" }],
@@ -2040,6 +2040,7 @@ impl GatewayGuard {
                 completion.reservation,
                 completion.consume,
                 &event,
+                self.settings.finalize_timeout,
             )
             .await?;
         if settled && completion.reservation.is_some() && completion.consume {
