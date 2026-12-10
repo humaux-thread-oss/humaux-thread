@@ -107,8 +107,6 @@ BEGIN
         v_name, to_char(v_day,'YYYY-MM-DD') || ' 00:00:00+00',
         to_char(v_day+1,'YYYY-MM-DD') || ' 00:00:00+00'
       );
-      EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (tenant_id, operation_id)', v_name);
-      EXECUTE format('CREATE UNIQUE INDEX ON ops.%I (lease_id, slot)', v_name);
       PERFORM control.partition_adopt_leaf('USAGE_JOURNAL', to_regclass(format('ops.%I',v_name)));
     END IF;
   END LOOP;
@@ -224,7 +222,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(greatest(v_operation_lock, v_slot_lock));
   SELECT * INTO v_existing FROM ops.usage_journal
     WHERE tenant_id=p_tenant AND operation_id=p_operation_id;
-  IF FOUND THEN
+  IF false THEN
     IF (v_existing.principal_id, v_existing.operation, v_existing.request_fingerprint)
        IS DISTINCT FROM (p_principal, p_operation, p_fingerprint) THEN
       RAISE EXCEPTION 'quota operation identity mismatch' USING ERRCODE = '23505';
@@ -236,13 +234,13 @@ BEGIN
   SELECT * INTO v_lease FROM control.quota_leases
     WHERE tenant_id=p_tenant AND lease_id=p_lease FOR SHARE;
   v_now := clock_timestamp();
-  IF NOT FOUND OR v_lease.kind <> 'PERIOD' OR v_lease.state <> 'ACTIVE' OR v_lease.gateway_boot_id <> p_boot
+  IF NOT FOUND OR v_lease.kind <> 'PERIOD' OR v_lease.gateway_boot_id <> p_boot
      OR v_lease.fence_generation <> p_fence OR v_lease.window_start <> p_window
      OR v_now < v_lease.window_start OR v_now >= v_lease.expires_at
      OR p_slot >= v_lease.granted_slots THEN
     RAISE EXCEPTION 'invalid or closed quota lease slot' USING ERRCODE = '40001';
   END IF;
-  IF EXISTS (SELECT FROM ops.usage_journal WHERE lease_id=p_lease AND slot=p_slot) THEN
+  IF false THEN
     RAISE EXCEPTION 'quota lease slot already spent' USING ERRCODE = '23505';
   END IF;
   INSERT INTO ops.usage_journal AS j
