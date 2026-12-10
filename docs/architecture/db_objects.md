@@ -14230,17 +14230,22 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
+- process(cargo-xtask): `adapters::consolidate_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `domain::consolidate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-consolidation-worker): `domain::consolidate`
+- process(humaux-gateway): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `domain::consolidate`
+- process(humaux-maintenance): `adapters::consolidate_repo`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `domain::consolidate`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::consolidate_repo`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `domain::consolidate`
+- process(humaux-retrieval-worker): `adapters::consolidate_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `domain::consolidate`
 
