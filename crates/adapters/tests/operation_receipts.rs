@@ -2,8 +2,9 @@
 //!   receipts.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
-//!   control.usage_reservations] w=[ops.outbox, private.events, private.evidence_objects, projection.stream_log]];
-//!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::quota_repo, adapters::remember,
+//!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log],
+//!   PostgreSQL(owner) r=[control.quota_leases, ops.usage_journal] w=[ops.usage_journal]];
+//!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember,
 //!   adapters::tests::support::operation_receipt_fixture, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
 //! Called-by: [cargo-test]
@@ -24,9 +25,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
+    memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
     operation_receipt::{self, AtomicRememberRequest},
-    postgres::RuntimeDbPool,
+    postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,
+    quota_reservation_port::QuotaReservationPort,
     remember::RememberCommand,
 };
 use humaux_domain::{
@@ -46,6 +49,7 @@ mod operation_receipt_fixture;
 
 use operation_receipt_fixture::{
     DOMAIN, Fixture, Handle, OPERATION, PROJECTION_KIND, PROJECTION_VERSION,
+    seed_receipt_lease_plan,
 };
 
 fn finished_audit(handle: &Handle, request_id: Uuid, client_ip: &str) -> AuditEvent {
@@ -867,5 +871,203 @@ fn concurrent_same_key_never_commits_two_business_or_bmo_rows() {
             assert!(results.iter().any(Result::is_ok));
             assert_eq!(counts(&mut handle), (1, 1, 1, 1, 1, 3));
         },
+    );
+}
+
+fn journal_charges(handle: &mut Handle) -> (i64, i64) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+                (SELECT count(*) FROM control.quota_leases WHERE tenant_id=$1)",
+            &[&handle.tenant_id],
+        )
+        .expect("owner reads fixture charges");
+    (row.get(0), row.get(1))
+}
+
+fn lease_receipt_write(
+    handle: &Handle,
+    quota: &dyn QuotaReservationPort,
+    request: AtomicRememberRequest,
+) -> Result<operation_receipt::AtomicRememberResult, ErrorCode> {
+    handle.rt.block_on(operation_receipt::remember_atomically(
+        &handle.runtime,
+        quota,
+        &handle.auth,
+        request,
+    ))
+}
+
+fn assert_rejects_inconsistent_charge_proof(handle: &mut Handle, request: Uuid, old_request: Uuid) {
+    let old_charge: Uuid = handle.admin.query_one(
+        "SELECT reservation_id FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+        &[&handle.tenant_id, &old_request],
+    ).expect("fixture old receipt has a consumed reservation").get(0);
+    let event: Uuid = handle.admin.query_one(
+        "SELECT journal_event_id FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+        &[&handle.tenant_id, &request],
+    ).expect("fixture new receipt has a journal charge").get(0);
+    for (reservation, journal) in [(Some(old_charge), event), (None, Uuid::new_v4())] {
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("fixture attempts a receipt proof");
+        // dep: PostgreSQL(role_gateway) — exercise the receipt trigger as the synthetic runtime role.
+        txn.batch_execute("SET LOCAL ROLE role_gateway")
+            .expect("use the runtime role");
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+            &[&handle.tenant_id.to_string(), &handle.user_id.to_string()],
+        )
+        .unwrap();
+        let err=txn.execute(
+            "INSERT INTO control.operation_receipts
+              (tenant_id,principal_id,operation,idempotency_key,request_fingerprint,user_id,workspace_id,
+               request_id,reservation_id,evidence_id,scope_kind,scope_id,domain,projection_kind,
+               projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,journal_event_id)
+             SELECT tenant_id,principal_id,operation,'wrong-proof',request_fingerprint,user_id,workspace_id,
+               request_id,$3,evidence_id,scope_kind,scope_id,domain,projection_kind,
+               projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,$4
+               FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+            &[&handle.tenant_id,&request,&reservation,&journal],
+        ).expect_err("ambiguous and mismatched charge proofs must fail");
+        assert_eq!(
+            err.code(),
+            Some(&postgres::error::SqlState::CHECK_VIOLATION)
+        );
+    }
+}
+
+fn assert_matching_journal_receipt(handle: &mut Handle, request: Uuid, plan: Uuid) {
+    let note = handle
+        .admin
+        .query_one(
+            "SELECT r.reservation_id IS NULL, j.authorization_epoch, l.plan_version_id
+         FROM control.operation_receipts r
+         JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
+              (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+         JOIN control.quota_leases l ON l.lease_id=j.lease_id
+         WHERE r.tenant_id=$1 AND r.request_id=$2",
+            &[&handle.tenant_id, &request],
+        )
+        .expect("receipt has exactly its journal proof");
+    assert!(note.get::<_, bool>(0));
+    assert_eq!(note.get::<_, i64>(1), 37);
+    assert_eq!(note.get::<_, Uuid>(2), plan);
+}
+
+#[test]
+fn journal_receipt_replays_both_versions_and_rolls_back() {
+    run_db_fixture::<Fixture, _>("journal_receipt_replay_and_rollback", |mut handle| {
+        handle.seed_current_entitlement_and_window(6);
+        let original = |handle: &Handle, key: &str, fingerprint: &str| {
+            workspace_request(
+                handle,
+                Uuid::new_v4(),
+                key,
+                fingerprint,
+                "synthetic receipt body",
+                OffsetDateTime::now_utc() + Duration::from_secs(45),
+            )
+        };
+        let fp = "a".repeat(64);
+        let legacy_request = original(&handle, "legacy-receipt", &fp);
+        let first = lease_receipt_write(&handle, commercial_write_quota(), legacy_request.clone())
+            .expect("old caller commits a consumed reservation and receipt");
+        let plan = seed_receipt_lease_plan(&mut handle, 1);
+        let new_quota =
+            || GOVERNANCE_LIFECYCLE_METER.for_confirmed_write(commercial_write_quota(), 37);
+        let legacy_replay = lease_receipt_write(
+            &handle,
+            new_quota().as_ref(),
+            original(&handle, "legacy-receipt", &fp),
+        )
+        .expect("new caller replays the old receipt before checking the lease");
+        assert!(legacy_replay.replayed);
+        assert_eq!(
+            legacy_replay.accepted.evidence_id,
+            first.accepted.evidence_id
+        );
+
+        let request = original(&handle, "journal-receipt", &fp);
+        let before = (counts(&mut handle), journal_charges(&mut handle));
+        {
+            let _failure = fail_receipt_insert_for(&handle);
+            assert!(matches!(
+                lease_receipt_write(&handle, new_quota().as_ref(), request.clone()),
+                Err(ErrorCode::InvalidInput)
+            ));
+        }
+        assert_eq!(
+            (counts(&mut handle), journal_charges(&mut handle)),
+            before,
+            "G-M04-6: failed receipt insertion rolls back every durable row and the cold claim"
+        );
+
+        let committed = lease_receipt_write(&handle, new_quota().as_ref(), request.clone())
+            .expect("the original request can safely retry after rollback");
+        let evidence = committed.accepted.evidence_id;
+        drop(committed);
+        let state = (counts(&mut handle), journal_charges(&mut handle));
+        assert_eq!(state.1, (1, 1));
+        assert_matching_journal_receipt(&mut handle, request.request_id, plan);
+        assert_rejects_inconsistent_charge_proof(
+            &mut handle,
+            request.request_id,
+            legacy_request.request_id,
+        );
+
+        assert!(
+            matches!(
+                handle.rt.block_on(quota_repo::reserve_bmo(
+                    &handle.runtime,
+                    &handle.auth,
+                    request.request_id,
+                    OPERATION,
+                    &fp,
+                    Duration::from_secs(30)
+                )),
+                Err(ErrorCode::Conflict)
+            ),
+            "G-M04-5: old reservation cannot charge the journaled request UUID"
+        );
+        let replay = lease_receipt_write(
+            &handle,
+            commercial_write_quota(),
+            original(&handle, "journal-receipt", &fp),
+        )
+        .expect("old caller replays a journal receipt with a fresh HTTP request UUID");
+        assert!(replay.replayed);
+        assert_eq!(replay.accepted.evidence_id, evidence);
+        assert!(matches!(
+            lease_receipt_write(
+                &handle,
+                new_quota().as_ref(),
+                original(&handle, "journal-receipt", &"b".repeat(64))
+            ),
+            Err(ErrorCode::Conflict)
+        ));
+        assert_eq!(
+            (counts(&mut handle), journal_charges(&mut handle)),
+            state,
+            "G-M04-5: compatible replay and changed-fingerprint refusal add no business or quota rows"
+        );
+        assert_receipt_charge_immutable(&mut handle, request.request_id);
+    });
+}
+
+fn assert_receipt_charge_immutable(handle: &mut Handle, request_id: Uuid) {
+    // dep: PostgreSQL(owner) — prove the receipt charge is immutable in the synthetic database.
+    let changed_charge = handle.admin.execute(
+        "UPDATE ops.usage_journal SET authorization_epoch=authorization_epoch+1
+         WHERE tenant_id=$1 AND operation_id=$2",
+        &[&handle.tenant_id, &request_id],
+    );
+    assert_eq!(
+        changed_charge
+            .expect_err("a receipt's charge identity is immutable")
+            .code(),
+        Some(&postgres::error::SqlState::CHECK_VIOLATION)
     );
 }

@@ -1040,6 +1040,22 @@ written by:
 executed by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
+### `control.check_operation_receipt_journal`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0355_operation_receipt_lease_proof
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.claim_quota_lease`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -2310,6 +2326,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::knowledge_export`
 
 executed by:
@@ -3557,9 +3574,8 @@ grants (runtime roles):
 foreign keys (outgoing):
 - fk: audit_event_id -> control.audit_event_identity (NOT NULL)
 - fk: evidence_id -> private.evidence_objects (NULL)
-- fk: reservation_id -> control.usage_reservations (NOT NULL)
+- fk: reservation_id -> control.usage_reservations (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
-- fk: tenant_id, request_id -> control.usage_reservations (NOT NULL)
 
 read by:
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -3576,6 +3592,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -4522,6 +4539,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -5408,6 +5426,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 
 executed by:
@@ -5433,6 +5452,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -5440,12 +5460,14 @@ read by:
 - process(humaux-consolidation-worker): `adapters::quota_repo`
 - process(humaux-gateway): `adapters::quota_repo`
 - process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 
@@ -5859,6 +5881,22 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.retire_receipt_journal_fingerprint`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0355_operation_receipt_lease_proof
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `control.retrieval_predicates`
 - kind: table
@@ -7332,6 +7370,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11352,13 +11391,18 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
@@ -16241,6 +16285,22 @@ written by:
 
 executed by:
 
+### `private.reconcile_legacy_erasure_retirement`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0338_erasure_retirement_proofs
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.record_distill_derivation_identity`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -16627,6 +16687,22 @@ executed by:
 - (no process): `adapters::tests::contribution_execution_0131`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.retire_operation_receipt_journal`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0355_operation_receipt_lease_proof
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `private.retrieval_query_sources`
 - kind: table

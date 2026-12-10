@@ -1,5 +1,5 @@
 //! `maintenance::export::retirement` — scratch authority and sealed G2 retirement evidence.
-//! Depends-on: crates=[libc, postgres, serde_json]; services=[fs(retirement registry), PostgreSQL(owner) r=[control.audit_events, control.deletion_requests, control.deletion_targets, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, ops.outbox] x=[control.stage_scratch_retirements], PostgreSQL(role_migration_owner), subprocess(openssl)]; env=[]; modules=[maintenance::export, maintenance::main]
+//! Depends-on: crates=[libc, postgres, serde_json]; services=[fs(retirement registry), PostgreSQL(owner) r=[control.audit_events, control.deletion_requests, control.deletion_targets, control.erasure_retirement_proofs, control.operation_receipts, control.recovered_usage_keys, control.usage_reservations, ops.outbox, ops.usage_journal] x=[control.stage_scratch_retirements], PostgreSQL(role_migration_owner), subprocess(openssl)]; env=[]; modules=[maintenance::export, maintenance::main]
 //! Called-by: [maintenance::export, maintenance::export::recovery]
 //! Invariants: [scratch credentials and independently pinned signer; the ack binds the complete fenced set]
 //! Spec: ADR-0121 D-E.1 G2
@@ -21,11 +21,11 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
             "SET LOCAL TIME ZONE 'UTC';
          SET LOCAL bytea_output = 'hex';
          LOCK TABLE control.operation_receipts, control.usage_reservations,
-                    control.erasure_retirement_proofs IN SHARE MODE NOWAIT",
+                    control.erasure_retirement_proofs, control.recovered_usage_keys, ops.usage_journal IN SHARE MODE NOWAIT",
         )
         .map_err(|_| fail("cannot fence committed retirements"))?;
     let row = source.query_one(
-        "SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.ordinal)
+        "SELECT COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(p)) ORDER BY p.ordinal)
                           FROM control.erasure_retirement_proofs p), '[]'::jsonb),
                 COALESCE((SELECT max(p.ordinal) FROM control.erasure_retirement_proofs p), 0),
                 EXISTS (
@@ -40,8 +40,8 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
                            AND d.scope_kind='EVIDENCE_CLOSURE' AND d.logical_deleted_at IS NOT NULL
                      )) AND NOT EXISTS (
                          SELECT FROM control.erasure_retirement_proofs p
-                         WHERE (p.reservation_id,p.tenant_id,p.retirement_event) =
-                               (r.reservation_id,r.tenant_id,r.fingerprint_retired_by)
+                         WHERE (p.reservation_id,p.journal_event_id,p.tenant_id,p.retirement_event) IS NOT DISTINCT FROM
+                               (r.reservation_id,r.journal_event_id,r.tenant_id,r.fingerprint_retired_by)
                      )
                 ) OR EXISTS (
                     SELECT FROM control.usage_reservations u
@@ -60,7 +60,7 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
                        )
                 ) OR EXISTS (
                     SELECT FROM control.erasure_retirement_proofs p
-                     WHERE NOT EXISTS (
+                     WHERE p.reservation_id IS NOT NULL AND NOT EXISTS (
                          SELECT FROM control.operation_receipts r
                          JOIN control.usage_reservations u USING (reservation_id)
                          WHERE (r.tenant_id,r.principal_id,r.scope_kind,r.scope_id,r.operation,
@@ -74,6 +74,29 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
                            AND r.status='COMMITTED' AND r.request_fingerprint IS NULL
                            AND u.status='CONSUMED' AND u.request_fingerprint IS NULL
                      )
+                ) OR EXISTS (
+                    SELECT FROM control.erasure_retirement_proofs p
+                    WHERE p.journal_event_id IS NOT NULL AND (NOT EXISTS (
+                        SELECT FROM control.operation_receipts r
+                        JOIN control.recovered_usage_keys k ON (k.tenant_id,k.request_id)=(r.tenant_id,r.request_id)
+                        WHERE (r.tenant_id,r.principal_id,r.scope_kind,r.scope_id,r.operation,r.idempotency_key,
+                               r.request_id,r.journal_event_id,r.fingerprint_retired_by,r.journal_window_start,
+                               r.journal_occurred_at) =
+                              (p.tenant_id,p.principal_id,p.scope_kind,p.scope_id,p.operation,p.idempotency_key,
+                               p.request_id,p.journal_event_id,p.retirement_event,p.window_start,p.finished_at)
+                          AND (k.principal_id,k.scope_kind,k.scope_id,k.operation,k.journal_event_id,k.retirement_event) =
+                              (p.principal_id,p.scope_kind,p.scope_id,p.operation,p.journal_event_id,p.retirement_event)
+                          AND r.status='COMMITTED' AND r.request_fingerprint IS NULL
+                    ) OR EXISTS (
+                        SELECT FROM ops.usage_journal j WHERE (j.tenant_id,j.operation_id)=(p.tenant_id,p.request_id)
+                          AND (j.event_id,j.occurred_at,j.window_start,j.principal_id,j.operation,
+                               j.request_fingerprint,j.fingerprint_retired_by) IS DISTINCT FROM
+                              (p.journal_event_id,p.finished_at,p.window_start,p.principal_id,p.operation,
+                               NULL::text,p.retirement_event)
+                    ) OR EXISTS (
+                        SELECT FROM control.usage_reservations u
+                          WHERE (u.tenant_id,u.request_id)=(p.tenant_id,p.request_id)
+                    ))
                 )", &[],
     ).map_err(|_| fail("cannot read fenced retirement inventory"))?;
     if row.get::<_, bool>(2) {

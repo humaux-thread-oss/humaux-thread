@@ -70,6 +70,7 @@ impl QuotaReservationPort for ConfirmedLifecycleQuota<'_> {
         if let Some(charge) = meter::spend_candidate_in_txn(txn, auth, identity, ttl).await? {
             let charged = JournaledLifecycle {
                 operation_id: request_id,
+                journal_event_id: charge.event_id,
                 expires_at: charge.expires_at,
             };
             self.spend.set(charge).map_err(|_| ErrorCode::Internal)?;
@@ -83,6 +84,7 @@ impl QuotaReservationPort for ConfirmedLifecycleQuota<'_> {
 
 struct JournaledLifecycle {
     operation_id: Uuid,
+    journal_event_id: Uuid,
     expires_at: time::OffsetDateTime,
 }
 
@@ -91,6 +93,10 @@ impl ReservedQuota for JournaledLifecycle {
     fn id(&self) -> Uuid {
         // Direct lifecycle writes have no operation receipt. Use the journal's request key.
         self.operation_id
+    }
+
+    fn journal_event_id(&self) -> Option<Uuid> {
+        Some(self.journal_event_id)
     }
 
     fn expires_at(&self) -> time::OffsetDateTime {
