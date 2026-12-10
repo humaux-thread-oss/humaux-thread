@@ -872,6 +872,7 @@ owned_tables = [
   "control.credit_ledger",
   "control.entitlement_grants",
   "control.entitlement_snapshots",
+  "control.memory_get_lease_slots",
   "control.plan_versions",
   "control.plans",
   "control.quota_leases",
