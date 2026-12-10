@@ -235,7 +235,7 @@ BEGIN
     WHERE tenant_id=p_tenant AND lease_id=p_lease FOR SHARE;
   v_now := clock_timestamp();
   IF NOT FOUND OR v_lease.state <> 'ACTIVE' OR v_lease.gateway_boot_id <> p_boot
-     OR v_lease.fence_generation <> p_fence OR v_lease.window_start <> p_window
+     OR v_lease.fence_generation <> p_fence
      OR v_now < v_lease.window_start OR v_now >= v_lease.expires_at
      OR p_slot >= v_lease.granted_slots THEN
     RAISE EXCEPTION 'invalid or closed quota lease slot' USING ERRCODE = '40001';
@@ -246,7 +246,7 @@ BEGIN
   INSERT INTO ops.usage_journal AS j
     (tenant_id, lease_id, window_start, slot, operation_id, operation, charge_class,
      principal_id, authorization_epoch, request_fingerprint, occurred_at)
-    VALUES (p_tenant,p_lease,p_window,p_slot,p_operation_id,p_operation,'ORDINARY',
+    VALUES (p_tenant,p_lease,v_lease.window_start,p_slot,p_operation_id,p_operation,'ORDINARY',
             p_principal,p_epoch,p_fingerprint,v_now)
     RETURNING j.event_id INTO event_id;
   inserted := true;
@@ -279,7 +279,7 @@ BEGIN
   IF v_lease.state <> 'SEALED' THEN
     RAISE EXCEPTION 'settlement requires a sealed quota lease' USING ERRCODE = '40001';
   END IF;
-  SELECT count(*) INTO v_count FROM ops.usage_journal
+  SELECT coalesce(max(slot)+1,0) INTO v_count FROM ops.usage_journal
     WHERE tenant_id=p_tenant AND lease_id=p_lease;
   UPDATE control.quota_windows
     SET reserved=reserved-v_lease.granted_slots, consumed=consumed+v_count
