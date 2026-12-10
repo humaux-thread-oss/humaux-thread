@@ -263,7 +263,7 @@ RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS
 DECLARE v_id uuid; v_reaped bigint := 0;
 BEGIN
   PERFORM control.assert_quota_lease_scope(p_tenant);
-  IF p_limit IS NULL OR p_limit <= 0 THEN RAISE EXCEPTION 'invalid quota lease reaper limit' USING ERRCODE = '22023'; END IF;
+  IF p_limit IS NULL OR p_limit < 0 THEN RAISE EXCEPTION 'invalid quota lease reaper limit' USING ERRCODE = '22023'; END IF;
   PERFORM control.ensure_usage_journal_days();
   FOR v_id IN SELECT lease_id FROM control.quota_leases
     WHERE tenant_id=p_tenant AND (state='SEALED' OR (state='ACTIVE' AND expires_at<=clock_timestamp()))

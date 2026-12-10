@@ -79,7 +79,7 @@ impl Ledger {
     fn role(&self, role: &str) -> Client {
         // dep: PostgreSQL(owner) — isolated role switching for the real door ACLs.
         let mut client = Client::connect(&self.db.dsn(), NoTls).unwrap();
-        // dep: PostgreSQL(role_gateway), PostgreSQL(role_maintenance) — no owner access in the door checks.
+        // dep: PostgreSQL(any) — switch from the fixture owner to the exact door role.
         client
             .batch_execute(&format!("SET ROLE {role}; SET statement_timeout='6s'"))
             .unwrap();
@@ -366,6 +366,7 @@ fn adapter_business_rollback_discards_journal() {
                 let dsn = ledger.db.dsn();
                 let separator = if dsn.contains('?') { '&' } else { '?' };
                 let gateway_dsn = format!("{dsn}{separator}options=-c%20role%3Drole_gateway");
+                // dep: PostgreSQL(role_gateway) — exercise the same claim adapter used by the gateway.
                 let pool = RuntimeDbPool::connect(&gateway_dsn).await.unwrap();
                 let lease = meter::claim(
                     &pool,

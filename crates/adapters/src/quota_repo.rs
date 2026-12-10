@@ -484,12 +484,14 @@ impl QuotaSweepPort for PgQuotaSweep<'_> {
 
     async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i64, ErrorCode> {
         let reservations = reap_expired(self.0, tenant, limit).await?;
+        let remaining =
+            i32::try_from(i64::from(limit) - reservations).map_err(|_| ErrorCode::Internal)?;
         // dep: PostgreSQL(role_maintenance) — release the legacy window locks before reaping leases.
         let mut txn = self.0.pool().begin().await.map_err(db_error)?;
         bind_tenant(&mut txn, tenant, None).await?;
         let leases: i64 = sqlx::query_scalar("SELECT control.reap_quota_leases($1, $2)")
             .bind(tenant.0)
-            .bind(limit)
+            .bind(remaining)
             .fetch_one(&mut *txn)
             .await
             .map_err(db_error)?;
