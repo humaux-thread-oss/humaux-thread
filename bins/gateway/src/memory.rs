@@ -812,7 +812,7 @@ pub(crate) async fn archive(
     .await
 }
 
-/// §36 `memory.pin` / `memory.unpin`, second (confirmed) call (ADR-0019). The PINNED row is
+/// Confirmed workspace and task binding operations (ADR-0019 and ADR-0045). The PINNED row is
 /// scoped to the guard-routed, narrowed and provisioned workspace (`write_scope`, the rule
 /// `memory.supersede` applies) so `context.assemble` reads it back through the same scope chain.
 pub(crate) async fn write_binding(
@@ -831,8 +831,7 @@ pub(crate) async fn write_binding(
     let purpose = purpose.map(domain_to_app_binding_purpose);
     let request = BindingWriteRequest {
         request_id: write.request.request_id(),
-        pin_authorization_epoch: (op == DestructiveOp::MemoryPin)
-            .then(|| write.request.authorization_epoch()),
+        lease_authorization_epoch: Some(write.request.authorization_epoch()),
         request_fingerprint: write.request_fingerprint,
         reservation_ttl: write.reservation_ttl,
         memory,

@@ -945,6 +945,28 @@ executed by:
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.binding_lease_plan`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0352_confirmed_binding_lease_replay
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
+
 ### `control.bootstrap_contribution_deidentify_shadow`
 - kind: function
 - owner: role_migration_owner
@@ -3824,11 +3846,6 @@ read by:
 written by:
 
 executed by:
-- process(cargo-xtask): `adapters::meter`
-- process(humaux-gateway): `adapters::meter`
-- process(humaux-maintenance): `adapters::meter`
-- process(humaux-private-worker): `adapters::meter`
-- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.plan_versions`
 - kind: table
@@ -5426,6 +5443,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 

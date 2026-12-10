@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -20755,58 +20755,121 @@ fn pin_charge_facts(handle: &mut Handle) -> (i64, i64, Option<Uuid>) {
     (row.get(0), row.get(1), row.get(2))
 }
 
-async fn replay_persisted_pin(
+#[derive(Clone, Copy)]
+struct MeteredBinding {
+    op: DestructiveOp,
+    memory: Uuid,
+    task: Option<TaskId>,
+}
+
+impl MeteredBinding {
+    fn purpose(self) -> Option<humaux_domain::context::BindingPurpose> {
+        (self.op == DestructiveOp::MemoryBind)
+            .then_some(humaux_domain::context::BindingPurpose::AdoptTaskInstruction)
+    }
+
+    async fn call(
+        self,
+        address: SocketAddr,
+        bearer: &str,
+        id: u64,
+        token: Option<&str>,
+    ) -> (u16, Value) {
+        let action = self
+            .op
+            .operation_key()
+            .strip_prefix("memory.")
+            .expect("binding op");
+        match self.task {
+            Some(task) => {
+                task_binding_call(
+                    address,
+                    bearer,
+                    id,
+                    action,
+                    self.memory,
+                    task.0,
+                    token,
+                    None,
+                    self.purpose().map(|_| ADOPT),
+                )
+                .await
+            }
+            None => binding_call(address, bearer, id, action, self.memory, token).await,
+        }
+    }
+
+    async fn mint(self, address: SocketAddr, bearer: &str, id: u64) -> String {
+        let (status, response) = self.call(address, bearer, id, None).await;
+        assert_eq!(status, 200, "{response}");
+        let minted = assert_tool_response(&response, ToolName::Memory);
+        assert_eq!(minted["confirmation_required"], true);
+        minted["confirm_token"]
+            .as_str()
+            .expect("confirmation")
+            .to_owned()
+    }
+}
+
+struct BindingOperationKey {
+    id: Uuid,
+    fingerprint: String,
+    epoch: Option<i64>,
+}
+
+fn persisted_binding_key(
     handle: &mut Handle,
     principal: Uuid,
-    memory: Uuid,
-    token: &str,
-) -> Result<humaux_adapters::context_repo::BindingWriteOutcome, ErrorCode> {
-    let (request_id, request_fingerprint, epoch) =
-        tokio::task::block_in_place(|| {
-            let row = handle.admin.query_one(
+    op: DestructiveOp,
+) -> BindingOperationKey {
+    let row = handle
+        .admin
+        .query_one(
             "SELECT operation_id,request_fingerprint,authorization_epoch FROM ops.usage_journal
-              WHERE tenant_id=$1 AND principal_id=$2 AND operation='memory.pin'",
-            &[&handle.tenant_id, &principal],
-        ).expect("original operation identity");
-            (
-                row.get::<_, Uuid>(0),
-                row.get::<_, String>(1),
-                row.get::<_, i64>(2),
-            )
-        });
-    let auth = AuthorizationScope::new(
+         WHERE tenant_id=$1 AND principal_id=$2 AND operation=$3",
+            &[&handle.tenant_id, &principal, &op.operation_key()],
+        )
+        .expect("original operation identity");
+    BindingOperationKey {
+        id: row.get(0),
+        fingerprint: row.get(1),
+        epoch: row.get(2),
+    }
+}
+
+fn binding_fixture_auth(handle: &Handle, principal: Uuid) -> AuthorizationScope {
+    AuthorizationScope::new(
         TenantId(handle.tenant_id),
         PrincipalId(principal),
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).expect("verified fixture scope"),
-    );
-    let legacy = humaux_adapters::quota_repo::reserve_bmo(
-        &handle.runtime,
-        &auth,
-        request_id,
-        "memory.pin",
-        &request_fingerprint,
-        Duration::from_secs(60),
     )
-    .await;
-    assert!(
-        matches!(legacy, Err(ErrorCode::Conflict)),
-        "the legacy write path shares the pin replay boundary"
-    );
+}
+
+async fn invoke_binding_key(
+    handle: &Handle,
+    auth: &AuthorizationScope,
+    binding: MeteredBinding,
+    key: &BindingOperationKey,
+    token: &str,
+) -> Result<humaux_adapters::context_repo::BindingWriteOutcome, ErrorCode> {
+    let op = binding.op;
     let request = humaux_adapters::context_repo::BindingWriteRequest {
-        request_id,
-        pin_authorization_epoch: Some(epoch),
-        request_fingerprint,
+        request_id: key.id,
+        lease_authorization_epoch: key.epoch,
+        request_fingerprint: key.fingerprint.clone(),
         reservation_ttl: Duration::from_secs(60),
-        memory: humaux_domain::authority::MemoryId(memory),
+        memory: humaux_domain::authority::MemoryId(binding.memory),
         workspace: WorkspaceId(handle.workspace_id),
-        task: None,
+        task: binding.task,
         replaces_binding_id: None,
-        purpose: None,
+        purpose: binding.purpose(),
         claim: humaux_adapters::confirm_token_repo::ConfirmationClaim {
-            op: humaux_domain::confirm::DestructiveOp::MemoryPin,
-            target_id: memory,
-            successor_id: None,
+            op,
+            target_id: binding.memory,
+            successor_id: binding.task.map(|task| {
+                humaux_domain::context::binding_confirmation_successor(task, binding.purpose())
+            }),
             nonce_sha256: humaux_domain::confirm::ConfirmToken::decode(token)
                 .expect("wire token")
                 .sha256(),
@@ -20817,24 +20880,58 @@ async fn replay_persisted_pin(
             ts: std::time::SystemTime::now(),
             tenant_id: auth.tenant_id(),
             actor_type: "user".into(),
-            actor_id: principal.to_string(),
+            actor_id: auth.principal().0.to_string(),
             action: humaux_domain::audit::McpAuditAction::McpRequestFinished
                 .as_str()
                 .into(),
             resource_type: "mcp".into(),
-            resource_id: "memory.pin".into(),
+            resource_id: op.operation_key().into(),
             result: "OK".into(),
-            request_id: request_id.to_string(),
-            trace_id: request_id.to_string(),
+            request_id: key.id.to_string(),
+            trace_id: key.id.to_string(),
             client_ip: "127.0.0.1".into(),
-            user_agent_hash: "pin-replay-fixture".into(),
+            user_agent_hash: "binding-replay-fixture".into(),
             risk_tags: vec![],
             before_fingerprint: None,
             after_fingerprint: None,
             metadata: humaux_domain::audit::AuditMetadata::new(),
         },
     };
-    humaux_adapters::context_repo::pin_confirmed(&handle.runtime, &auth, request).await
+    use humaux_adapters::context_repo as repo;
+    match op {
+        DestructiveOp::MemoryPin => repo::pin_confirmed(&handle.runtime, auth, request).await,
+        DestructiveOp::MemoryUnpin => repo::unpin_confirmed(&handle.runtime, auth, request).await,
+        DestructiveOp::MemoryBind => repo::bind_confirmed(&handle.runtime, auth, request).await,
+        DestructiveOp::MemoryUnbind => repo::unbind_confirmed(&handle.runtime, auth, request).await,
+        _ => unreachable!("fixture only sends binding operations"),
+    }
+}
+
+async fn replay_persisted_pin(
+    handle: &mut Handle,
+    principal: Uuid,
+    memory: Uuid,
+    token: &str,
+) -> Result<humaux_adapters::context_repo::BindingWriteOutcome, ErrorCode> {
+    let op = DestructiveOp::MemoryPin;
+    let key = tokio::task::block_in_place(|| persisted_binding_key(handle, principal, op));
+    let auth = binding_fixture_auth(handle, principal);
+    let binding = MeteredBinding {
+        op,
+        memory,
+        task: None,
+    };
+    let legacy = BindingOperationKey {
+        id: key.id,
+        fingerprint: key.fingerprint.clone(),
+        epoch: None,
+    };
+    assert_eq!(
+        invoke_binding_key(handle, &auth, binding, &legacy, token).await,
+        Err(ErrorCode::Conflict),
+        "the legacy write path shares the pin replay boundary"
+    );
+    invoke_binding_key(handle, &auth, binding, &key, token).await
 }
 
 #[test]
@@ -20908,6 +21005,266 @@ fn native_mcp_confirmed_pin_leases_replay_and_rollback() {
                 ).expect("cache block census").get(0);
                 assert_eq!(blocks, 1, "failed and confirmed pins reuse the same boot lease");
             });
+            server.abort();
+        });
+        },
+    );
+}
+
+fn binding_meter_facts(handle: &mut Handle, binding: MeteredBinding) -> (i64, i64, i64, i64) {
+    let (mode, scope) = match binding.task {
+        Some(task) => ("MANDATORY", task.0),
+        None => ("PINNED", handle.workspace_id),
+    };
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT
+          (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation=$2),
+          (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND operation=$2),
+          (SELECT count(*) FROM private.context_bindings
+           WHERE tenant_id=$1 AND memory_id=$3 AND mode=$4 AND scope_id=$5 AND revoked_at IS NULL),
+          (SELECT count(*) FROM private.task_binding_grants
+           WHERE tenant_id=$1 AND memory_id=$3 AND task_id=$5 AND revoked_at IS NULL)",
+            &[
+                &handle.tenant_id,
+                &binding.op.operation_key(),
+                &binding.memory,
+                &mode,
+                &scope,
+            ],
+        )
+        .expect("binding and ledger facts in the synthetic tenant");
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+async fn verify_binding_meter(
+    handle: &mut Handle,
+    address: SocketAddr,
+    credential: &operation_receipt_fixture::SyntheticServiceCredential,
+    binding: MeteredBinding,
+    plan: Uuid,
+    id: u64,
+) {
+    let bearer = credential.bearer.as_str();
+    let before = tokio::task::block_in_place(|| binding_meter_facts(handle, binding));
+    let token = binding.mint(address, bearer, id).await;
+    tokio::task::block_in_place(|| {
+        assert_eq!(binding_meter_facts(handle, binding), before, "mint is free");
+        handle.admin.batch_execute(&format!(
+            "CREATE FUNCTION public.humaux_binding_meter_fault() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'synthetic binding write refused'; END $$;
+             CREATE TRIGGER humaux_binding_meter_fault AFTER INSERT OR UPDATE ON private.context_bindings
+               FOR EACH ROW WHEN (NEW.tenant_id = '{}'::uuid)
+               EXECUTE FUNCTION public.humaux_binding_meter_fault()", handle.tenant_id,
+        )).expect("fault after the scoped binding write");
+    });
+    let (status, refused) = binding.call(address, bearer, id + 1, Some(&token)).await;
+    assert_eq!(status, 200, "{refused}");
+    assert_tool_error(&refused, "INTERNAL");
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            binding_meter_facts(handle, binding),
+            before,
+            "G-M04-6: failed binding leaves both ledgers and business state unchanged"
+        );
+        assert_eq!(token_consumed(handle, &token), Some(false));
+        handle
+            .admin
+            .batch_execute(
+                "DROP TRIGGER humaux_binding_meter_fault ON private.context_bindings;
+             DROP FUNCTION public.humaux_binding_meter_fault()",
+            )
+            .expect("remove synthetic binding fault");
+    });
+    let (status, accepted) = binding.call(address, bearer, id + 2, Some(&token)).await;
+    assert_eq!(status, 200, "{accepted}");
+    assert_tool_response(&accepted, ToolName::Memory);
+    let fresh = binding.mint(address, bearer, id + 3).await;
+    let key = tokio::task::block_in_place(|| {
+        let facts = binding_meter_facts(handle, binding);
+        let expected_active = i64::from(binding.op == DestructiveOp::MemoryBind);
+        assert_eq!(
+            facts,
+            (before.0 + 1, before.1, expected_active, expected_active)
+        );
+        assert_eq!(token_consumed(handle, &token), Some(true));
+        let actual_plan: Uuid = handle.admin.query_one(
+            "SELECT l.plan_version_id FROM ops.usage_journal j JOIN control.quota_leases l USING (lease_id)
+             WHERE j.tenant_id=$1 AND j.operation=$2",
+            &[&handle.tenant_id, &binding.op.operation_key()],
+        ).expect("settlement uses actual projected version").get(0);
+        assert_eq!(actual_plan, plan);
+        persisted_binding_key(handle, credential.api_key_id, binding.op)
+    });
+    let auth = binding_fixture_auth(handle, credential.api_key_id);
+    let reserve = humaux_adapters::quota_repo::reserve_bmo(
+        &handle.runtime,
+        &auth,
+        key.id,
+        binding.op.operation_key(),
+        &key.fingerprint,
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        matches!(reserve, Err(ErrorCode::Conflict)),
+        "G-M04-5: an old instance cannot reserve a journaled binding key"
+    );
+    let legacy = BindingOperationKey {
+        id: key.id,
+        fingerprint: key.fingerprint.clone(),
+        epoch: None,
+    };
+    assert_eq!(
+        invoke_binding_key(handle, &auth, binding, &legacy, &fresh).await,
+        Err(ErrorCode::Conflict),
+        "G-M04-5: an old instance cannot execute a journaled binding key",
+    );
+    assert_eq!(
+        invoke_binding_key(handle, &auth, binding, &key, &fresh).await,
+        Err(ErrorCode::Conflict)
+    );
+    tokio::task::block_in_place(|| {
+        assert_eq!(token_consumed(handle, &fresh), Some(false));
+        let facts = binding_meter_facts(handle, binding);
+        assert_eq!((facts.0, facts.1), (before.0 + 1, before.1));
+    });
+}
+
+#[test]
+fn native_mcp_confirmed_binding_leases_replay_and_rollback() {
+    run_db_fixture::<Fixture, _>(
+        "native_mcp_confirmed_binding_leases_replay_and_rollback",
+        |mut handle| {
+            let prefix = format!("bmo{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let wire = format!("{prefix}.{}", "e".repeat(32));
+            let credential = handle.seed_synthetic_service_credential_and_window(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &prefix,
+                &wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+                64,
+            );
+            let plan = seed_pin_lease_provenance(&mut handle);
+            let pinned = handle.seed_workspace_visible_context_record().memory_id;
+            let task = TaskId(seed_task(&mut handle, "binding lease task"));
+            let mandatory = seed_bindable_memory(&mut handle, "STATE");
+            let rt = handle.rt.handle().clone();
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("verified gateway pool");
+            let app = application(&handle, runtime);
+            rt.block_on(async {
+                let (address, server) = start(app).await;
+                let bearer = credential.bearer.as_str();
+                let token = mint_binding_token(address, bearer, 1, "pin", pinned).await;
+                let (status, response) =
+                    binding_call(address, bearer, 2, "pin", pinned, Some(&token)).await;
+                assert_eq!(status, 200, "{response}");
+                assert_tool_response(&response, ToolName::Memory);
+                for (id, binding) in [
+                    (
+                        10,
+                        MeteredBinding {
+                            op: DestructiveOp::MemoryUnpin,
+                            memory: pinned,
+                            task: None,
+                        },
+                    ),
+                    (
+                        20,
+                        MeteredBinding {
+                            op: DestructiveOp::MemoryBind,
+                            memory: mandatory,
+                            task: Some(task),
+                        },
+                    ),
+                    (
+                        30,
+                        MeteredBinding {
+                            op: DestructiveOp::MemoryUnbind,
+                            memory: mandatory,
+                            task: Some(task),
+                        },
+                    ),
+                ] {
+                    verify_binding_meter(&mut handle, address, &credential, binding, plan, id)
+                        .await;
+                }
+                server.abort();
+            });
+        },
+    );
+}
+
+#[test]
+fn native_mcp_binding_legacy_and_retired_keys_precede_lease_capacity() {
+    run_db_fixture::<Fixture, _>(
+        "native_mcp_binding_legacy_and_retired_keys_precede_lease_capacity",
+        |mut handle| {
+            let prefix = format!("oldb{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let wire = format!("{prefix}.{}", "e".repeat(32));
+            let credential = handle.seed_synthetic_service_credential_and_window(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &prefix,
+                &wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+                1,
+            );
+            let binding = MeteredBinding {
+                op: DestructiveOp::MemoryBind,
+                memory: seed_bindable_memory(&mut handle, "STATE"),
+                task: Some(TaskId(seed_task(
+                    &mut handle,
+                    "legacy and retired binding task",
+                ))),
+            };
+            let auth = binding_fixture_auth(&handle, credential.api_key_id);
+            let rt = handle.rt.handle().clone();
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("verified gateway pool");
+            let app = application(&handle, runtime);
+            rt.block_on(async {
+            let (address, server) = start(app).await;
+            let bearer = credential.bearer.as_str();
+            let mut key = BindingOperationKey { id: Uuid::now_v7(), fingerprint: "a".repeat(64), epoch: None };
+            let token = binding.mint(address, bearer, 1).await;
+            invoke_binding_key(&handle, &auth, binding, &key, &token).await.expect("legacy confirmed binding");
+            let reserved = tokio::task::block_in_place(|| {
+                assert_eq!(binding_meter_facts(&mut handle, binding), (0, 1, 1, 1));
+                seed_pin_lease_provenance(&mut handle);
+                read_window_counts(&mut handle)
+            });
+            assert_eq!(reserved, (0, 1), "legacy instance exhausted the single-unit window");
+            key.epoch = Some(0);
+            let fresh = binding.mint(address, bearer, 2).await;
+            assert_eq!(
+                invoke_binding_key(&handle, &auth, binding, &key, &fresh).await,
+                Err(ErrorCode::Conflict), "legacy key takes precedence over lease capacity",
+            );
+            key.id = Uuid::now_v7();
+            tokio::task::block_in_place(|| {
+                handle.admin.execute(
+                    "INSERT INTO control.recovered_usage_keys (tenant_id,request_id,principal_id,
+                       operation,scope_kind,scope_id,reservation_id,retirement_event)
+                     VALUES ($1,$2,$3,'memory.bind','workspace',$4,$5,$6)",
+                    &[&handle.tenant_id, &key.id, &credential.api_key_id, &handle.workspace_id, &Uuid::new_v4(), &Uuid::new_v4()],
+                ).expect("fixture recovered retirement tombstone");
+            });
+            let retired = invoke_binding_key(&handle, &auth, binding, &key, &fresh).await;
+            tokio::task::block_in_place(|| {
+                handle.admin.execute(
+                    "DELETE FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
+                    &[&handle.tenant_id, &key.id],
+                ).expect("remove fixture retirement tombstone");
+                assert_eq!(binding_meter_facts(&mut handle, binding), (0, 1, 1, 1));
+                assert_eq!(token_consumed(&mut handle, &fresh), Some(false));
+            });
+            assert_eq!(retired, Err(ErrorCode::Conflict), "retired key takes precedence over lease capacity");
+            key.id = Uuid::now_v7();
+            assert_eq!(invoke_binding_key(&handle, &auth, binding, &key, &fresh).await, Err(ErrorCode::QuotaExhausted));
             server.abort();
         });
         },
@@ -21109,7 +21466,7 @@ fn native_mcp_memory_pin_unpin_confirm_gate_acceptance() {
                 metadata,
             };
             let request = humaux_adapters::context_repo::BindingWriteRequest {
-                pin_authorization_epoch: None,
+                lease_authorization_epoch: None,
                 request_id,
                 request_fingerprint: "0".repeat(64),
                 reservation_ttl: Duration::from_secs(1),
