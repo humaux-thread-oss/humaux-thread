@@ -1,15 +1,13 @@
 //! `adapters::audited_read_quota` — PG binding for the commercial read port and its §77 audit envelope.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(role_gateway)]; env=[]; modules=[adapters::meter, adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(role_gateway) x=[control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot]]; env=[]; modules=[adapters::meter, adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [commits each quota transition and its quota audit in one transaction]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
 use crate::{
-    meter::{
-        self, BindingSlot, MemoryGetLeaseState, OperationIdentity, ReadSlotDecision, ReadSlotStatus,
-    },
+    meter::{self, BindingSlot, OperationIdentity},
     postgres::RuntimeDbPool,
-    quota_repo::{self, QuotaReservation, ReservationStatus, ReserveResult},
+    quota_repo::{self, QuotaReservation, ReservationStatus, ReserveResult, field},
     request_guard_repo::{self, AuditTenant, audit_event_insert_in_txn, db_error},
 };
 use humaux_application::read_quota::{
@@ -96,7 +94,7 @@ impl<'a> PostgresReadQuota<'a> {
             authorization_epoch: request.authorization_epoch,
         };
         let (plan, valid_for) =
-            meter::hold_read_slot(&mut txn, auth, identity, binding, audit.event_id.0).await?;
+            hold_read_slot(&mut txn, auth, identity, binding, audit.event_id.0).await?;
         let mut audit = audit.clone();
         audit.metadata.insert("plan", plan.to_string())?;
         audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &audit).await?;
@@ -126,8 +124,7 @@ impl<'a> PostgresReadQuota<'a> {
             let mut txn = self.0.pool().begin().await.map_err(db_error)?;
             quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0))
                 .await?;
-            let status =
-                meter::read_slot_status(&mut txn, auth, hold.identity(), hold.binding).await?;
+            let status = read_slot_status(&mut txn, auth, hold.identity(), hold.binding).await?;
             txn.commit().await.map_err(db_error)?;
             Ok(status)
         })
@@ -196,7 +193,7 @@ impl<'a> PostgresReadQuota<'a> {
         .as_str()
         .to_owned();
         quota_audit.metadata.insert("plan", hold.plan.to_string())?;
-        let decision = meter::finish_read_slot(
+        let decision = finish_read_slot(
             &mut txn,
             auth,
             hold.identity(),
@@ -231,6 +228,163 @@ impl<'a> PostgresReadQuota<'a> {
         }
         Ok((txn, decision))
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryGetLeaseState {
+    Held,
+    Consumed,
+    Released,
+}
+
+impl MemoryGetLeaseState {
+    pub const ALL: [Self; 3] = [Self::Held, Self::Consumed, Self::Released];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "HELD",
+            Self::Consumed => "CONSUMED",
+            Self::Released => "RELEASED",
+        }
+    }
+
+    fn parse(row: &sqlx::postgres::PgRow) -> Result<Self, ErrorCode> {
+        let state: String = field(row, "state")?;
+        Self::ALL
+            .into_iter()
+            .find(|item| item.as_str() == state)
+            .ok_or(ErrorCode::Internal)
+    }
+}
+
+struct ReadSlotDecision {
+    state: MemoryGetLeaseState,
+    event: Option<Uuid>,
+    transitioned: bool,
+}
+
+struct ReadSlotStatus {
+    state: MemoryGetLeaseState,
+    event: Option<Uuid>,
+    reusable: bool,
+}
+
+async fn hold_read_slot(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    binding: BindingSlot,
+    audit: Uuid,
+) -> Result<(Uuid, Duration), ErrorCode> {
+    let slot = binding.read_identity();
+    let row = sqlx::query(
+        "SELECT plan_version_id,expires_at,observed_at FROM control.hold_memory_get_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .bind(slot.lease_id)
+    .bind(slot.boot_id)
+    .bind(slot.fence)
+    .bind(slot.window_start)
+    .bind(slot.index)
+    .bind(audit)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let plan = field(&row, "plan_version_id")?;
+    let expires: OffsetDateTime = field(&row, "expires_at")?;
+    let observed: OffsetDateTime = field(&row, "observed_at")?;
+    if plan != binding.plan_version || expires != binding.expires_at() {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok((
+        plan,
+        Duration::try_from(expires - observed).map_err(|_| ErrorCode::Conflict)?,
+    ))
+}
+
+async fn finish_read_slot(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    binding: BindingSlot,
+    consume: bool,
+    audit: Uuid,
+) -> Result<ReadSlotDecision, ErrorCode> {
+    let slot = binding.read_identity();
+    let row = sqlx::query(
+        "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .bind(slot.lease_id)
+    .bind(slot.boot_id)
+    .bind(slot.fence)
+    .bind(slot.window_start)
+    .bind(slot.index)
+    .bind(consume)
+    .bind(audit)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    Ok(ReadSlotDecision {
+        state: MemoryGetLeaseState::parse(&row)?,
+        event: field(&row, "event_id")?,
+        transitioned: field(&row, "transitioned")?,
+    })
+}
+
+async fn read_slot_status(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    expected: BindingSlot,
+) -> Result<Option<ReadSlotStatus>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT state,event_id,reusable,lease_id,gateway_boot_id,fence_generation,window_start,slot
+           FROM control.read_memory_get_slot($1,$2,$3,$4,$5)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(identity.id)
+    .bind(auth.principal().0)
+    .bind(identity.authorization_epoch)
+    .bind(identity.fingerprint)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let Some(row) = row else { return Ok(None) };
+    let slot = expected.read_identity();
+    let actual: (Uuid, Uuid, i64, OffsetDateTime, i32) = (
+        field(&row, "lease_id")?,
+        field(&row, "gateway_boot_id")?,
+        field(&row, "fence_generation")?,
+        field(&row, "window_start")?,
+        field(&row, "slot")?,
+    );
+    if actual
+        != (
+            slot.lease_id,
+            slot.boot_id,
+            slot.fence,
+            slot.window_start,
+            slot.index,
+        )
+    {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(Some(ReadSlotStatus {
+        state: MemoryGetLeaseState::parse(&row)?,
+        event: field(&row, "event_id")?,
+        reusable: field(&row, "reusable")?,
+    }))
 }
 
 pub struct ReadLeaseHold {

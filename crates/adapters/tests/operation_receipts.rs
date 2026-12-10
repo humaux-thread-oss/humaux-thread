@@ -26,9 +26,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
-    audited_read_quota::PostgresReadQuota,
+    audited_read_quota::{MemoryGetLeaseState, PostgresReadQuota},
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
-    meter::{self, ChargeClass, Lease, MemoryGetLeaseState, OperationIdentity, SpendResult},
+    meter::{self, ChargeClass, Lease, OperationIdentity, SpendResult},
     operation_receipt::{self, AtomicRememberRequest},
     postgres::{RuntimeDbPool, commercial_write_quota},
     quota_repo,

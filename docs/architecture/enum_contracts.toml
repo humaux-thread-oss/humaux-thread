@@ -3,7 +3,7 @@
 # in the report's scope. The named adapter test reads the deployed pg_catalog.
 [contract."control.memory_get_lease_slots/@state"]
 migrations = ["0357_memory_get_lease_slots.sql"]
-rust = "crates/adapters/src/meter.rs::MemoryGetLeaseState::as_str"
+rust = "crates/adapters/src/audited_read_quota.rs::MemoryGetLeaseState::as_str"
 fixture = "crates/adapters/tests/operation_receipts.rs::memory_get_deployed_state_check_matches_rust"
 
 [contract."projection.stream_log/stream_log_state_check"]
