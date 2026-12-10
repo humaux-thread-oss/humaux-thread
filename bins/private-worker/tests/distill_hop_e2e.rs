@@ -4533,8 +4533,14 @@ fn g_m15_6_unset_distill_budget_never_dispatches() {
         report.attempts
     );
     assert_eq!(sends, 0, "G-M15-6: provider called with no user budget");
-    assert_eq!((report.claimed, report.completed, report.attempts), (1, 1, 0));
-    assert_eq!(writes, [0; 9], "no processing run, consumption or disclosure");
+    assert_eq!(
+        (report.claimed, report.completed, report.attempts),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        writes, [0; 9],
+        "no processing run, consumption or disclosure"
+    );
     assert_eq!((job.0.as_str(), job.1), ("DONE", 0));
     assert_eq!(outbox, ("DONE".to_owned(), None));
 }

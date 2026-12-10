@@ -1,7 +1,7 @@
 //! `private-worker::tests::support::distill_lane` — the key-free Distill harness the private-worker E2E tests share:
 //!   the R3 admission lane seed for `PRIVATE_DISTILL_TEXT`, the canned-reply `FakeProvider`, its route map and the
 //!   dispatch config.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[control.processor_models] w=[control.credentials, control.processor_models,
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[control.processor_models] w=[control.credentials, control.memory_automation_policies, control.processor_models,
 //!   control.provider_accounts, control.provider_endpoints, control.reasoning_credential_bindings,
 //!   control.reasoning_profiles, control.reasoning_route_bindings, control.reasoning_route_candidates,
 //!   control.reasoning_route_policies, ops.reasoning_account_health_observations,
@@ -183,6 +183,19 @@ pub fn dispatch_config(lease_owner: &str, lease_seconds: f64) -> DistillDispatch
     }
 }
 
+pub fn seed_owner_budget(
+    admin: &mut Client,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<u64, postgres::Error> {
+    admin.execute(
+        "INSERT INTO control.memory_automation_policies \
+             (tenant_id, user_id, max_byok_tokens_per_period) VALUES ($1, $2, 1000000) \
+         ON CONFLICT (tenant_id, user_id) DO NOTHING",
+        &[&tenant_id, &user_id],
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn seed_admission_lane(
     admin: &mut Client,
@@ -192,6 +205,7 @@ pub fn seed_admission_lane(
     label: &str,
     d: &ReasoningProviderDescriptor,
 ) {
+    seed_owner_budget(admin, tenant_id, user_id).expect("fixture owner budget");
     let endpoint_url = d.custom_endpoint.as_deref().expect("fixture endpoint");
     let request_extras = serde_json::Value::Object(d.request_extras.clone());
     let suffix = Uuid::now_v7();

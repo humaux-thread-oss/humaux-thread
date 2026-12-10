@@ -860,6 +860,7 @@ fn seed_route_binding_on(
     label: &str,
     lane: &Lane,
 ) -> Result<(Uuid, SeededRoute), postgres::Error> {
+    distill_lane::seed_owner_budget(admin, tenant_id, user_id)?;
     let route = seed_reasoning_profile(admin, tenant_id, user_id, label, lane)?;
     let policy = seed_pinned_policy(admin, tenant_id, user_id, route.profile_id)?;
     admin.execute(

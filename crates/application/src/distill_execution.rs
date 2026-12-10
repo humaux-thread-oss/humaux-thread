@@ -564,6 +564,8 @@ pub enum ReadLeg<H> {
     Unavailable,
     /// Explicit identity contract owns this Evidence.
     IdentityContract,
+    /// No positive BYOK budget was set by the domain owner.
+    SkipBudget,
     /// Temporarily refused.
     NotReady(&'static str),
 }
@@ -959,6 +961,21 @@ async fn call_loop<R: DistillPorts>(
             Ok(ReadLeg::IdentityContract) => {
                 eprintln!(
                     "humaux-private-worker: distill evidence={evidence_id} refused: identity_contract"
+                );
+                return settle_as(
+                    dispatcher,
+                    lease,
+                    Some((row, OutboxSettle::Done)),
+                    Finish::Done,
+                    None,
+                    0.0,
+                    JobOutcome::Done,
+                )
+                .await;
+            }
+            Ok(ReadLeg::SkipBudget) => {
+                eprintln!(
+                    "humaux-private-worker: distill evidence={evidence_id} outcome=SKIP_BUDGET"
                 );
                 return settle_as(
                     dispatcher,
