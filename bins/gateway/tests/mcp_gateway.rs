@@ -20735,7 +20735,7 @@ fn seed_pin_lease_provenance(handle: &mut Handle) -> Uuid {
         .expect("explicit BMO grant provenance")
         .get(0);
     txn.query_one(
-        "SELECT control.write_entitlement_snapshot(tenant_id,effective,ARRAY[$2],clock_timestamp())
+        "SELECT control.write_entitlement_snapshot(tenant_id,effective,ARRAY[$2::uuid],clock_timestamp())
            FROM control.entitlement_snapshots WHERE tenant_id=$1",
         &[&handle.tenant_id, &grant],
     )
