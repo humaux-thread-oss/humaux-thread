@@ -294,7 +294,7 @@ async fn hold_read_slot(
     .bind(audit)
     .fetch_one(&mut **txn)
     .await
-    .map_err(db_error)?;
+    .map_err(quota_repo::db_error)?;
     let plan = field(&row, "plan_version_id")?;
     let expires: OffsetDateTime = field(&row, "expires_at")?;
     let observed: OffsetDateTime = field(&row, "observed_at")?;
@@ -334,7 +334,7 @@ async fn finish_read_slot(
     .bind(audit)
     .fetch_one(&mut **txn)
     .await
-    .map_err(db_error)?;
+    .map_err(quota_repo::db_error)?;
     Ok(ReadSlotDecision {
         state: MemoryGetLeaseState::parse(&row)?,
         event: field(&row, "event_id")?,
@@ -359,7 +359,7 @@ async fn read_slot_status(
     .bind(identity.fingerprint)
     .fetch_optional(&mut **txn)
     .await
-    .map_err(db_error)?;
+    .map_err(quota_repo::db_error)?;
     let Some(row) = row else { return Ok(None) };
     let slot = expected.read_identity();
     let actual: (Uuid, Uuid, i64, OffsetDateTime, i32) = (
