@@ -938,6 +938,24 @@ fn assert_rejects_inconsistent_charge_proof(handle: &mut Handle, request: Uuid, 
     }
 }
 
+fn assert_matching_journal_receipt(handle: &mut Handle, request: Uuid, plan: Uuid) {
+    let note = handle
+        .admin
+        .query_one(
+            "SELECT r.reservation_id IS NULL, j.authorization_epoch, l.plan_version_id
+         FROM control.operation_receipts r
+         JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
+              (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
+         JOIN control.quota_leases l ON l.lease_id=j.lease_id
+         WHERE r.tenant_id=$1 AND r.request_id=$2",
+            &[&handle.tenant_id, &request],
+        )
+        .expect("receipt has exactly its journal proof");
+    assert!(note.get::<_, bool>(0));
+    assert_eq!(note.get::<_, i64>(1), 37);
+    assert_eq!(note.get::<_, Uuid>(2), plan);
+}
+
 #[test]
 fn journal_receipt_replays_both_versions_and_rolls_back() {
     run_db_fixture::<Fixture, _>("journal_receipt_replay_and_rollback", |mut handle| {
@@ -992,21 +1010,7 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
         drop(committed);
         let state = (counts(&mut handle), journal_charges(&mut handle));
         assert_eq!(state.1, (1, 1));
-        let note = handle
-            .admin
-            .query_one(
-                "SELECT r.reservation_id IS NULL, j.authorization_epoch, l.plan_version_id
-             FROM control.operation_receipts r
-             JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at) =
-                  (r.tenant_id,r.journal_event_id,r.journal_occurred_at)
-             JOIN control.quota_leases l ON l.lease_id=j.lease_id
-             WHERE r.tenant_id=$1 AND r.request_id=$2",
-                &[&handle.tenant_id, &request.request_id],
-            )
-            .expect("receipt has exactly its journal proof");
-        assert!(note.get::<_, bool>(0));
-        assert_eq!(note.get::<_, i64>(1), 37);
-        assert_eq!(note.get::<_, Uuid>(2), plan);
+        assert_matching_journal_receipt(&mut handle, request.request_id, plan);
         assert_rejects_inconsistent_charge_proof(
             &mut handle,
             request.request_id,

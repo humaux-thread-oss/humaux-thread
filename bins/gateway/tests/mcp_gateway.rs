@@ -17824,6 +17824,19 @@ fn wiring_note_production_lease_replace_checks_tokens_and_rolls_back() {
     assert_note_replace_checks_tokens_and_rolls_back(true);
 }
 
+fn note_replacement_journal_plan(handle: &mut Handle) -> (Uuid, i64) {
+    let plan = operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+    let epoch = handle
+        .admin
+        .query_one(
+            "SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("server owns the routing epoch")
+        .get::<_, i64>(0);
+    (plan, epoch)
+}
+
 fn assert_note_replace_checks_tokens_and_rolls_back(journal: bool) {
     run_db_fixture::<Fixture, _>("wiring_note_production_replace", |mut handle| {
         let write =
@@ -17832,18 +17845,7 @@ fn assert_note_replace_checks_tokens_and_rolls_back(journal: bool) {
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
         let peer = wiring_note_peer_credential(&mut handle);
         handle.seed_current_entitlement_and_window(8);
-        let proof = journal.then(|| {
-            let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
-            let epoch = handle
-                .admin
-                .query_one(
-                    "SELECT routing_revoke_epoch FROM control.tenants WHERE tenant_id=$1",
-                    &[&handle.tenant_id],
-                )
-                .expect("server owns the routing epoch")
-                .get::<_, i64>(0);
-            (plan, epoch)
-        });
+        let proof = journal.then(|| note_replacement_journal_plan(&mut handle));
         let workspace = handle.workspace_id;
         provision_stream_pair_blocking(&handle, workspace);
         let server = start_wiring_gateway(&handle);

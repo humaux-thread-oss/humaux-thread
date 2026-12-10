@@ -4062,8 +4062,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.deletion_targets`
 - reads `control.erasure_retirement_proofs`
 - reads `control.operation_receipts`
+- reads `control.recovered_usage_keys`
 - reads `control.usage_reservations`
 - reads `ops.outbox`
+- reads `ops.usage_journal`
 - executes `control.stage_scratch_retirements`
 - service `fs(retirement registry)`
 - service `PostgreSQL(owner)`
@@ -7525,6 +7527,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::knowledge_export`
 
 executed by:
@@ -8109,6 +8112,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8545,6 +8549,7 @@ executed by:
 ### `control.quota_leases`
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8870,12 +8875,14 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
 ### `control.recovered_usage_keys`
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8883,12 +8890,14 @@ read by:
 - process(humaux-consolidation-worker): `adapters::quota_repo`
 - process(humaux-gateway): `adapters::quota_repo`
 - process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 
@@ -9802,6 +9811,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11577,10 +11587,14 @@ executed by:
 ### `ops.usage_journal`
 read by:
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -24900,9 +24914,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4783` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4788` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4793` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4786` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4791` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4796` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
