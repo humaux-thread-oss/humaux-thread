@@ -11402,6 +11402,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
