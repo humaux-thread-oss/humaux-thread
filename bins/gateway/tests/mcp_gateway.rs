@@ -18023,16 +18023,25 @@ fn assert_note_replace_checks_tokens_and_rolls_back(journal: bool) {
         assert_eq!(token_consumed(&mut handle, &valid), Some(true));
         let tenant = handle.tenant_id;
         assert_eq!(confirm_token_rows(&mut handle, tenant), 3);
-        assert_note_charge_state(&mut handle, 2, 1, 1, proof);
-        if let Some((plan, _)) = proof {
-            let epoch = receipt_journal_epoch(&mut handle);
-            assert_active_receipt_journal(&mut handle, "memory.note_put", "replace", (plan, epoch));
-        } else {
-            operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
-            assert_wiring_note_replay(&confirm(&write, &valid, 13), note);
-            assert_wiring_note_state(&mut handle, 2, 1, 1);
-        }
+        assert_confirmed_note_charge(&mut handle, note, proof, || confirm(&write, &valid, 13));
     });
+}
+
+fn assert_confirmed_note_charge(
+    handle: &mut Handle,
+    note: &Value,
+    proof: Option<(Uuid, i64)>,
+    replay_after_plan: impl FnOnce() -> (u16, Value),
+) {
+    assert_note_charge_state(handle, 2, 1, 1, proof);
+    if let Some((plan, _)) = proof {
+        let epoch = receipt_journal_epoch(handle);
+        assert_active_receipt_journal(handle, "memory.note_put", "replace", (plan, epoch));
+    } else {
+        operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+        assert_wiring_note_replay(&replay_after_plan(), note);
+        assert_wiring_note_state(handle, 2, 1, 1);
+    }
 }
 
 fn enumeration_credential(handle: &mut Handle, suffix: &str) -> SyntheticServiceCredential {
