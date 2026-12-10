@@ -110,6 +110,10 @@ pub struct Handle {
 
 pub struct Fixture;
 
+pub fn pin_fixture_plan_key(tenant: Uuid) -> String {
+    format!("pin_{}", &tenant.simple().to_string()[..28])
+}
+
 fn setup_failed<T>(_: T) -> DbFixtureSkipReason {
     DbFixtureSkipReason::IsolationSetupFailed("operation receipt fixture setup failed".into())
 }
@@ -455,7 +459,7 @@ impl Drop for Handle {
             ] {
                 txn.execute(statement, &[&self.tenant_id])?;
             }
-            let pin_fixture_plan = format!("pin_lease_fixture_{}", self.tenant_id.simple());
+            let pin_fixture_plan = pin_fixture_plan_key(self.tenant_id);
             if let Some(row) = txn.query_opt(
                 "SELECT plan_id FROM control.plans WHERE plan_key=$1",
                 &[&pin_fixture_plan],

@@ -20721,7 +20721,7 @@ fn seed_pin_lease_provenance(handle: &mut Handle) -> Uuid {
          INSERT INTO control.plan_versions
            (plan_id,version,price_cents,billing_interval,entitlement_template,lease_block,valid_from)
          SELECT plan_id,1,0,'month','{}',8,clock_timestamp() FROM plan RETURNING plan_version_id",
-        &[&format!("pin_lease_fixture_{}", handle.tenant_id.simple())],
+        &[&operation_receipt_fixture::pin_fixture_plan_key(handle.tenant_id)],
     ).expect("published synthetic version").get(0);
     let grant: Uuid = txn
         .query_one(

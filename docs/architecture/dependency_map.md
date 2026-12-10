@@ -262,6 +262,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.memory_records`
 - service `PostgreSQL(any)`
 
+#### `adapters::meter`
+- executes `control.claim_quota_lease`
+- executes `control.pin_lease_plan`
+- executes `control.route_pin_charge`
+- executes `control.spend_quota_lease`
+- service `PostgreSQL(role_gateway)`
+
 #### `adapters::model_call_ledger`
 - reads `control.provider_pricing_versions`
 - reads `ops.data_disclosures`
@@ -2296,6 +2303,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.memory_records`
 - service `PostgreSQL(any)`
 
+#### `adapters::meter`
+- executes `control.claim_quota_lease`
+- executes `control.pin_lease_plan`
+- executes `control.route_pin_charge`
+- executes `control.spend_quota_lease`
+- service `PostgreSQL(role_gateway)`
+
 #### `adapters::model_call_ledger`
 - reads `control.provider_pricing_versions`
 - reads `ops.data_disclosures`
@@ -3353,6 +3367,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.memory_evidence`
 - writes `private.memory_records`
 - service `PostgreSQL(any)`
+
+#### `adapters::meter`
+- executes `control.claim_quota_lease`
+- executes `control.pin_lease_plan`
+- executes `control.route_pin_charge`
+- executes `control.spend_quota_lease`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::model_call_ledger`
 - reads `control.provider_pricing_versions`
@@ -4863,6 +4884,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.memory_records`
 - service `PostgreSQL(any)`
 
+#### `adapters::meter`
+- executes `control.claim_quota_lease`
+- executes `control.pin_lease_plan`
+- executes `control.route_pin_charge`
+- executes `control.spend_quota_lease`
+- service `PostgreSQL(role_gateway)`
+
 #### `adapters::model_call_ledger`
 - reads `control.provider_pricing_versions`
 - reads `ops.data_disclosures`
@@ -5825,6 +5853,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.memory_evidence`
 - writes `private.memory_records`
 - service `PostgreSQL(any)`
+
+#### `adapters::meter`
+- executes `control.claim_quota_lease`
+- executes `control.pin_lease_plan`
+- executes `control.route_pin_charge`
+- executes `control.spend_quota_lease`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::model_call_ledger`
 - reads `control.provider_pricing_versions`
@@ -6920,8 +6955,12 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::meter`
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.complete_scratch_erasure`
 read by:
@@ -7314,7 +7353,9 @@ written by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 
 executed by:
@@ -7338,6 +7379,7 @@ read by:
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`
@@ -8173,6 +8215,18 @@ written by:
 
 executed by:
 
+### `control.pin_lease_plan`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
+
 ### `control.plan_versions`
 read by:
 - (no process): `adapters::tests::facet_contract`
@@ -8184,7 +8238,9 @@ written by:
 - (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 
@@ -8193,6 +8249,7 @@ executed by:
 ### `control.plans`
 read by:
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 written by:
 - (no process): `adapters::tests::billing_doors`
@@ -8200,7 +8257,9 @@ written by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::plan_catalog`
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 
@@ -8473,11 +8532,13 @@ executed by:
 ### `control.quota_leases`
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 
@@ -8991,6 +9052,18 @@ executed by:
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.route_pin_charge`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
+
 ### `control.scratch_apply_identity`
 read by:
 
@@ -9146,8 +9219,12 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::meter`
 - (no process): `adapters::tests::quota_leases`
+- process(cargo-xtask): `adapters::meter`
+- process(humaux-gateway): `adapters::meter`
+- process(humaux-maintenance): `adapters::meter`
+- process(humaux-private-worker): `adapters::meter`
+- process(humaux-retrieval-worker): `adapters::meter`
 
 ### `control.stage_scratch_erasure_checkpoint`
 read by:
@@ -9709,6 +9786,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::entitlement_projector`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::entitlement_repo`
@@ -11483,12 +11561,14 @@ executed by:
 ### `ops.usage_journal`
 read by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `adapters::tests::support::operation_receipt_fixture`
 
 executed by:
 
@@ -15420,6 +15500,14 @@ written by:
 
 executed by:
 
+### `public.humaux_test_pin_fault`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_gateway`
+
 ### `public.humaux_test_restore_fault_`
 read by:
 - (no process): `gateway::tests::mcp_gateway`
@@ -16916,6 +17004,98 @@ executed by:
 - `xtask::tests::version`
 
 ## Cargo dependencies
+
+### humaux-adapters → `tokio` (normal)
+why: process-local bounded lease cache synchronization
+
+modules naming it:
+- `adapters::byok`
+- `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::meter`
+- `adapters::postgres`
+- `adapters::stream_repo`
+- `adapters::tests::artifact_intake`
+- `adapters::tests::billing_doors`
+- `adapters::tests::billing_repo`
+- `adapters::tests::billing_slot_handover`
+- `adapters::tests::byok_egress_rebinding`
+- `adapters::tests::confirm_token_retention`
+- `adapters::tests::console_session`
+- `adapters::tests::consolidate_snapshot`
+- `adapters::tests::continuity_publish`
+- `adapters::tests::contribution_authorization`
+- `adapters::tests::contribution_eligibility`
+- `adapters::tests::contribution_execution_ingress_0131`
+- `adapters::tests::contribution_reasoner`
+- `adapters::tests::contribution_repo`
+- `adapters::tests::coord_task_project`
+- `adapters::tests::coord_task_run`
+- `adapters::tests::core_never_auto`
+- `adapters::tests::cost_repo`
+- `adapters::tests::disclosure_ledger`
+- `adapters::tests::distill_dispatch_v2`
+- `adapters::tests::email_outbox`
+- `adapters::tests::entitlement_projector`
+- `adapters::tests::enumerate_scale`
+- `adapters::tests::evidence_sources`
+- `adapters::tests::evidence_sources_dedupe`
+- `adapters::tests::exact_census_project`
+- `adapters::tests::exact_completeness_eval`
+- `adapters::tests::forget_confirm`
+- `adapters::tests::forget_preview`
+- `adapters::tests::forget_repo`
+- `adapters::tests::g80_31_handoff`
+- `adapters::tests::health_snapshot`
+- `adapters::tests::ingest_ticket_expiry`
+- `adapters::tests::jobs_claim`
+- `adapters::tests::ledger_frontier`
+- `adapters::tests::login_challenge`
+- `adapters::tests::maintenance_doors`
+- `adapters::tests::mandatory_context_lane`
+- `adapters::tests::mcp_chooser_read`
+- `adapters::tests::mcp_chooser_storage`
+- `adapters::tests::memory_evidence_grounding`
+- `adapters::tests::minimax_live_smoke`
+- `adapters::tests::model_call_ledger`
+- `adapters::tests::note_put`
+- `adapters::tests::note_reads`
+- `adapters::tests::note_replace`
+- `adapters::tests::oauth_persistence`
+- `adapters::tests::operation_receipts`
+- `adapters::tests::outbox_batch_remember`
+- `adapters::tests::plan_catalog`
+- `adapters::tests::private_projection_registry`
+- `adapters::tests::processing_status`
+- `adapters::tests::project_continuity_read_0137`
+- `adapters::tests::project_rollup`
+- `adapters::tests::project_tree`
+- `adapters::tests::projection_claim`
+- `adapters::tests::projection_lag`
+- `adapters::tests::projection_worker`
+- `adapters::tests::provider_budget`
+- `adapters::tests::qdrant_contract`
+- `adapters::tests::qdrant_live`
+- `adapters::tests::quota_and_rate`
+- `adapters::tests::quota_leases`
+- `adapters::tests::reasoning_route_runtime`
+- `adapters::tests::rebuild`
+- `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_kernel`
+- `adapters::tests::request_guard`
+- `adapters::tests::retrieval_query_sources`
+- `adapters::tests::retrieve_read_your_writes`
+- `adapters::tests::scheduler_exactly_once`
+- `adapters::tests::selection_snapshot`
+- `adapters::tests::serving_repo`
+- `adapters::tests::stream_repo`
+- `adapters::tests::support::a2_fixture`
+- `adapters::tests::support::continuity_0137_fixture`
+- `adapters::tests::support::contribution_fixture`
+- `adapters::tests::support::governance_ops`
+- `adapters::tests::support::operation_receipt_fixture`
+- `adapters::tests::support::private_route`
+- `adapters::tests::visible_index_count`
+- `tests`
 
 ### humaux-adapters → `sqlx` (normal)
 why: typed per-role PG pools and runtime queries
@@ -18554,6 +18734,7 @@ why: async runtime driving pool-connect fixtures
 modules naming it:
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::meter`
 - `adapters::postgres`
 - `adapters::stream_repo`
 - `adapters::tests::artifact_intake`
