@@ -2974,7 +2974,6 @@ pub(crate) fn confirmation_note_port(pool: Arc<RuntimeDbPool>) -> Arc<dyn Confir
     pool
 }
 
-/// Assemble the existing atomic PG lifecycle implementation (§36).
 pub fn lifecycle_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
     authorization_epoch: i64,
