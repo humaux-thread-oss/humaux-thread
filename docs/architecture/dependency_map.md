@@ -17694,6 +17694,7 @@ modules naming it:
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
 - `adapters::tests::note_text_once`
+- `adapters::tests::operation_receipts`
 - `adapters::tests::phase9_exact_assessed_storage_binding`
 - `adapters::tests::phase9_independence_attestation`
 - `adapters::tests::private_projection_registry`

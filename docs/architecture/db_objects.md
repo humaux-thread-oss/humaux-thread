@@ -2395,6 +2395,22 @@ written by:
 
 executed by:
 
+### `control.guard_memory_get_lease_hold`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0356_memory_get_request_exclusion
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.identity_connections`
 - kind: table
 - owner: role_migration_owner
@@ -2893,6 +2909,22 @@ written by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
+
+executed by:
+
+### `control.memory_get_lease_hold`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0356_memory_get_request_exclusion
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 
@@ -5627,6 +5659,22 @@ executed by:
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.reject_legacy_memory_get_after_lease`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0356_memory_get_request_exclusion
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.reject_legacy_pin_after_journal`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -5773,6 +5821,22 @@ grants (runtime roles):
 foreign keys (outgoing):
 - fk: repository_id -> control.repositories (NOT NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
+
+read by:
+
+written by:
+
+executed by:
+
+### `control.require_memory_get_lease_hold`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0356_memory_get_request_exclusion
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
 
 read by:
 
