@@ -1,4 +1,4 @@
-//! `adapters::memory_governance_repo::governance_meter` — commercial lease adapter for direct lifecycle writes.
+//! `adapters::postgres::governance_meter` — commercial lease adapter for direct lifecycle writes.
 //! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[adapters::memory_governance_repo, adapters::meter, adapters::quota_reservation_port, domain::error, domain::identity]
 //! Called-by: [adapters::memory_governance_repo, gateway::bootstrap, tests]
 //! Invariants: [spend and cold claim join the supplied transaction; the lifecycle caller publishes committed capacity]
