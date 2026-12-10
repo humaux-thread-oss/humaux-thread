@@ -1020,8 +1020,10 @@ pub async fn confirm_candidate_atomically(
     // Token first (same as correct/restore): a replayed/expired/misbound token is Conflict.
     confirm_token_repo::consume_in_txn(&mut txn, auth, &request.claim).await?;
 
+    let mut detached = pool.pool().begin().await.map_err(candidate_db_error)?;
+    confirm_token_repo::set_write_authorization_local(&mut detached, auth).await?;
     let charge = charge_candidate_in_txn(
-        &mut txn,
+        &mut detached,
         auth,
         request.lease_authorization_epoch,
         request.request_id,
@@ -1030,6 +1032,7 @@ pub async fn confirm_candidate_atomically(
         request.reservation_ttl,
     )
     .await?;
+    detached.commit().await.map_err(candidate_db_error)?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
@@ -1328,8 +1331,10 @@ pub async fn reject_candidate_atomically(
     }
 
     confirm_token_repo::consume_in_txn(&mut txn, auth, &request.claim).await?;
+    let mut detached = pool.pool().begin().await.map_err(candidate_db_error)?;
+    confirm_token_repo::set_write_authorization_local(&mut detached, auth).await?;
     let charge = charge_candidate_in_txn(
-        &mut txn,
+        &mut detached,
         auth,
         request.lease_authorization_epoch,
         request.request_id,
@@ -1338,6 +1343,7 @@ pub async fn reject_candidate_atomically(
         request.reservation_ttl,
     )
     .await?;
+    detached.commit().await.map_err(candidate_db_error)?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
