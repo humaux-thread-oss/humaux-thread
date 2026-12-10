@@ -1,0 +1,21 @@
+migration_id = "0353_confirmed_candidate_lease_replay"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.binding_lease_plan(uuid,uuid)') IS NOT NULL
+   AND EXISTS (
+     SELECT FROM pg_trigger WHERE tgrelid = 'control.usage_reservations'::regclass
+       AND tgname = 'reject_legacy_pin_after_journal' AND NOT tgisinternal
+   ) AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+     SELECT FROM pg_trigger WHERE tgrelid = 'control.usage_reservations'::regclass
+       AND tgname = 'reject_legacy_pin_after_journal' AND NOT tgisinternal
+       AND pg_get_triggerdef(oid) LIKE '%memory.pin%memory.unpin%memory.bind%memory.unbind%memory.confirm%memory.reject%'
+   ) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Restore the prior gateway candidate decision callers while retaining the legacy insert guard and settlement for outstanding leases."
+backup_restore_requirement = "Preserve the journal, reservations and recovered request keys when restoring either gateway version."

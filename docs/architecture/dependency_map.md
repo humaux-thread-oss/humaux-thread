@@ -15501,6 +15501,14 @@ written by:
 executed by:
 - (no process): `gateway::tests::mcp_gateway`
 
+### `public.humaux_candidate_meter_fault`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_gateway`
+
 ### `public.humaux_test_membership_fault_`
 read by:
 - (no process): `adapters::tests::membership_lifecycle`
