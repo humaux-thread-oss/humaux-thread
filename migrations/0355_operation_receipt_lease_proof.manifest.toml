@@ -1,0 +1,26 @@
+migration_id = "0355_operation_receipt_lease_proof"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('ops.usage_journal') IS NOT NULL
+   AND to_regprocedure('control.binding_lease_plan(uuid,uuid)') IS NOT NULL
+   AND to_regprocedure('control.stage_scratch_retirements(jsonb,jsonb)') IS NOT NULL
+   AND EXISTS (SELECT FROM pg_constraint
+       WHERE conrelid='control.operation_receipts'::regclass
+         AND conname='operation_receipts_tenant_id_request_id_fkey') AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (SELECT FROM pg_constraint
+         WHERE conrelid='control.operation_receipts'::regclass AND conname='operation_receipt_charge_source')
+   AND EXISTS (SELECT FROM pg_constraint
+         WHERE conrelid='control.erasure_retirement_proofs'::regclass AND conname='erasure_retirement_charge_source')
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='control.operation_receipts'::regclass
+         AND tgname='operation_receipt_journal_integrity' AND NOT tgisinternal)
+   AND NOT has_table_privilege('role_gateway','ops.usage_journal','SELECT,INSERT,UPDATE,DELETE')
+   AND NOT has_function_privilege('role_gateway','control.check_operation_receipt_journal()','EXECUTE')
+   AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Restore the prior gateway receipt callers and preserve already committed journal-backed receipts, retired keys and recovery proofs."
+backup_restore_requirement = "Preserve recovery proof and both retired key identities. Journal leaf retention keeps independent retirement proof and may only remove verified settled accounting."
