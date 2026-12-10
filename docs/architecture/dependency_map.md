@@ -48,6 +48,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::consolidate_repo`
+- reads `control.memory_automation_policies`
 - writes `control.private_reasoning_domains`
 - writes `control.tenants`
 - writes `ops.jobs`
@@ -2026,6 +2027,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::consolidate_repo`
+- reads `control.memory_automation_policies`
 - writes `control.private_reasoning_domains`
 - writes `control.tenants`
 - writes `ops.jobs`
@@ -3096,6 +3098,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::consolidate_repo`
+- reads `control.memory_automation_policies`
 - writes `control.private_reasoning_domains`
 - writes `control.tenants`
 - writes `ops.jobs`
@@ -4645,6 +4648,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::consolidate_repo`
+- reads `control.memory_automation_policies`
 - writes `control.private_reasoning_domains`
 - writes `control.tenants`
 - writes `ops.jobs`
@@ -5613,6 +5617,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::consolidate_repo`
+- reads `control.memory_automation_policies`
 - writes `control.private_reasoning_domains`
 - writes `control.tenants`
 - writes `ops.jobs`
@@ -7669,9 +7674,15 @@ executed by:
 
 ### `control.memory_automation_policies`
 read by:
+- process(cargo-xtask): `adapters::consolidate_repo`
+- process(humaux-gateway): `adapters::consolidate_repo`
+- process(humaux-maintenance): `adapters::consolidate_repo`
+- process(humaux-private-worker): `adapters::consolidate_repo`
+- process(humaux-retrieval-worker): `adapters::consolidate_repo`
 
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
@@ -10208,6 +10219,7 @@ read by:
 - (no process): `adapters::tests::minimax_live_smoke`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::model_call_ledger`
@@ -10706,6 +10718,7 @@ read by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
