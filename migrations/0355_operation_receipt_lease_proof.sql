@@ -35,8 +35,8 @@ DECLARE
   j ops.usage_journal%ROWTYPE;
 BEGIN
   IF NEW.journal_event_id IS NULL THEN
-    IF EXISTS (SELECT FROM ops.usage_journal j
-         WHERE (j.tenant_id,j.operation_id)=(NEW.tenant_id,NEW.request_id)) THEN
+    IF EXISTS (SELECT FROM ops.usage_journal existing
+         WHERE (existing.tenant_id,existing.operation_id)=(NEW.tenant_id,NEW.request_id)) THEN
       RAISE EXCEPTION 'receipt has two charge sources' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
@@ -573,6 +573,15 @@ DECLARE
   j ops.usage_journal%ROWTYPE;
 BEGIN
   IF p.reservation_id IS NOT NULL THEN
+    IF EXISTS (SELECT FROM ops.usage_journal j
+        WHERE (j.tenant_id,j.operation_id)=(p.tenant_id,p.request_id))
+      OR EXISTS (SELECT FROM control.operation_receipts r
+        WHERE r.journal_event_id IS NOT NULL AND r.tenant_id=p.tenant_id
+          AND (r.request_id=p.request_id OR
+            (r.principal_id,r.scope_kind,r.scope_id,r.operation,r.idempotency_key)=
+            (p.principal_id,p.scope_kind,p.scope_id,p.operation,p.idempotency_key))) THEN
+      RAISE EXCEPTION 'ERASURE_RETIREMENT_SETTLEMENT_UNPROVED' USING ERRCODE='23514';
+    END IF;
     PERFORM private.reconcile_legacy_erasure_retirement(p,p_record);
     RETURN;
   END IF;

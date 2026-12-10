@@ -3,7 +3,7 @@
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[ops.outbox, private.events, private.evidence_objects, projection.stream_log]];
-//!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::quota_repo, adapters::remember,
+//!   env=[]; modules=[adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember,
 //!   adapters::tests::support::operation_receipt_fixture, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
 //! Called-by: [cargo-test]
@@ -898,6 +898,45 @@ fn lease_receipt_write(
     ))
 }
 
+fn assert_rejects_inconsistent_charge_proof(handle: &mut Handle, request: Uuid, old_request: Uuid) {
+    let old_charge: Uuid = handle.admin.query_one(
+        "SELECT reservation_id FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+        &[&handle.tenant_id, &old_request],
+    ).expect("fixture old receipt has a consumed reservation").get(0);
+    let event: Uuid = handle.admin.query_one(
+        "SELECT journal_event_id FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+        &[&handle.tenant_id, &request],
+    ).expect("fixture new receipt has a journal charge").get(0);
+    for (reservation, journal) in [(Some(old_charge), event), (None, Uuid::new_v4())] {
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("fixture attempts a receipt proof");
+        txn.batch_execute("SET LOCAL ROLE role_gateway")
+            .expect("use the runtime role");
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+            &[&handle.tenant_id.to_string(), &handle.user_id.to_string()],
+        )
+        .unwrap();
+        let err=txn.execute(
+            "INSERT INTO control.operation_receipts
+              (tenant_id,principal_id,operation,idempotency_key,request_fingerprint,user_id,workspace_id,
+               request_id,reservation_id,evidence_id,scope_kind,scope_id,domain,projection_kind,
+               projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,journal_event_id)
+             SELECT tenant_id,principal_id,operation,'wrong-proof',request_fingerprint,user_id,workspace_id,
+               request_id,$3,evidence_id,scope_kind,scope_id,domain,projection_kind,
+               projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,$4
+               FROM control.operation_receipts WHERE tenant_id=$1 AND request_id=$2",
+            &[&handle.tenant_id,&request,&reservation,&journal],
+        ).expect_err("ambiguous and mismatched charge proofs must fail");
+        assert_eq!(
+            err.code(),
+            Some(&postgres::error::SqlState::CHECK_VIOLATION)
+        );
+    }
+}
+
 #[test]
 fn journal_receipt_replays_both_versions_and_rolls_back() {
     run_db_fixture::<Fixture, _>("journal_receipt_replay_and_rollback", |mut handle| {
@@ -967,6 +1006,11 @@ fn journal_receipt_replays_both_versions_and_rolls_back() {
         assert!(note.get::<_, bool>(0));
         assert_eq!(note.get::<_, i64>(1), 37);
         assert_eq!(note.get::<_, Uuid>(2), plan);
+        assert_rejects_inconsistent_charge_proof(
+            &mut handle,
+            request.request_id,
+            legacy_request.request_id,
+        );
 
         assert!(
             matches!(

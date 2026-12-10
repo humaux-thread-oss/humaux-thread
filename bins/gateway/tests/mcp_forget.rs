@@ -3870,7 +3870,7 @@ fn assert_retired_journal_receipt(h: &mut Handle, event: Uuid, request: Uuid) {
                 j.request_fingerprint IS NULL,
                 (j.occurred_at,j.window_start)=(p.finished_at,p.window_start),
                 p.units=1 AND p.reservation_id IS NULL,
-                (a.action,a.result,a.request_id)=('REQUEST_FINGERPRINT_RETIRED','OK',$2::text),
+                (a.action,a.result,a.request_id)=('REQUEST_FINGERPRINT_RETIRED','OK',$2::uuid::text),
                 p.deletion_request=$2
            FROM control.operation_receipts r
            JOIN ops.usage_journal j ON (j.tenant_id,j.event_id,j.occurred_at)=
