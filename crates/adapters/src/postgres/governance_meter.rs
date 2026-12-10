@@ -10,6 +10,7 @@ use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
 use uuid::Uuid;
 
 use super::{LifecycleMeter, LifecycleQuota};
+use crate::postgres::RuntimeDbPool;
 use crate::{
     meter::{self, CandidateLeaseSpend, OperationIdentity},
     quota_reservation_port::{QuotaReservationPort, QuotaTransaction, ReservedQuota},
@@ -29,7 +30,21 @@ impl LifecycleMeter for CommercialLifecycleMeter {
             legacy,
             authorization_epoch,
             spend: OnceLock::new(),
+            detached_pool: None,
         })
+    }
+}
+
+pub fn detached_governance_quota_for_mutation<'a>(
+    pool: &'a RuntimeDbPool,
+    legacy: &'a dyn QuotaReservationPort,
+    authorization_epoch: i64,
+) -> impl QuotaReservationPort + 'a {
+    ConfirmedLifecycleQuota {
+        legacy,
+        authorization_epoch,
+        spend: OnceLock::new(),
+        detached_pool: Some(pool),
     }
 }
 
@@ -37,6 +52,7 @@ struct ConfirmedLifecycleQuota<'a> {
     legacy: &'a dyn QuotaReservationPort,
     authorization_epoch: i64,
     spend: OnceLock<CandidateLeaseSpend>,
+    detached_pool: Option<&'a RuntimeDbPool>,
 }
 
 impl LifecycleQuota for ConfirmedLifecycleQuota<'_> {
@@ -67,7 +83,16 @@ impl QuotaReservationPort for ConfirmedLifecycleQuota<'_> {
             fingerprint,
             authorization_epoch: self.authorization_epoch,
         };
-        if let Some(charge) = meter::spend_candidate_in_txn(txn, auth, identity, ttl).await? {
+        let charge = if let Some(pool) = self.detached_pool {
+            let mut detached = pool.pool().begin().await.map_err(crate::quota_repo::db_error)?;
+            crate::confirm_token_repo::set_authorization_local(&mut detached, auth).await?;
+            let charge = meter::spend_candidate_in_txn(&mut detached, auth, identity, ttl).await?;
+            detached.commit().await.map_err(crate::quota_repo::db_error)?;
+            charge
+        } else {
+            meter::spend_candidate_in_txn(txn, auth, identity, ttl).await?
+        };
+        if let Some(charge) = charge {
             let charged = JournaledLifecycle {
                 operation_id: request_id,
                 expires_at: charge.expires_at,
