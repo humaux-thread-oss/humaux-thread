@@ -26,12 +26,18 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 use tokio::time::{Instant, timeout, timeout_at};
 
 /// Request-scoped access to the existing runtime pool.
-pub struct PostgresReadQuota<'a>(&'a RuntimeDbPool);
+pub struct PostgresReadQuota<'a> {
+    pool: &'a RuntimeDbPool,
+    use_memory_get_leases: bool,
+}
 
 impl<'a> PostgresReadQuota<'a> {
     /// Wire the runtime pool at bootstrap.
-    pub fn new(pool: &'a RuntimeDbPool) -> Self {
-        Self(pool)
+    pub fn new(pool: &'a RuntimeDbPool, use_memory_get_leases: bool) -> Self {
+        Self {
+            pool,
+            use_memory_get_leases,
+        }
     }
 
     /// Reserve on the projected plan. An unprojected legacy window stays on its existing path.
@@ -55,7 +61,7 @@ impl<'a> PostgresReadQuota<'a> {
             return Err(ErrorCode::InvalidInput);
         }
         let deadline = Instant::now() + request.timeout;
-        let binding = timeout_at(deadline, meter::read_slot(self.0, auth, id, request.ttl))
+        let binding = timeout_at(deadline, meter::read_slot(self.pool, auth, id, request.ttl))
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)??;
         let Some(binding) = binding else {
@@ -85,7 +91,7 @@ impl<'a> PostgresReadQuota<'a> {
         binding: BindingSlot,
     ) -> Result<(Transaction<'_, Postgres>, ReadLeaseHold), ErrorCode> {
         // dep: PostgreSQL(role_gateway) — the held slot and its RESERVED audit share one commit.
-        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
         quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
         let identity = OperationIdentity {
             id,
@@ -121,7 +127,7 @@ impl<'a> PostgresReadQuota<'a> {
     ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
         timeout(duration, async {
             // dep: PostgreSQL(role_gateway) — a fresh transaction waits for the original request decision.
-            let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+            let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
             quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0))
                 .await?;
             let status = read_slot_status(&mut txn, auth, hold.identity(), hold.binding).await?;
@@ -181,7 +187,7 @@ impl<'a> PostgresReadQuota<'a> {
         finish_now: bool,
     ) -> Result<(Transaction<'_, Postgres>, ReadSlotDecision), ErrorCode> {
         // dep: PostgreSQL(role_gateway) — settlement, journal and quota audit must share one commit.
-        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
         quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
         let mut quota_audit = audit.clone();
         quota_audit.event_id = AuditEventId::new();
@@ -420,13 +426,30 @@ impl ReservationLease for QuotaReservation {
     }
 }
 
+pub enum PostgresReadReservation {
+    Legacy(QuotaReservation),
+    Leased {
+        hold: ReadLeaseHold,
+        valid_for: Duration,
+    },
+}
+
+impl ReservationLease for PostgresReadReservation {
+    fn valid_for(&self) -> Duration {
+        match self {
+            Self::Legacy(reservation) => reservation.valid_for(),
+            Self::Leased { valid_for, .. } => *valid_for,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl ReadQuotaStore for PostgresReadQuota<'_> {
     type Audit = AuditEvent;
-    type Reservation = QuotaReservation;
+    type Reservation = PostgresReadReservation;
 
     async fn policy_facts(&self, auth: &AuthorizationScope) -> Result<QuotaPolicyFacts, ErrorCode> {
-        let facts = request_guard_repo::read_effective_entitlements(self.0, auth).await?;
+        let facts = request_guard_repo::read_effective_entitlements(self.pool, auth).await?;
         Ok(QuotaPolicyFacts {
             effective: facts.effective,
             computed_at: facts.computed_at,
@@ -439,11 +462,20 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
         auth: &AuthorizationScope,
         request: ReadReservationRequest<'_>,
         audit: &AuditEvent,
-    ) -> Result<QuotaReservation, ErrorCode> {
+    ) -> Result<PostgresReadReservation, ErrorCode> {
+        if self.use_memory_get_leases
+            && request.operation == "memory.get"
+            && let Some(hold) = self.reserve_memory_get(auth, &request, audit).await?
+        {
+            return Ok(PostgresReadReservation::Leased {
+                valid_for: hold.valid_for(),
+                hold,
+            });
+        }
         timeout(
             request.timeout,
             reserve_read_with_audit(
-                self.0,
+                self.pool,
                 auth,
                 request.operation,
                 request.fingerprint,
@@ -453,19 +485,29 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?
+        .map(PostgresReadReservation::Legacy)
     }
 
     async fn settle(
         &self,
         auth: &AuthorizationScope,
-        reservation: Option<&QuotaReservation>,
+        reservation: Option<&PostgresReadReservation>,
         consume: bool,
         audit: &AuditEvent,
         duration: Duration,
     ) -> Result<bool, ErrorCode> {
+        let reservation = match reservation {
+            Some(PostgresReadReservation::Leased { hold, .. }) => {
+                return self
+                    .settle_memory_get(auth, hold, consume, audit, duration)
+                    .await;
+            }
+            Some(PostgresReadReservation::Legacy(reservation)) => Some(reservation),
+            None => None,
+        };
         timeout(
             duration,
-            settle_read_with_audit(self.0, auth, reservation, consume, audit),
+            settle_read_with_audit(self.pool, auth, reservation, consume, audit),
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?

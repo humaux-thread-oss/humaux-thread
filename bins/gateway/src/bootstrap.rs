@@ -2906,11 +2906,15 @@ impl GuardCredentials for GuardPersistence {
 }
 
 /// Opaque lease wrapping the PG reservation so the guard can use the quota port.
-pub(crate) struct GuardReservation(humaux_adapters::quota_repo::QuotaReservation);
+pub(crate) struct GuardReservation(humaux_adapters::audited_read_quota::PostgresReadReservation);
 
 impl ReservationLease for GuardReservation {
     fn valid_for(&self) -> Duration {
-        self.0.valid_for()
+        use humaux_adapters::audited_read_quota::PostgresReadReservation;
+        match &self.0 {
+            PostgresReadReservation::Legacy(reservation) => reservation.valid_for(),
+            PostgresReadReservation::Leased { valid_for, .. } => *valid_for,
+        }
     }
 }
 
@@ -2920,7 +2924,7 @@ impl ReadQuotaStore for GuardPersistence {
     type Reservation = GuardReservation;
 
     async fn policy_facts(&self, auth: &AuthorizationScope) -> Result<QuotaPolicyFacts, ErrorCode> {
-        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
+        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0, false)
             .policy_facts(auth)
             .await
     }
@@ -2931,7 +2935,7 @@ impl ReadQuotaStore for GuardPersistence {
         request: humaux_application::read_quota::ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<GuardReservation, ErrorCode> {
-        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
+        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0, false)
             .reserve(auth, request, audit)
             .await
             .map(GuardReservation)
@@ -2945,14 +2949,9 @@ impl ReadQuotaStore for GuardPersistence {
         audit: &AuditEvent,
         timeout: Duration,
     ) -> Result<bool, ErrorCode> {
-        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0)
-            .settle(
-                auth,
-                reservation.map(|reservation| &reservation.0),
-                consume,
-                audit,
-                timeout,
-            )
+        let reservation = reservation.map(|reservation| &reservation.0);
+        humaux_adapters::audited_read_quota::PostgresReadQuota::new(&self.0, false)
+            .settle(auth, reservation, consume, audit, timeout)
             .await
     }
 }
