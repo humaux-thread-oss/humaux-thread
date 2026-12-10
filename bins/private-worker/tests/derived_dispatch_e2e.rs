@@ -1,9 +1,9 @@
 //! `private-worker::tests::derived_dispatch_e2e` — ADR-0036 / ADR-0058 acceptance, distill side: the cross-tenant,
 //!   slot-bounded, tenant-fair dispatcher behind `humaux-private-worker --distill-once` / `--distill-serve`.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, tokio,
-//!   uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.distill_calls, ops.distill_tenant_scheduler, ops.model_call_ledger,
+//!   uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosures, ops.distill_calls, ops.distill_tenant_scheduler, ops.model_call_ledger,
 //!   ops.provider_arbiters, ops.provider_slots, private.memory_affects, private.memory_records, private.processing_runs]
-//!   w=[control.credentials, control.memberships, control.private_reasoning_domains, control.processor_models,
+//!   w=[control.credentials, control.memberships, control.memory_automation_policies, control.private_reasoning_domains, control.processor_models,
 //!   control.provider_accounts, control.provider_endpoints, control.reasoning_credential_bindings,
 //!   control.reasoning_profiles, control.reasoning_route_bindings, control.reasoning_route_candidates,
 //!   control.reasoning_route_policies, control.tenants, control.users, ops.jobs, ops.outbox, ops.provider_slots,
@@ -1768,6 +1768,52 @@ fn ledger_rows(handle: &mut Handle, tenant_id: Uuid) -> i64 {
         )
         .expect("ledger count")
         .get(0)
+}
+
+#[test]
+fn g_m15_6_unset_distill_budget_never_dispatches() {
+    run(
+        "g_m15_6_unset_distill_budget_never_dispatches",
+        |mut handle| {
+            let tenant = handle.tenants[0].tenant_id;
+            handle.admin.execute(
+            "INSERT INTO control.memory_automation_policies (tenant_id, user_id) VALUES ($1, $2) \
+             ON CONFLICT (tenant_id, user_id) DO UPDATE SET max_byok_tokens_per_period = NULL",
+            &[&tenant, &handle.user_id],
+        ).expect("unset the fixture owner's budget");
+
+            let evidence = accept_evidence(&mut handle, 0);
+            let job = handle.job_of(evidence);
+            let provider = StubProvider::one_memory(Duration::ZERO);
+            let report = handle.pass(&provider, &dispatch_config("m15-7-unset-budget", 60.0));
+            let sends = provider.calls();
+            let calls = handle.calls_of(job);
+            let ledger = ledger_rows(&mut handle, tenant);
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT (SELECT count(*) FROM private.processing_runs WHERE evidence_id = $1), \
+                    (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id = $2)",
+                    &[&evidence, &tenant],
+                )
+                .expect("query processing and disclosure writes");
+            let runs: i64 = row.get(0);
+            let disclosures: i64 = row.get(1);
+            let (status, attempt, ..) = handle.job(job);
+            let outbox = handle.outbox_status(evidence);
+            println!(
+                "G-M15-6 sends={sends} attempts={attempt} calls={calls} ledger={ledger} \
+             processing_runs={runs} disclosures={disclosures} job={status} outbox={outbox}"
+            );
+            assert_eq!(sends, 0, "G-M15-6: provider called with no user budget");
+            assert_eq!(
+                (report.claimed, report.completed, report.attempts),
+                (1, 1, 0)
+            );
+            assert_eq!((attempt, calls, ledger, runs, disclosures), (0, 0, 0, 0, 0));
+            assert_eq!((status.as_str(), outbox.as_str()), ("DONE", "DONE"));
+        },
+    );
 }
 
 /// T17 (card 33 T25, ADR-0060 D-B step 1) — tenant A's route names a credential reference the
