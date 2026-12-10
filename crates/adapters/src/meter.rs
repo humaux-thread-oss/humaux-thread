@@ -1,10 +1,17 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
 //! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
-//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::postgres::governance_meter, tests]
+//! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo, adapters::postgres::governance_meter, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
-use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
 use time::OffsetDateTime;
@@ -77,12 +84,31 @@ impl CachedLease {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct BindingSlot {
-    plan_version: Uuid,
+    pub(crate) plan_version: Uuid,
     slot: Slot,
 }
 
+pub(crate) struct ReadSlotIdentity {
+    pub(crate) lease_id: Uuid,
+    pub(crate) boot_id: Uuid,
+    pub(crate) fence: i64,
+    pub(crate) window_start: OffsetDateTime,
+    pub(crate) index: i32,
+}
+
 impl BindingSlot {
+    pub(crate) fn read_identity(self) -> ReadSlotIdentity {
+        ReadSlotIdentity {
+            lease_id: self.slot.lease.id,
+            boot_id: self.slot.lease.boot,
+            fence: self.slot.lease.fence,
+            window_start: self.slot.lease.window_start,
+            index: self.slot.index,
+        }
+    }
+
     pub(crate) fn expires_at(&self) -> OffsetDateTime {
         self.slot.lease.expires_at
     }
@@ -91,11 +117,13 @@ impl BindingSlot {
 struct LeaseCache {
     boot: Uuid,
     tenants: [Mutex<HashMap<Uuid, CachedLease>>; CACHE_SHARDS],
+    released_reads: [Mutex<Vec<(Uuid, BindingSlot)>>; CACHE_SHARDS],
 }
 
 static BINDING_LEASES: LazyLock<LeaseCache> = LazyLock::new(|| LeaseCache {
     boot: Uuid::now_v7(),
     tenants: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+    released_reads: std::array::from_fn(|_| Mutex::new(Vec::new())),
 });
 
 /// Fetch the owner-projected lease terms only for a fresh operation. Historical plans
@@ -106,13 +134,67 @@ pub(crate) async fn binding_slot(
     request_id: Uuid,
     ttl: Duration,
 ) -> Result<Option<BindingSlot>, ErrorCode> {
+    let Some(terms) = projected_lease_terms(pool, auth, request_id).await? else {
+        return Ok(None);
+    };
+    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+}
+
+pub(crate) async fn read_slot(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    ttl: Duration,
+) -> Result<Option<BindingSlot>, ErrorCode> {
+    let Some(terms) = projected_lease_terms(pool, auth, request_id).await? else {
+        return Ok(None);
+    };
+    let tenant = auth.tenant_id().0;
+    {
+        let mut released = BINDING_LEASES.released_reads[lease_shard(tenant)]
+            .lock()
+            .await;
+        released.retain(|(_, binding)| binding.expires_at() > terms.observed_at);
+        if let Some(index) = released.iter().position(|(id, binding)| {
+            *id == tenant
+                && binding.plan_version == terms.plan_version
+                && binding.slot.lease.window_start == terms.window_start
+        }) {
+            return Ok(Some(released.swap_remove(index).1));
+        }
+    }
+    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+}
+
+pub(crate) async fn return_read_slot(
+    auth: &AuthorizationScope,
+    binding: BindingSlot,
+    returned: &AtomicBool,
+) {
+    let tenant = auth.tenant_id().0;
+    let mut released = BINDING_LEASES.released_reads[lease_shard(tenant)]
+        .lock()
+        .await;
+    if !returned.swap(true, Ordering::Relaxed) {
+        released.push((tenant, binding));
+    }
+}
+
+fn lease_shard(tenant: Uuid) -> usize {
+    (tenant.as_u128() % CACHE_SHARDS as u128) as usize
+}
+
+async fn projected_lease_terms(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+) -> Result<Option<LeaseTerms>, ErrorCode> {
     // dep: PostgreSQL(role_gateway) — projected facts for the already-issued window.
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
     let terms = lease_terms(&mut txn, auth, request_id).await?;
     txn.commit().await.map_err(db_error)?;
-    let Some(terms) = terms else { return Ok(None) };
-    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+    Ok(terms)
 }
 
 async fn lease_terms(
@@ -141,7 +223,7 @@ async fn lease_terms(
 
 impl LeaseCache {
     fn shard(&self, tenant: Uuid) -> &Mutex<HashMap<Uuid, CachedLease>> {
-        &self.tenants[(tenant.as_u128() % CACHE_SHARDS as u128) as usize]
+        &self.tenants[lease_shard(tenant)]
     }
 
     async fn slot(
