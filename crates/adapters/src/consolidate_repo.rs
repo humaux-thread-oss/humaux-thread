@@ -1,6 +1,6 @@
 //! `adapters::consolidate_repo` — §11.6/§11.7 Private Memory Consolidation SQL, through [`ConsolidationDbPool`] only.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[private.memory_consolidation_runs] w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.context_bindings, private.events, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidation_reasoner, adapters::derived_job_lease, adapters::memory_governance_repo, adapters::memory_repo, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::consolidate, application::consolidation_execution, domain::authority, domain::consolidate, domain::error, domain::ids, domain::ticket_family, projection::stream]
-//! Called-by: [adapters::consolidation_reasoner, adapters::distill_reasoner, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[control.memory_automation_policies, private.memory_consolidation_runs] w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.context_bindings, private.events, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidation_reasoner, adapters::derived_job_lease, adapters::memory_governance_repo, adapters::memory_repo, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::consolidate, application::consolidation_execution, domain::authority, domain::consolidate, domain::error, domain::ids, domain::ticket_family, projection::stream]
+//! Called-by: [adapters::consolidation_reasoner, adapters::distill_reasoner, adapters::distill_repo, tests]
 //! Invariants: [input selection and materialization happen in ONE REPEATABLE READ READ WRITE transaction (§11.7), so
 //!   no concurrent insert can leak into a run; a lost lease is LostRace and an unknown source UnknownSource, never a
 //!   partial publish; the rollup ticket lands on the source memory's home stream (ADR-0057 D-M)]
@@ -18,7 +18,9 @@ use humaux_application::consolidate::{
     ReasoningRouteBindingVersion, RollupAuthorityViolation, SourceAuthority,
     validate_rollup_before_publish,
 };
-use humaux_application::consolidation_execution::{ConsolidationStore, RollupParts, RollupWire};
+use humaux_application::consolidation_execution::{
+    ConsolidationDispatchRoute, ConsolidationStore, RollupParts, RollupWire, RunOnceError,
+};
 pub use humaux_application::consolidation_execution::{MaterializedInput, PublishOutcome};
 use humaux_domain::authority::{AuthorityClass, EvidenceId, MemoryId};
 use humaux_domain::consolidate::{AutoMutableMemoryId, ClassifiedMemoryId, classify};
@@ -116,30 +118,68 @@ async fn set_tenant_local(
     Ok(())
 }
 
-/// ADR-0036: resolve the binding per tenant and reasoning domain through the narrow SECURITY DEFINER function (0147/0164).
+/// §11.5.1 checks the policy under the verified reasoning-domain owner's RLS identity.
+pub(crate) async fn owner_has_byok_budget(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    owner_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+    )
+    .bind(tenant_id.to_string())
+    .bind(owner_user_id.to_string())
+    .execute(&mut **txn)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM control.memory_automation_policies \
+         WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0)",
+    )
+    .bind(tenant_id)
+    .bind(owner_user_id)
+    .fetch_one(&mut **txn)
+    .await
+}
+
+/// ADR-0036 binding lookup with the domain owner's §11.5.1 policy check.
 pub async fn resolve_consolidate_binding(
     pool: &ConsolidationDbPool,
     tenant_id: Uuid,
     reasoning_domain_id: Uuid,
-) -> Result<Option<(ReasoningRouteBindingId, ReasoningRouteBindingVersion)>, ConsolidateRepoError> {
+) -> Result<ConsolidationDispatchRoute, RunOnceError<ConsolidateRepoError>> {
+    let db = |error| RunOnceError::Repo(ConsolidateRepoError::Db(error));
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-    let mut txn = pool.pool().begin().await?;
-    set_tenant_local(&mut txn, tenant_id).await?;
+    let mut txn = pool.pool().begin().await.map_err(db)?;
+    set_tenant_local(&mut txn, tenant_id)
+        .await
+        .map_err(RunOnceError::Repo)?;
     let row = sqlx::query(
         "SELECT binding_id, binding_version \
          FROM control.current_reasoning_route_binding($1, 'PRIVATE_CONSOLIDATE')",
     )
     .bind(reasoning_domain_id)
     .fetch_optional(&mut *txn)
-    .await?;
-    txn.commit().await?;
-    row.map(|row| {
-        Ok((
-            ReasoningRouteBindingId(row.try_get("binding_id")?),
-            ReasoningRouteBindingVersion(row.try_get("binding_version")?),
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        txn.commit().await.map_err(db)?;
+        return Ok(ConsolidationDispatchRoute::Missing);
+    };
+    let owner =
+        crate::consolidation_reasoner::domain_owner(&mut txn, tenant_id, reasoning_domain_id)
+            .await?;
+    let has_budget = owner_has_byok_budget(&mut txn, tenant_id, owner)
+        .await
+        .map_err(db)?;
+    txn.commit().await.map_err(db)?;
+    if has_budget {
+        Ok(ConsolidationDispatchRoute::Bound(
+            ReasoningRouteBindingId(row.try_get("binding_id").map_err(db)?),
+            ReasoningRouteBindingVersion(row.try_get("binding_version").map_err(db)?),
         ))
-    })
-    .transpose()
+    } else {
+        Ok(ConsolidationDispatchRoute::SkipBudget)
+    }
 }
 
 /// §11.7: hash mutable input fields separately from `updated_at`, which is the input version.
@@ -719,7 +759,7 @@ impl ConsolidationStore for ConsolidationDbPool {
         &self,
         tenant_id: Uuid,
         domain_id: Uuid,
-    ) -> Result<Option<(ReasoningRouteBindingId, ReasoningRouteBindingVersion)>, Self::Error> {
+    ) -> Result<ConsolidationDispatchRoute, RunOnceError<Self::Error>> {
         resolve_consolidate_binding(self, tenant_id, domain_id).await
     }
 
