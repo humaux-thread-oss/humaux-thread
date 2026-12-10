@@ -3083,7 +3083,15 @@ async fn write_binding_confirmed(
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(|_| ErrorCode::Internal)?;
     set_authorization_local(&mut txn, auth).await?;
-    let charge = start_binding_charge(&mut txn, auth, op, &request, pin_slot.as_ref()).await?;
+    let charge = if pin_slot.is_some() {
+        let mut metering = pool.pool().begin().await.map_err(|_| ErrorCode::Internal)?;
+        set_authorization_local(&mut metering, auth).await?;
+        let committed = start_binding_charge(&mut metering, auth, op, &request, pin_slot.as_ref()).await?;
+        metering.commit().await.map_err(|_| ErrorCode::Internal)?;
+        committed
+    } else {
+        start_binding_charge(&mut txn, auth, op, &request, None).await?
+    };
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
