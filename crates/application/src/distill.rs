@@ -58,6 +58,7 @@ pub struct CandidateStream {
 
 pub struct CandidateWrite {
     pub request_id: Uuid,
+    pub lease_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: Duration,
     pub candidate_id: Uuid,

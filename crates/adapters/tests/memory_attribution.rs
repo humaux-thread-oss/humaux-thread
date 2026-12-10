@@ -590,6 +590,7 @@ fn assert_confirm_error_rolls_back(
             &handle.runtime,
             auth,
             ConfirmRequest {
+                lease_authorization_epoch: None,
                 request_id,
                 request_fingerprint: governance_ops::fingerprint(),
                 reservation_ttl: Duration::from_secs(30),
@@ -691,6 +692,7 @@ fn g_t06a_confirm_reads_the_source_evidence() {
                 &handle.runtime,
                 &auth,
                 ConfirmRequest {
+                    lease_authorization_epoch: None,
                     request_id,
                     request_fingerprint: governance_ops::fingerprint(),
                     reservation_ttl: Duration::from_secs(30),

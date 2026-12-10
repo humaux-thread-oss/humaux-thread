@@ -1,6 +1,6 @@
 //! `adapters::meter` — caller-transaction metering for boot-fenced quota slots.
 //! Depends-on: crates=[humaux-domain, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_gateway) x=[control.binding_lease_plan, control.claim_quota_lease, control.route_pin_charge, control.spend_quota_lease]]; env=[]; modules=[adapters::postgres, adapters::quota_repo, domain::error, domain::identity]
-//! Called-by: [adapters::context_repo, tests]
+//! Called-by: [adapters::context_repo, adapters::distill_repo, tests]
 //! Invariants: [the spend door joins the caller's transaction; a replay does not authorize work]
 //! Spec: Baseline §72.2.1
 
@@ -52,6 +52,31 @@ struct CachedLease {
     next_slot: i32,
 }
 
+#[derive(Clone, Copy)]
+struct LeaseTerms {
+    plan_version: Uuid,
+    window_start: OffsetDateTime,
+    observed_at: OffsetDateTime,
+}
+
+impl CachedLease {
+    fn available(&self, terms: LeaseTerms) -> bool {
+        self.plan_version == terms.plan_version
+            && self.lease.window_start == terms.window_start
+            && self.lease.expires_at > terms.observed_at
+            && self.next_slot < self.lease.granted_slots
+    }
+
+    fn take(&mut self, terms: LeaseTerms) -> Option<Slot> {
+        if !self.available(terms) {
+            return None;
+        }
+        let slot = self.lease.slot(self.next_slot).ok()?;
+        self.next_slot += 1;
+        Some(slot)
+    }
+}
+
 pub(crate) struct BindingSlot {
     plan_version: Uuid,
     slot: Slot,
@@ -84,58 +109,63 @@ pub(crate) async fn binding_slot(
     // dep: PostgreSQL(role_gateway) — projected facts for the already-issued window.
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
+    let terms = lease_terms(&mut txn, auth, request_id).await?;
+    txn.commit().await.map_err(db_error)?;
+    let Some(terms) = terms else { return Ok(None) };
+    BINDING_LEASES.slot(pool, auth, terms, ttl).await.map(Some)
+}
+
+async fn lease_terms(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+) -> Result<Option<LeaseTerms>, ErrorCode> {
     let row = sqlx::query(
         "SELECT plan_version_id, window_start, clock_timestamp() AS observed_at \
          FROM control.binding_lease_plan($1,$2)",
     )
     .bind(auth.tenant_id().0)
     .bind(request_id)
-    .fetch_optional(&mut *txn)
+    .fetch_optional(&mut **txn)
     .await
     .map_err(db_error)?;
-    txn.commit().await.map_err(db_error)?;
-    let Some(row) = row else { return Ok(None) };
-    let plan_version = field(&row, "plan_version_id")?;
-    let window_start = field(&row, "window_start")?;
-    let observed_at = field(&row, "observed_at")?;
-    BINDING_LEASES
-        .slot(pool, auth, plan_version, window_start, observed_at, ttl)
-        .await
-        .map(Some)
+    row.map(|row| {
+        Ok(LeaseTerms {
+            plan_version: field(&row, "plan_version_id")?,
+            window_start: field(&row, "window_start")?,
+            observed_at: field(&row, "observed_at")?,
+        })
+    })
+    .transpose()
 }
 
 impl LeaseCache {
+    fn shard(&self, tenant: Uuid) -> &Mutex<HashMap<Uuid, CachedLease>> {
+        &self.tenants[(tenant.as_u128() % CACHE_SHARDS as u128) as usize]
+    }
+
     async fn slot(
         &self,
         pool: &RuntimeDbPool,
         auth: &AuthorizationScope,
-        plan_version: Uuid,
-        window_start: OffsetDateTime,
-        observed_at: OffsetDateTime,
+        terms: LeaseTerms,
         ttl: Duration,
     ) -> Result<BindingSlot, ErrorCode> {
         let tenant = auth.tenant_id().0;
-        let shard = (tenant.as_u128() % CACHE_SHARDS as u128) as usize;
-        let mut cache = self.tenants[shard].lock().await;
-        if let Some(entry) = cache.get_mut(&tenant)
-            && entry.plan_version == plan_version
-            && entry.lease.window_start == window_start
-            && entry.lease.expires_at > observed_at
-            && entry.next_slot < entry.lease.granted_slots
-        {
-            let slot = entry.lease.slot(entry.next_slot)?;
-            entry.next_slot += 1;
+        let mut cache = self.shard(tenant).lock().await;
+        let plan_version = terms.plan_version;
+        if let Some(slot) = cache.get_mut(&tenant).and_then(|entry| entry.take(terms)) {
             return Ok(BindingSlot { plan_version, slot });
         }
         cache.remove(&tenant);
         if cache.len() == MAX_LEASES_PER_SHARD {
-            cache.retain(|_, entry| entry.lease.expires_at > observed_at);
+            cache.retain(|_, entry| entry.lease.expires_at > terms.observed_at);
             if cache.len() == MAX_LEASES_PER_SHARD {
                 return Err(ErrorCode::DependencyUnavailable);
             }
         }
         let lease = claim(pool, auth, Uuid::now_v7(), self.boot, plan_version, ttl).await?;
-        if lease.window_start != window_start {
+        if lease.window_start != terms.window_start {
             return Err(ErrorCode::Conflict);
         }
         let slot = lease.slot(0)?;
@@ -151,6 +181,122 @@ impl LeaseCache {
     }
 }
 
+pub(crate) struct CandidateLeaseSpend {
+    pub(crate) expires_at: OffsetDateTime,
+    new_block: Option<(LeaseTerms, Lease)>,
+}
+
+impl CandidateLeaseSpend {
+    pub(crate) fn cache_after_commit(self, auth: &AuthorizationScope) {
+        let Some((terms, lease)) = self.new_block else {
+            return;
+        };
+        let tenant = auth.tenant_id().0;
+        let Ok(mut cache) = BINDING_LEASES.shard(tenant).try_lock() else {
+            return;
+        };
+        if cache
+            .get(&tenant)
+            .is_some_and(|entry| entry.available(terms))
+        {
+            return;
+        }
+        if cache.len() < MAX_LEASES_PER_SHARD || cache.contains_key(&tenant) {
+            cache.insert(
+                tenant,
+                CachedLease {
+                    plan_version: terms.plan_version,
+                    lease,
+                    next_slot: 1,
+                },
+            );
+        }
+    }
+}
+
+/// The caller already holds the candidate row and has consumed its token. A cold claim
+/// joins the same transaction; the unused block becomes visible to the cache only on commit.
+pub(crate) async fn spend_candidate_in_txn(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    identity: OperationIdentity<'_>,
+    ttl: Duration,
+) -> Result<Option<CandidateLeaseSpend>, ErrorCode> {
+    let terms = lease_terms(txn, auth, identity.id).await?;
+    if !route_lease_in_txn(
+        txn,
+        auth,
+        identity.id,
+        terms.map(|t| (t.plan_version, t.window_start)),
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    let terms = terms.ok_or(ErrorCode::Internal)?;
+    // Never wait on a cache lock while holding a DB connection. The binding path can
+    // hold the shard lock while it obtains a connection for its separately committed claim.
+    let cached = BINDING_LEASES
+        .shard(auth.tenant_id().0)
+        .try_lock()
+        .ok()
+        .and_then(|mut cache| {
+            cache
+                .get_mut(&auth.tenant_id().0)
+                .and_then(|entry| entry.take(terms))
+        });
+    let (slot, new_block) = if let Some(slot) = cached {
+        (slot, None)
+    } else {
+        let lease = claim_in_txn(
+            txn,
+            auth,
+            Uuid::now_v7(),
+            BINDING_LEASES.boot,
+            terms.plan_version,
+            ttl,
+        )
+        .await?;
+        if lease.window_start != terms.window_start {
+            return Err(ErrorCode::Conflict);
+        }
+        (lease.slot(0)?, Some((terms, lease)))
+    };
+    charge_slot(txn, auth, &slot, identity).await?;
+    Ok(Some(CandidateLeaseSpend {
+        expires_at: slot.lease.expires_at,
+        new_block,
+    }))
+}
+
+async fn route_lease_in_txn(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    terms: Option<(Uuid, OffsetDateTime)>,
+) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar("SELECT control.route_pin_charge($1,$2,$3,$4)")
+        .bind(auth.tenant_id().0)
+        .bind(request_id)
+        .bind(terms.map(|(plan, _)| plan))
+        .bind(terms.map(|(_, start)| start))
+        .fetch_one(&mut **txn)
+        .await
+        .map_err(db_error)
+}
+
+async fn charge_slot(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    slot: &Slot,
+    identity: OperationIdentity<'_>,
+) -> Result<(), ErrorCode> {
+    match spend_in_txn(txn, auth, slot, identity, ChargeClass::Ordinary).await? {
+        SpendResult::Inserted(_) => Ok(()),
+        SpendResult::Existing(_) => Err(ErrorCode::Conflict),
+    }
+}
+
 /// Coordinate with the legacy ledger under its original request key; once a lease
 /// charge exists, retry cannot enter either ledger or the business mutation.
 pub(crate) async fn spend_binding_in_txn(
@@ -159,22 +305,13 @@ pub(crate) async fn spend_binding_in_txn(
     lease: Option<&BindingSlot>,
     identity: OperationIdentity<'_>,
 ) -> Result<bool, ErrorCode> {
-    let use_lease: bool = sqlx::query_scalar("SELECT control.route_pin_charge($1,$2,$3,$4)")
-        .bind(auth.tenant_id().0)
-        .bind(identity.id)
-        .bind(lease.map(|binding| binding.plan_version))
-        .bind(lease.map(|binding| binding.slot.lease.window_start))
-        .fetch_one(&mut **txn)
-        .await
-        .map_err(db_error)?;
-    if !use_lease {
+    let terms = lease.map(|binding| (binding.plan_version, binding.slot.lease.window_start));
+    if !route_lease_in_txn(txn, auth, identity.id, terms).await? {
         return Ok(false);
     }
     let binding = lease.ok_or(ErrorCode::Internal)?;
-    match spend_in_txn(txn, auth, &binding.slot, identity, ChargeClass::Ordinary).await? {
-        SpendResult::Inserted(_) => Ok(true),
-        SpendResult::Existing(_) => Err(ErrorCode::Conflict),
-    }
+    charge_slot(txn, auth, &binding.slot, identity).await?;
+    Ok(true)
 }
 
 pub struct OperationIdentity<'a> {
@@ -204,13 +341,26 @@ pub async fn claim(
     ttl: Duration,
 ) -> Result<Lease, ErrorCode> {
     validate_auth(auth)?;
+    // dep: PostgreSQL(role_gateway) — claim commits the reserved block before its slots are used.
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
+    bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
+    let lease = claim_in_txn(&mut txn, auth, claim_id, boot, plan_version, ttl).await?;
+    txn.commit().await.map_err(db_error)?;
+    Ok(lease)
+}
+
+async fn claim_in_txn(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    claim_id: Uuid,
+    boot: Uuid,
+    plan_version: Uuid,
+    ttl: Duration,
+) -> Result<Lease, ErrorCode> {
     if claim_id.is_nil() || boot.is_nil() || plan_version.is_nil() {
         return Err(ErrorCode::InvalidInput);
     }
     let ttl = i32::try_from(ttl.as_millis()).map_err(|_| ErrorCode::InvalidInput)?;
-    // dep: PostgreSQL(role_gateway) — claim commits the reserved block before its slots are used.
-    let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
     let row = sqlx::query(
         "SELECT lease_id, gateway_boot_id, window_start, expires_at, granted_slots, fence_generation \
          FROM control.claim_quota_lease($1,$2,$3,$4,$5)",
@@ -220,20 +370,18 @@ pub async fn claim(
     .bind(boot)
     .bind(ttl)
     .bind(plan_version)
-    .fetch_optional(&mut *txn)
+    .fetch_optional(&mut **txn)
     .await
     .map_err(db_error)?
     .ok_or(ErrorCode::QuotaExhausted)?;
-    let lease = Lease {
+    Ok(Lease {
         id: field(&row, "lease_id")?,
         boot: field(&row, "gateway_boot_id")?,
         window_start: field(&row, "window_start")?,
         expires_at: field(&row, "expires_at")?,
         granted_slots: field(&row, "granted_slots")?,
         fence: field(&row, "fence_generation")?,
-    };
-    txn.commit().await.map_err(db_error)?;
-    Ok(lease)
+    })
 }
 
 /// Requires the business transaction's existing tenant scope. The caller commits the

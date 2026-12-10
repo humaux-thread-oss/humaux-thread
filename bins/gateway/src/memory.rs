@@ -1246,6 +1246,7 @@ fn candidate_write(
     let c = write.claim;
     humaux_application::distill::CandidateWrite {
         request_id: write.request.request_id(),
+        lease_authorization_epoch: Some(write.request.authorization_epoch()),
         request_fingerprint: write.request_fingerprint,
         reservation_ttl: write.reservation_ttl,
         candidate_id,

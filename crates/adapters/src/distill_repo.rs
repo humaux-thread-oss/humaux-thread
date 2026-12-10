@@ -1,7 +1,7 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, control.distill_policy_disabled, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::evidence_repo, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, control.distill_policy_disabled, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::evidence_repo, adapters::memory_repo, adapters::meter, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
 //! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
@@ -51,8 +51,9 @@ use crate::{
     confirm_token_repo::{self, ConfirmationClaim},
     evidence_repo::{self, NewObservation, ObservationOutput},
     memory_repo::{self, authority_class_to_db_str, memory_type_db_str},
+    meter,
     outbox_repo::{self, DistillOutboxOutcome},
-    quota_repo::{self, ReservationStatus, ReserveResult},
+    quota_repo::{self, QuotaReservation, ReservationStatus, ReserveResult},
     remember::{self, RememberCommand},
     request_guard_repo::{self, AuditTenant},
     retrieve::{self, TokenClaims},
@@ -706,6 +707,7 @@ pub async fn insert_candidate(
 /// deserialized from MCP).
 pub struct ConfirmRequest {
     pub request_id: Uuid,
+    pub lease_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: Duration,
     pub candidate_id: Uuid,
@@ -727,6 +729,7 @@ pub use humaux_application::distill::{ConfirmDone, ConfirmOutcome, RejectOutcome
 /// Trusted application inputs for `memory.reject`.
 pub struct RejectRequest {
     pub request_id: Uuid,
+    pub lease_authorization_epoch: Option<i64>,
     pub request_fingerprint: String,
     pub reservation_ttl: Duration,
     pub candidate_id: Uuid,
@@ -887,8 +890,72 @@ async fn lock_candidate(
     }))
 }
 
+enum CandidateCharge {
+    Lease(meter::CandidateLeaseSpend),
+    Reservation(QuotaReservation),
+}
+
+impl CandidateCharge {
+    fn expires_at(&self) -> OffsetDateTime {
+        match self {
+            Self::Lease(lease) => lease.expires_at,
+            Self::Reservation(reservation) => reservation.expires_at(),
+        }
+    }
+
+    async fn finish_reservation(
+        &self,
+        txn: &mut DbTransaction<'_>,
+        auth: &AuthorizationScope,
+    ) -> Result<(), ErrorCode> {
+        if let Self::Reservation(reservation) = self
+            && quota_repo::finish_reservation_in_txn(txn, auth, reservation, true).await?
+                != ReservationStatus::Consumed
+        {
+            return Err(ErrorCode::Conflict);
+        }
+        Ok(())
+    }
+
+    fn cache_after_commit(self, auth: &AuthorizationScope) {
+        if let Self::Lease(lease) = self {
+            lease.cache_after_commit(auth);
+        }
+    }
+}
+
+async fn charge_candidate_in_txn(
+    txn: &mut DbTransaction<'_>,
+    auth: &AuthorizationScope,
+    lease_epoch: Option<i64>,
+    request_id: Uuid,
+    operation: &str,
+    fingerprint: &str,
+    ttl: Duration,
+) -> Result<CandidateCharge, ErrorCode> {
+    if let Some(epoch) = lease_epoch {
+        if epoch < 0 {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let identity = meter::OperationIdentity {
+            id: request_id,
+            name: operation,
+            fingerprint,
+            authorization_epoch: epoch,
+        };
+        if let Some(lease) = meter::spend_candidate_in_txn(txn, auth, identity, ttl).await? {
+            return Ok(CandidateCharge::Lease(lease));
+        }
+    }
+    match quota_repo::reserve_bmo_in_txn(txn, auth, request_id, operation, fingerprint, ttl).await?
+    {
+        ReserveResult::Created(reservation) => Ok(CandidateCharge::Reservation(reservation)),
+        ReserveResult::Existing(_) => Err(ErrorCode::Conflict),
+    }
+}
+
 /// ADR-0026 D-C, atomically. Order: lock candidate (tenant RLS) -> branch on state/expiry ->
-/// consume token -> reserve BMO -> insert Evidence E2 (UserConfirmed) via remember's own issuers
+/// consume token -> spend or reserve BMO -> insert Evidence E2 (UserConfirmed) via remember's own issuers
 /// -> issue a MEMORY_LIFECYCLE ticket bound to E2 (M is materialized here, no distill round trip)
 /// -> materialize M via OriginBoundAuthorityPolicy (UserConfirmed basis) -> mark candidate
 /// CONFIRMED naming M -> quota CONSUMED + audits -> COMMIT. A confirm is a CREATION, so no
@@ -953,19 +1020,16 @@ pub async fn confirm_candidate_atomically(
     // Token first (same as correct/restore): a replayed/expired/misbound token is Conflict.
     confirm_token_repo::consume_in_txn(&mut txn, auth, &request.claim).await?;
 
-    let reservation = match quota_repo::reserve_bmo_in_txn(
+    let charge = charge_candidate_in_txn(
         &mut txn,
         auth,
+        request.lease_authorization_epoch,
         request.request_id,
         DestructiveOp::MemoryConfirm.operation_key(),
         &request.request_fingerprint,
         request.reservation_ttl,
     )
-    .await?
-    {
-        ReserveResult::Created(reservation) => reservation,
-        ReserveResult::Existing(_) => return Err(ErrorCode::Conflict),
-    };
+    .await?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
@@ -1142,11 +1206,7 @@ pub async fn confirm_candidate_atomically(
     .map_err(candidate_db_error)?;
     updated.ok_or(ErrorCode::Conflict)?;
 
-    if quota_repo::finish_reservation_in_txn(&mut txn, auth, &reservation, true).await?
-        != ReservationStatus::Consumed
-    {
-        return Err(ErrorCode::Conflict);
-    }
+    charge.finish_reservation(&mut txn, auth).await?;
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaConsumed.as_str().to_owned();
     request_guard_repo::audit_event_insert_in_txn(
@@ -1165,7 +1225,7 @@ pub async fn confirm_candidate_atomically(
         .fetch_one(&mut *txn)
         .await
         .map_err(candidate_db_error)?;
-    if finalized_at >= reservation.expires_at() {
+    if finalized_at >= charge.expires_at() {
         return Err(ErrorCode::Conflict);
     }
     let consistency_token = build_candidate_consistency_token(
@@ -1177,6 +1237,7 @@ pub async fn confirm_candidate_atomically(
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    charge.cache_after_commit(auth);
     Ok(ConfirmOutcome::Confirmed(ConfirmDone {
         memory_id,
         evidence_id,
@@ -1216,7 +1277,7 @@ fn build_candidate_consistency_token(
     .map_err(|_| ErrorCode::DependencyUnavailable)
 }
 
-/// ADR-0026 D-D `memory.reject`, atomically: consume token -> reserve BMO -> flip PENDING to
+/// ADR-0026 D-D `memory.reject`, atomically: consume token -> spend or reserve BMO -> flip PENDING to
 /// REJECTED (state only) -> quota CONSUMED + audits -> COMMIT. No Evidence/Memory. A candidate
 /// that is CONFIRMED refuses with 1101; anything else not PENDING (or expired) with 1102.
 pub async fn reject_candidate_atomically(
@@ -1267,19 +1328,16 @@ pub async fn reject_candidate_atomically(
     }
 
     confirm_token_repo::consume_in_txn(&mut txn, auth, &request.claim).await?;
-    let reservation = match quota_repo::reserve_bmo_in_txn(
+    let charge = charge_candidate_in_txn(
         &mut txn,
         auth,
+        request.lease_authorization_epoch,
         request.request_id,
         DestructiveOp::MemoryReject.operation_key(),
         &request.request_fingerprint,
         request.reservation_ttl,
     )
-    .await?
-    {
-        ReserveResult::Created(reservation) => reservation,
-        ReserveResult::Existing(_) => return Err(ErrorCode::Conflict),
-    };
+    .await?;
     let mut quota_audit = request.finished_audit.clone();
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaReserved.as_str().to_owned();
@@ -1300,11 +1358,7 @@ pub async fn reject_candidate_atomically(
     .await
     .map_err(candidate_db_error)?;
     updated.ok_or(ErrorCode::Conflict)?;
-    if quota_repo::finish_reservation_in_txn(&mut txn, auth, &reservation, true).await?
-        != ReservationStatus::Consumed
-    {
-        return Err(ErrorCode::Conflict);
-    }
+    charge.finish_reservation(&mut txn, auth).await?;
     quota_audit.event_id = AuditEventId::new();
     quota_audit.action = McpAuditAction::McpQuotaConsumed.as_str().to_owned();
     request_guard_repo::audit_event_insert_in_txn(
@@ -1319,9 +1373,20 @@ pub async fn reject_candidate_atomically(
         &request.finished_audit,
     )
     .await?;
+    if let CandidateCharge::Lease(lease) = &charge {
+        let valid: bool = sqlx::query_scalar("SELECT clock_timestamp() < $1")
+            .bind(lease.expires_at)
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(candidate_db_error)?;
+        if !valid {
+            return Err(ErrorCode::Conflict);
+        }
+    }
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    charge.cache_after_commit(auth);
     Ok(RejectOutcome::Rejected(request.candidate_id))
 }
 
@@ -1464,6 +1529,7 @@ impl humaux_application::distill::CandidateDecisionStore for PostgresCandidateDe
         auth: &AuthorizationScope,
         command: humaux_application::distill::ConfirmCandidate,
     ) -> Result<ConfirmOutcome, ErrorCode> {
+        let lease_authorization_epoch = command.write.lease_authorization_epoch;
         let (request_id, request_fingerprint, reservation_ttl, candidate_id, claim, finished_audit) =
             candidate_write_parts(command.write)?;
         let s = command.stream;
@@ -1480,6 +1546,7 @@ impl humaux_application::distill::CandidateDecisionStore for PostgresCandidateDe
             auth,
             ConfirmRequest {
                 request_id,
+                lease_authorization_epoch,
                 request_fingerprint,
                 reservation_ttl,
                 candidate_id,
@@ -1499,6 +1566,7 @@ impl humaux_application::distill::CandidateDecisionStore for PostgresCandidateDe
         auth: &AuthorizationScope,
         command: humaux_application::distill::CandidateWrite,
     ) -> Result<RejectOutcome, ErrorCode> {
+        let lease_authorization_epoch = command.lease_authorization_epoch;
         let (request_id, request_fingerprint, reservation_ttl, candidate_id, claim, finished_audit) =
             candidate_write_parts(command)?;
         reject_candidate_atomically(
@@ -1506,6 +1574,7 @@ impl humaux_application::distill::CandidateDecisionStore for PostgresCandidateDe
             auth,
             RejectRequest {
                 request_id,
+                lease_authorization_epoch,
                 request_fingerprint,
                 reservation_ttl,
                 candidate_id,
