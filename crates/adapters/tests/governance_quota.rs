@@ -456,7 +456,7 @@ fn assert_governance_lease_case(
     let fingerprint = governance_ops::fingerprint();
     let finished_audit = governance_ops::audit(auth, op, request_id, false);
     let execute = |handle: &Handle, id, audit| {
-        let quota = LifecycleWriteQuota::new(commercial_write_quota(), Some(11));
+        let quota = LifecycleWriteQuota::new(commercial_write_quota(), Some(11), &handle.runtime);
         handle.rt.block_on(execute_confirmed_governance(
             &handle.runtime,
             &quota,
