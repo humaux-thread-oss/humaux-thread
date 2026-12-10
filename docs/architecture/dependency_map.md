@@ -18144,6 +18144,7 @@ modules naming it:
 - `adapters::object_store::fs`
 - `adapters::operation_receipt`
 - `adapters::postgres`
+- `adapters::postgres::governance_meter`
 - `adapters::project_rollup`
 - `adapters::provisioning`
 - `adapters::qdrant`
@@ -18552,6 +18553,7 @@ modules naming it:
 - `adapters::object_store::fs`
 - `adapters::operation_receipt`
 - `adapters::postgres`
+- `adapters::postgres::governance_meter`
 - `adapters::project_rollup`
 - `adapters::provisioning`
 - `adapters::qdrant`
