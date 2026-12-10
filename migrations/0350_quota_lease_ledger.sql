@@ -3,6 +3,7 @@ CREATE TABLE control.quota_leases (
   tenant_id uuid NOT NULL,
   entitlement_key text NOT NULL,
   window_start timestamptz NOT NULL,
+  kind text NOT NULL DEFAULT 'PERIOD' CHECK (kind IN ('PERIOD', 'BATCH')),
   gateway_boot_id uuid NOT NULL,
   plan_version_id uuid NOT NULL REFERENCES control.plan_versions (plan_version_id),
   fence_generation bigint NOT NULL DEFAULT 1 CHECK (fence_generation > 0),
@@ -39,8 +40,8 @@ CREATE TABLE ops.usage_journal (
   authorization_epoch bigint NOT NULL CHECK (authorization_epoch >= 0),
   request_fingerprint text NOT NULL,
   occurred_at timestamptz NOT NULL,
-  PRIMARY KEY (event_id, occurred_at),
-  UNIQUE (tenant_id, operation_id, occurred_at),
+  PRIMARY KEY (tenant_id, operation_id, occurred_at),
+  UNIQUE (event_id, occurred_at),
   UNIQUE (lease_id, slot, occurred_at),
   FOREIGN KEY (tenant_id, lease_id, window_start)
     REFERENCES control.quota_leases (tenant_id, lease_id, window_start)
@@ -150,7 +151,7 @@ BEGIN
   SELECT * INTO v_lease FROM control.quota_leases WHERE tenant_id=p_tenant AND lease_id=p_lease;
   IF FOUND THEN
     IF v_lease.gateway_boot_id <> p_boot OR v_lease.plan_version_id <> p_plan_version
-       OR v_lease.state <> 'ACTIVE'
+       OR v_lease.kind <> 'PERIOD' OR v_lease.state <> 'ACTIVE'
        OR v_lease.expires_at <= clock_timestamp() THEN
       RAISE EXCEPTION 'quota lease claim is no longer active' USING ERRCODE = '40001';
     END IF;
@@ -234,7 +235,7 @@ BEGIN
   SELECT * INTO v_lease FROM control.quota_leases
     WHERE tenant_id=p_tenant AND lease_id=p_lease FOR SHARE;
   v_now := clock_timestamp();
-  IF NOT FOUND OR v_lease.state <> 'ACTIVE' OR v_lease.gateway_boot_id <> p_boot
+  IF NOT FOUND OR v_lease.kind <> 'PERIOD' OR v_lease.state <> 'ACTIVE' OR v_lease.gateway_boot_id <> p_boot
      OR v_lease.fence_generation <> p_fence OR v_lease.window_start <> p_window
      OR v_now < v_lease.window_start OR v_now >= v_lease.expires_at
      OR p_slot >= v_lease.granted_slots THEN
@@ -298,7 +299,7 @@ BEGIN
   IF p_limit IS NULL OR p_limit < 0 THEN RAISE EXCEPTION 'invalid quota lease reaper limit' USING ERRCODE = '22023'; END IF;
   PERFORM control.ensure_usage_journal_days();
   FOR v_id IN SELECT lease_id FROM control.quota_leases
-    WHERE tenant_id=p_tenant AND (state='SEALED' OR (state='ACTIVE' AND expires_at<=clock_timestamp()))
+    WHERE tenant_id=p_tenant AND kind='PERIOD' AND (state='SEALED' OR (state='ACTIVE' AND expires_at<=clock_timestamp()))
     ORDER BY entitlement_key, window_start, lease_id LIMIT p_limit FOR UPDATE SKIP LOCKED
   LOOP
     PERFORM control.seal_quota_lease(p_tenant,v_id);
