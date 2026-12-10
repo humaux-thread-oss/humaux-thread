@@ -1983,8 +1983,9 @@ mod tests {
                 )
                 .map_err(|e| format!("foreign tenant: {e}"))?
                 .get(0);
-            if !integrity_violations(&mut owner).is_empty() {
-                return Err("the seeded throwaway is not FK-consistent before teardown".to_string());
+            let violations = integrity_violations(&mut owner);
+            if !violations.is_empty() {
+                return Err(format!("the seeded throwaway is not FK-consistent before teardown: {violations:?}"));
             }
 
             let before = tenant_rows(&mut owner, tenant);
