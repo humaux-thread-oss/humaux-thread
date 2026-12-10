@@ -79,6 +79,10 @@ manifest=$(find "$root/output" -name manifest.json)
 test -n "$manifest"
 grep -q '"control.tenants":3' "$manifest"
 grep -q '"private.messages":2' "$manifest"
+test "$(psql -Atc "SELECT count(*) FROM control.partition_registry WHERE table_key='USAGE_JOURNAL' AND state='ATTACHED'")" = 2
+grep -q '"partition_months":\[\[' "$manifest"
+grep -q '"MESSAGES"' "$manifest"
+test "$(grep -c '"USAGE_JOURNAL"' "$manifest")" -eq 0
 test "$(psql -Atc 'SELECT count(*) FROM control.tenants')" = 4
 assert_no_current
 test -z "$(find "$root/output" -name VERIFIED)"

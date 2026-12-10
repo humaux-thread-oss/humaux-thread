@@ -25,6 +25,7 @@ mod retirement;
 
 const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
 const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
+const EXCLUDED_DAILY_PARTITION: &str = "USAGE_JOURNAL";
 const PG_VERSION: i32 = 190000;
 const MIB: i64 = 1024 * 1024;
 
@@ -1165,9 +1166,14 @@ fn migrations(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
 }
 
 fn partition_months(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
-    db.query("SELECT table_key, lower_bound::text FROM control.partition_registry         WHERE state='ATTACHED' AND lower_bound IS NOT NULL ORDER BY table_key, lower_bound", &[])
-        .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
-        .map_err(|_| fail("cannot read partition months"))
+    db.query(
+        "SELECT table_key, lower_bound::text FROM control.partition_registry
+          WHERE state='ATTACHED' AND lower_bound IS NOT NULL AND table_key <> $1
+          ORDER BY table_key, lower_bound",
+        &[&EXCLUDED_DAILY_PARTITION],
+    )
+    .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    .map_err(|_| fail("cannot read partition months"))
 }
 
 fn scratch_check(
@@ -1316,6 +1322,11 @@ fn prepare_scratch_schema(
         return Err(fail("scratch migration checksums differ from source"));
     }
     for (key, month) in months {
+        if key == EXCLUDED_DAILY_PARTITION {
+            return Err(fail(
+                "excluded usage journal cannot appear in the source partition months",
+            ));
+        }
         db.query_one(
             "SELECT control.partition_create_month($1, $2::text::timestamptz)",
             &[key, month],

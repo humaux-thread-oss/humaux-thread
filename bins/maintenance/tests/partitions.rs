@@ -572,7 +572,7 @@ fn apply_after(c: &mut Client, after: &str) {
 /// T-D5 (ADR-0063 D-D step 5, D-E): the conversions and the creator run in a session whose TimeZone is
 /// Asia/Shanghai and still produce UTC month bounds: seeded history from two UTC months ago becomes the transitional
 /// `_hist` leaf `[MINVALUE, next UTC month)` with its rows in it, an empty table's heap becomes the current UTC month,
-/// every registered bound is a UTC month start, and the creator refuses a local (non-UTC) month start. Fault: the
+/// every registered monthly bound is a UTC month start, and the creator refuses a local (non-UTC) month start. Fault: the
 /// 2-argument `date_trunc` in 0225..0227 ⇒ a +08:00 month start ⇒ the creator refuses it or a bound drifts ⇒ red.
 #[test]
 fn bounds_are_utc_month_starts_under_any_session_timezone() {
@@ -595,8 +595,9 @@ fn bounds_are_utc_month_starts_under_any_session_timezone() {
     let not_utc: Option<String> = c
         .query_one(
             "SELECT string_agg(leaf_name, ', ') FROM control.partition_registry
-              WHERE upper_bound <> date_trunc('month', upper_bound, 'UTC')
-                 OR lower_bound <> date_trunc('month', lower_bound, 'UTC')",
+              WHERE table_key <> 'USAGE_JOURNAL'
+                AND (upper_bound <> date_trunc('month', upper_bound, 'UTC')
+                  OR lower_bound <> date_trunc('month', lower_bound, 'UTC'))",
             &[],
         )
         .expect("registry bounds")
@@ -605,6 +606,18 @@ fn bounds_are_utc_month_starts_under_any_session_timezone() {
         not_utc, None,
         "leaves whose bounds are not UTC month starts"
     );
+    let daily_utc: bool = c
+        .query_one(
+            "SELECT count(*) = 2 AND bool_and(state = 'ATTACHED'
+                     AND lower_bound IS NOT NULL
+                     AND lower_bound = date_trunc('day', lower_bound, 'UTC')
+                     AND upper_bound = lower_bound + interval '24 hours')
+               FROM control.partition_registry WHERE table_key = 'USAGE_JOURNAL'",
+            &[],
+        )
+        .expect("usage journal UTC daily bounds")
+        .get(0);
+    assert!(daily_utc, "both usage journal leaves span one UTC day");
     for (key, parent, first, rows) in [
         (
             "STAGE_RUNS",
