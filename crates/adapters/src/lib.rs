@@ -74,6 +74,7 @@ pub mod mechanism_observation;
 pub mod membership_repo;
 pub mod memory_governance_repo;
 pub mod memory_repo;
+pub mod meter;
 pub mod model_call_ledger;
 pub mod note_repo;
 pub mod oauth_repo;

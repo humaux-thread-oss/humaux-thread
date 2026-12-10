@@ -1,0 +1,30 @@
+migration_id = "0350_quota_lease_ledger"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.quota_windows') IS NOT NULL
+  AND to_regclass('control.plan_versions') IS NOT NULL
+  AND to_regclass('control.quota_leases') IS NULL
+  AND to_regclass('ops.usage_journal') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT (SELECT count(*) = 2 AND bool_and(relrowsecurity AND relforcerowsecurity
+                  AND pg_get_userbyid(relowner) = 'role_migration_owner')
+        FROM pg_class WHERE oid IN ('control.quota_leases'::regclass,'ops.usage_journal'::regclass))
+   AND (SELECT count(*) = 2 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity
+                  AND pg_get_userbyid(c.relowner) = 'role_migration_owner')
+        FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid
+        WHERE i.inhparent='ops.usage_journal'::regclass)
+   AND NOT has_table_privilege('role_gateway','ops.usage_journal','INSERT')
+   AND NOT has_table_privilege('role_gateway','control.quota_leases','UPDATE')
+   AND has_function_privilege('role_gateway',
+          'control.claim_quota_lease(uuid,uuid,uuid,integer,uuid)','EXECUTE')
+   AND has_function_privilege('role_maintenance',
+          'control.reap_quota_leases(uuid,integer)','EXECUTE')
+   AND NOT has_function_privilege('role_gateway',
+          'control.reap_quota_leases(uuid,integer)','EXECUTE') AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Keep the owner doors and disable new claims at callers. Seal and settle existing leases before removing the ledger or rolling back its maintenance runner."
+backup_restore_requirement = "The live quota windows, boot-scoped leases and bounded journal are one excluded set. Never restore or continue a live lease in isolation."

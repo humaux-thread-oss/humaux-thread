@@ -361,6 +361,12 @@ owner = "M20"
 basis = "map:514; D1 principle"
 reason = "operator role grant whose default is off; the operator re-grants after a restore"
 
+["control.quota_leases"]
+class = "EXCLUDED"
+owner = "M04"
+basis = "M04 D5"
+reason = "Short-lived capacity reservations bound to a gateway boot and its live quota window"
+
 ["control.quota_windows"]
 class = "EXCLUDED"
 owner = "M04"
@@ -880,6 +886,12 @@ class = "EXCLUDED"
 owner = "M04"
 basis = "M04:56; D1"
 reason = "operational log, job, outbox, receipt or health state (D1 other ops.*)"
+
+["ops.usage_journal"]
+class = "EXCLUDED"
+owner = "M04"
+basis = "M04 D5/D6"
+reason = "Short-lived metering detail bound to excluded quota leases and windows"
 
 ["ops.wal_archive_failures"]
 class = "EXCLUDED"
