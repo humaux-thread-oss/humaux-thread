@@ -2379,6 +2379,7 @@ modules:
 - `maintenance::rls_check`
 - `maintenance::tests::restore_erasure`
 - `retrieval-provider::adapters`
+- `worker::tests::sandbox`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::serial_lane`
