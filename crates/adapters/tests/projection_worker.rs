@@ -2,11 +2,11 @@
 //!   Postgres and a real Qdrant.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-projection, humaux-retrieval-provider, humaux-testkit, postgres, serde_json, sha2, sqlx, time, tokio];
-//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq, private.ingest_tickets] w=[control.memberships,
+//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq, private.ingest_tickets, private.memory_text_v] w=[control.memberships,
 //!   control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships,
 //!   control.workspaces, ops.jobs, ops.outbox, private.events, private.evidence_objects,
 //!   private.identity_note_materializations, private.memory_affects, private.memory_evidence, private.memory_records,
-//!   private.memory_subjects, private.memory_text_v, private.subjects, projection.card_profile_policies, projection.memory_vectors,
+//!   private.memory_subjects, private.subjects, projection.card_profile_policies, projection.memory_vectors,
 //!   projection.private_memory_points, projection.stream_checkpoints, projection.stream_log,
 //!   projection.tenant_placements]
 //!   x=[private.memory_subject_visibility_ok, projection.note_chunk_count],
