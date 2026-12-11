@@ -15928,9 +15928,14 @@ fn read_quota_memory_get_with_unknown_uncommitted_settlement_does_not_publish() 
     });
 }
 
+struct MemoryGetRetryObservation {
+    request: Uuid,
+    retry: Result<(), ErrorCode>,
+}
+
 struct MemoryGetRetryApp {
     app: GatewayMcpApplication,
-    observation: Arc<std::sync::Mutex<Option<(Uuid, Result<(), ErrorCode>)>>>,
+    observation: Arc<std::sync::Mutex<Option<MemoryGetRetryObservation>>>,
 }
 
 #[async_trait::async_trait]
@@ -15964,7 +15969,10 @@ impl McpApplication for MemoryGetRetryApp {
             )
             .await;
         let retry = self.app.invoke(context, tool, arguments).await.map(|_| ());
-        *self.observation.lock().expect("retry witness") = Some((context.request_id(), retry));
+        *self.observation.lock().expect("retry witness") = Some(MemoryGetRetryObservation {
+            request: context.request_id(),
+            retry,
+        });
         first
     }
 }
@@ -16000,7 +16008,7 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
                 response
             });
             assert_eq!(status, 200, "{response}");
-            let (request, retry) = observation
+            let MemoryGetRetryObservation { request, retry } = observation
                 .lock()
                 .expect("retry witness")
                 .take()
