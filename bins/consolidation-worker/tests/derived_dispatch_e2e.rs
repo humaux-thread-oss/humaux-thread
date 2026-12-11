@@ -527,13 +527,41 @@ fn job_ids(handle: &mut Handle, tenant: usize) -> Vec<Uuid> {
 
 #[test]
 fn g_m15_6_consolidation_without_budget_never_dispatches() {
+    assert_consolidation_skip(
+        "g_m15_6_consolidation_without_budget_never_dispatches",
+        false,
+    );
+}
+
+#[test]
+fn g_m15_6_consolidation_disabled_after_enqueue_never_dispatches() {
+    assert_consolidation_skip(
+        "g_m15_6_consolidation_disabled_after_enqueue_never_dispatches",
+        true,
+    );
+}
+
+fn assert_consolidation_skip(name: &str, disabled: bool) {
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let name = "g_m15_6_consolidation_without_budget_never_dispatches";
     run_db_fixture::<DispatchFixture, _>(name, |mut handle| {
         let tenant = handle.tenants[0].tenant_id;
-        set_budget(&mut handle.admin, tenant, handle.user_id, None).expect("unset owner budget");
+        if !disabled {
+            set_budget(&mut handle.admin, tenant, handle.user_id, None)
+                .expect("unset owner budget");
+        }
         seed_memory(&mut handle, 0);
         let job = job_ids(&mut handle, 0)[0];
+        if disabled {
+            let changed = handle
+                .admin
+                .execute(
+                    "UPDATE control.memory_automation_policies SET auto_consolidate_enabled = false \
+                     WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0",
+                    &[&tenant, &handle.user_id],
+                )
+                .expect("disable consolidation after the funded job was queued");
+            assert_eq!(changed, 1);
+        }
         let port = FakePort {
             calls: AtomicUsize::new(0),
         };
@@ -545,7 +573,7 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
                 |_tenant, _run| PortRef(&port),
                 &config,
             ))
-            .expect("dispatch without budget");
+            .expect("dispatch with owner policy");
         let row = handle
             .admin
             .query_one(
@@ -559,16 +587,14 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
              FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
                 &[&tenant, &job],
             )
-            .expect("no-budget dispatch receipt");
+            .expect("policy skip dispatch receipt");
         let state: String = row.get(0);
         let writes: Vec<i64> = row.get(1);
         let calls = port.calls.load(Ordering::SeqCst);
-        println!(
-            "G-M15-6 consolidation without budget: calls={calls} writes={writes:?} job={state}"
-        );
+        println!("G-M15-6 {name}: calls={calls} writes={writes:?} job={state}");
         assert_eq!(
             calls, 0,
-            "G-M15-6: consolidation inference called with no user budget"
+            "G-M15-6: unexpected consolidation inference in {name}"
         );
         assert_eq!(
             writes, [0; 6],
