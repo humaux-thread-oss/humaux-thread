@@ -109,8 +109,18 @@ BEGIN
            (v_profile IS NOT NULL
              AND mt.title IS NOT NULL
              AND mt.body IS NOT NULL
-             AND EXISTS (SELECT 1 FROM private.identity_note_materializations n
-                          WHERE n.tenant_id = p_tenant_id AND n.output_memory_id = m.memory_id)
+             AND m.memory_type = 'NOTE' AND m.status = 'active' AND m.superseded_by IS NULL
+             -- The definer can see Event text the worker policy rejects. Match that policy
+             -- before counting chunks, using the canonical string already resolved by the view.
+             AND EXISTS (
+               SELECT 1 FROM private.identity_note_materializations n
+               JOIN private.evidence_objects e
+                 ON e.tenant_id = n.tenant_id AND e.evidence_id = n.evidence_id
+               JOIN private.memory_evidence l
+                 ON l.memory_id = n.output_memory_id AND l.evidence_id = e.evidence_id AND l.role = 'PRIMARY'
+               WHERE n.tenant_id = p_tenant_id AND n.output_memory_id = m.memory_id
+                 AND e.payload_sha256 IS NOT NULL AND e.data_class <> 'SECRET_MATERIAL'
+                 AND n.body_sha256 = sha256(convert_to(mt.body, 'UTF8')))
              AND NOT projection.note_legacy_capacity_holds(mt.title, mt.body))
              AS chunked,
            mt.title,

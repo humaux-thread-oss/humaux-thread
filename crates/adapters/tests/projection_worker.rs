@@ -7,19 +7,19 @@
 //!   control.workspaces, ops.jobs, ops.outbox, private.events, private.evidence_objects,
 //!   private.identity_note_materializations, private.memory_affects, private.memory_evidence, private.memory_records,
 //!   private.memory_subjects, private.subjects, projection.card_profile_policies, projection.memory_vectors,
-//!   projection.private_memory_points, projection.stream_checkpoints, projection.stream_log,
-//!   projection.tenant_placements]
+//!   projection.private_memory_points, projection.rebuild_runs, projection.rebuild_tickets,
+//!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements]
 //!   x=[private.memory_subject_visibility_ok, projection.note_chunk_count],
 //!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger, projection.stream_point_ledger_scoped],
-//!   PostgreSQL(role_retrieval_worker) r=[private.events, private.memory_text_v], Qdrant(*),
+//!   PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker) r=[private.events, private.memory_text_v], Qdrant(*),
 //!   subprocess(gitleaks)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_URL]; modules=[adapters::affect_repo, adapters::memory_governance_repo, adapters::postgres,
-//!   adapters::private_projection_registry, adapters::projection_worker, adapters::qdrant, adapters::remember,
-//!   adapters::tests::support::governance_ops, adapters::tests::support::token_keys, domain::authority,
+//!   adapters::private_projection_registry, adapters::projection_worker, adapters::qdrant, adapters::rebuild,
+//!   adapters::remember, adapters::tests::support::governance_ops, adapters::tests::support::token_keys, domain::authority,
 //!   domain::confirm, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::identity, domain::ids,
 //!   domain::memory, domain::subject, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::note_chunks, projection::serving,
-//!   retrieval-provider::adapters, retrieval-provider::contract]
+//!   projection::stream, retrieval-provider::adapters, retrieval-provider::contract]
 //! Called-by: [cargo-test]
 //! Invariants: [uses a throwaway tenant and Qdrant collection cleaned up on Drop; a ticket is marked done only after
 //!   search-visible confirmation; M10-2 archives use fenced payload-only writes with unchanged vectors and no provider;
@@ -176,6 +176,8 @@ impl Drop for Handle {
              DELETE FROM projection.memory_vectors WHERE tenant_id = '{0}'; \
              DELETE FROM projection.tenant_placements WHERE tenant_id = '{0}'; \
              DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.rebuild_tickets WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.rebuild_runs WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence USING private.memory_records m \
@@ -4333,7 +4335,7 @@ mod note_chunk_projection {
                 let mismatched_before =
                     scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]);
                 let spy = Spy::new();
-                let (deps, _) = labeled_deps(&handle, workspace, &spy);
+                let (deps, fingerprint) = labeled_deps(&handle, workspace, &spy);
                 assert_eq!(run(&handle, &deps), (1, 1, 0));
                 let key = key(&handle, workspace);
                 assert_eq!(stream_log_state(&mut handle, &key, matching_seq), "DONE");
@@ -4361,8 +4363,96 @@ mod note_chunk_projection {
                     ((1, 0, 1, 0, 0), (1, 0, 0, 1, 0)),
                     "a hash mismatch keeps one base slot and one failed-ticket slack slot"
                 );
+                let receipt = rebuild_note_pair(&handle, &deps, fingerprint);
+                assert_eq!(receipt["issued"], 2, "{receipt}");
+                assert_eq!(receipt["closed"], true, "{receipt}");
+                assert_eq!(receipt["points"], count, "{receipt}");
+                assert_eq!(
+                    receipt["excluded_by_outcome"]["card_unbuildable"], 1,
+                    "{receipt}"
+                );
+                assert_eq!(slot_rows(&mut handle, matching).len() as i64, count);
+                assert!(slot_rows(&mut handle, mismatched).is_empty());
+                assert_eq!(
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]),
+                    matching_after
+                );
+                assert_eq!(
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]),
+                    mismatched_after
+                );
+                eprintln!(
+                    "M10-6 ledger control: {matching_before:?} -> {matching_after:?}; mismatch: {mismatched_before:?} -> {mismatched_after:?}; rebuild: {receipt}"
+                );
             },
         );
+    }
+
+    fn rebuild_note_pair(
+        handle: &Handle,
+        projector: &ProjectionWorkerDeps,
+        fingerprint: [u8; 32],
+    ) -> serde_json::Value {
+        use humaux_adapters::postgres::MaintenanceDbPool;
+        use humaux_adapters::rebuild::{
+            self, RebuildDeps, RebuildOptions, Stream, Verdict, WorkerLabel,
+        };
+        use humaux_projection::stream::StreamKey;
+
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("the fixture is running");
+        let family = &projector.family;
+        let stream = Stream {
+            key: StreamKey::new(
+                family.tenant_id,
+                family.scope_kind.clone(),
+                family.scope_id,
+                family.domain.clone(),
+                family.projection_kind.clone(),
+                projector.projection_version.clone(),
+            ),
+            collection: handle.collection.clone(),
+        };
+        handle.rt.block_on(async {
+            // dep: PostgreSQL(role_maintenance) — open, issue and close a fixture generation
+            let maintenance = MaintenanceDbPool::connect(&dsn_as_role(&dsn, "role_maintenance"))
+                .await
+                .expect("rebuild maintenance pool");
+            let qdrant = rebuild::drill_qdrant_face(qdrant_port()).expect("fixture Qdrant face");
+            let deps = RebuildDeps {
+                read_affects: projector.read_affects,
+                maintenance: &maintenance,
+                reader: &projector.pool,
+                qdrant: &qdrant,
+                worker: &WorkerLabel {
+                    label: projector.embedding_version.clone(),
+                    fingerprint,
+                    dimension: projector.dimension,
+                },
+            };
+            let pump: &rebuild::Pump<'_> = &|| {
+                Box::pin(async {
+                    let result = run_once(projector, 10)
+                        .await
+                        .expect("project rebuild tickets");
+                    assert_eq!((result.done, result.failed, result.retried), (1, 1, 0));
+                })
+            };
+            let outcome = rebuild::rebuild_stream(
+                &deps,
+                &stream,
+                &RebuildOptions {
+                    batch: 10,
+                    wait: Duration::from_secs(20),
+                    allow_reembed: None,
+                    require_stored_vector: false,
+                    pump,
+                },
+            )
+            .await
+            .expect("rebuild the fixture projection");
+            assert_eq!(outcome.verdict, Verdict::Equivalent, "{}", outcome.receipt);
+            outcome.receipt
+        })
     }
 
     /// The `CardInput` fields the worker's `card_input` reads for a note (`title`, `key_claim`, no excerpt, INTERNAL
