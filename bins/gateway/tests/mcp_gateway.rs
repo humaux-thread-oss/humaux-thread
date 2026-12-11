@@ -16099,7 +16099,7 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
     }
 }
 
-fn reap_expired_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge, consumed: i64) {
+fn expire_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge) {
     assert_eq!(read_window_counts(handle), (1, 0));
     // dep: PostgreSQL(owner) — simulate expiry by advancing this synthetic lease to the database clock.
     let changed = handle
@@ -16111,7 +16111,9 @@ fn reap_expired_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge, 
         )
         .unwrap();
     assert_eq!(changed, 1);
+}
 
+fn reap_expired_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge, consumed: i64) {
     let mut txn = handle.admin.transaction().unwrap();
     // dep: PostgreSQL(role_maintenance) — run the same scoped reaper used by the lease acceptance fixture.
     txn.batch_execute("SET LOCAL ROLE role_maintenance")
@@ -16233,6 +16235,7 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
             // The ordinary read writes its finished audit inside the settlement transaction.
             let finished = (consumed != 0).then_some("OK");
             let charge = assert_memory_get_charge(handle, Some(request), state, finished, denials);
+            expire_memory_get_lease(handle, &charge);
             reap_expired_memory_get_lease(handle, &charge, consumed);
             let settled = assert_memory_get_charge(handle, Some(request), state, finished, denials);
             assert_eq!(settled.event, charge.event);
@@ -30541,6 +30544,41 @@ fn assert_note_charge_state(
     assert_eq!(row.get::<_, i64>(4), writes);
 }
 
+fn start_memory_get_gateway_pair(
+    handle: &mut Handle,
+) -> (
+    [GatewayProcess; 2],
+    [SyntheticServiceCredential; 2],
+    [u32; 2],
+) {
+    let credentials = [0, 1].map(|_| {
+        let prefix = format!("dual{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let wire = format!("{prefix}.{}", "e".repeat(32));
+        handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    });
+    let processes = [0, 1].map(|_| {
+        GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+            handle,
+            unused_loopback_address(),
+        ))
+        .expect("independent gateway process starts")
+    });
+    let pids = processes
+        .each_ref()
+        .map(|p| p.child.as_ref().expect("running Gateway child").id());
+    assert_ne!(pids[0], pids[1]);
+    assert_ne!(processes[0].address, processes[1].address);
+    for process in &processes {
+        assert_eq!(supervision_probe(process.address, "/readyz"), 200);
+    }
+    (processes, credentials, pids)
+}
+
 #[test]
 fn memory_get_two_gateway_processes_share_the_last_quota_slot() {
     run_db_fixture::<Fixture, _>("dual gateway memory.get quota", |mut handle| {
@@ -30548,32 +30586,7 @@ fn memory_get_two_gateway_processes_share_the_last_quota_slot() {
         let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
         let memory = handle.seed_workspace_visible_context_record().memory_id;
         provision_stream_pair_blocking(&handle, handle.workspace_id);
-        let credentials = [0, 1].map(|_| {
-            let prefix = format!("dual{}", &Uuid::new_v4().simple().to_string()[..12]);
-            let wire = format!("{prefix}.{}", "e".repeat(32));
-            handle.seed_synthetic_service_credential(
-                SyntheticCredentialScopes::RememberWriteAndContextRead,
-                &prefix,
-                &wire,
-                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-            )
-        });
-        let [left, right] = [0, 1].map(|_| {
-            GatewayProcess::start(&GatewayProcessConfig::for_fixture(
-                &handle,
-                unused_loopback_address(),
-            ))
-            .expect("independent gateway process starts")
-        });
-        let pids = [
-            left.child.as_ref().expect("left child").id(),
-            right.child.as_ref().expect("right child").id(),
-        ];
-        assert_ne!(pids[0], pids[1]);
-        assert_ne!(left.address, right.address);
-        for address in [left.address, right.address] {
-            assert_eq!(supervision_probe(address, "/readyz"), 200);
-        }
+        let ([left, right], credentials, pids) = start_memory_get_gateway_pair(&mut handle);
 
         let mut owner = handle.owner_client().expect("fixture window lock holder");
         let mut barrier = owner.transaction().expect("fixture lock transaction");
@@ -30632,6 +30645,186 @@ fn memory_get_two_gateway_processes_share_the_last_quota_slot() {
             winner,
         );
     });
+}
+
+#[test]
+fn memory_get_two_gateway_processes_regain_capacity_after_reaping() {
+    run_db_fixture::<Fixture, _>("dual gateway released lease capacity", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
+        let memory = handle.seed_workspace_visible_context_record().memory_id;
+        provision_stream_pair_blocking(&handle, handle.workspace_id);
+        let ([a, b], [credential_a, credential_b], pids) =
+            start_memory_get_gateway_pair(&mut handle);
+        println!(
+            "dual gateway release: tenant={} processes={pids:?}",
+            handle.tenant_id
+        );
+        let get = |handle: &Handle, address, bearer: &str, id, memory_id: Uuid| {
+            handle.rt.block_on(raw_request(
+                address,
+                &tool_call_headers("memory", bearer),
+                &rpc(
+                    id,
+                    "tools/call",
+                    call_params("memory", json!({"action":"get", "memory_id":memory_id})),
+                ),
+            ))
+        };
+
+        let (status, release) = get(&handle, a.address, &credential_a.bearer, 1, Uuid::now_v7());
+        assert_eq!(status, 200, "{release}");
+        assert_memory_not_found(&release);
+        let released =
+            assert_memory_get_charge(&mut handle, None, "RELEASED", Some("NOT_FOUND"), 0);
+        assert_eq!(released.slot, 0);
+        let window = assert_read_lease_window(&mut handle, &released, plan, "ACTIVE", true);
+        assert_eq!(read_window_counts(&mut handle), (1, 0));
+
+        let assert_b_denied = |handle: &mut Handle, id| {
+            let (status, denied) = get(handle, b.address, &credential_b.bearer, id, memory);
+            assert_eq!(status, 429, "{denied}");
+            assert_eq!(denied["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+            let counts = read_window_counts(handle);
+            assert_eq!(counts, (1, 0));
+            println!(
+                "dual gateway release: B rpc={id} HTTP={status} QUOTA_EXHAUSTED reserved/consumed={counts:?}"
+            );
+        };
+        assert_b_denied(&mut handle, 2);
+        expire_memory_get_lease(&mut handle, &released);
+        assert_eq!(
+            assert_read_lease_window(&mut handle, &released, plan, "ACTIVE", false),
+            window
+        );
+        assert_b_denied(&mut handle, 3);
+
+        reap_expired_memory_get_lease(&mut handle, &released, 0);
+        assert_eq!(
+            assert_read_lease_window(&mut handle, &released, plan, "SETTLED", false),
+            window
+        );
+        let (status, response) = get(&handle, b.address, &credential_b.bearer, 4, memory);
+        assert_eq!(status, 200, "{response}");
+        assert_memory_response(&response, memory, 5);
+        let [before, after, allowed] = assert_cross_process_release_audits(
+            &mut handle,
+            &credential_a,
+            &credential_b,
+            &released,
+        );
+        let consumed =
+            assert_memory_get_charge(&mut handle, Some(allowed), "CONSUMED", Some("OK"), 0);
+        assert_ne!(released.lease, consumed.lease);
+        assert_ne!(released.boot, consumed.boot);
+        assert_eq!(consumed.slot, 0);
+        assert_eq!(
+            assert_read_lease_window(&mut handle, &consumed, plan, "ACTIVE", true),
+            window
+        );
+        expire_memory_get_lease(&mut handle, &consumed);
+        reap_expired_memory_get_lease(&mut handle, &consumed, 1);
+        let old = assert_memory_get_charge(
+            &mut handle,
+            Some(released.request),
+            "RELEASED",
+            Some("NOT_FOUND"),
+            0,
+        );
+        assert_eq!(old.terminal_audit, released.terminal_audit);
+        println!(
+            "dual gateway release: B rejected requests={before}/{after}; successful request={allowed}; same window={window}; settled total=1"
+        );
+    });
+}
+
+fn assert_read_lease_window(
+    handle: &mut Handle,
+    charge: &MemoryGetCharge,
+    plan: Uuid,
+    state: &str,
+    unexpired: bool,
+) -> String {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT q.window_start::text,q.hard_limit,l.state,l.plan_version_id,l.granted_slots,
+                l.gateway_boot_id,l.fence_generation,l.expires_at > clock_timestamp(),
+                h.window_start=q.window_start
+         FROM control.quota_windows q JOIN control.quota_leases l
+           USING (tenant_id,entitlement_key,window_start)
+         JOIN control.memory_get_lease_slots h USING (tenant_id,lease_id)
+         WHERE q.tenant_id=$1 AND l.lease_id=$2 AND h.request_id=$3
+           AND q.entitlement_key='mcp.billable_operations.per_period'
+           AND q.window_end > clock_timestamp()",
+            &[&handle.tenant_id, &charge.lease, &charge.request],
+        )
+        .expect("exact slot and owned lease in the same open quota window");
+    let window: String = row.get(0);
+    assert_eq!((row.get::<_, i64>(1), row.get::<_, i32>(4)), (1, 1));
+    assert_eq!(
+        (row.get::<_, &str>(2), row.get::<_, Uuid>(3)),
+        (state, plan)
+    );
+    assert_eq!(row.get::<_, Uuid>(5), charge.boot);
+    let fence = row.get::<_, i64>(6);
+    assert_eq!(fence, charge.fence + i64::from(state == "SETTLED"));
+    assert_eq!(
+        (row.get::<_, bool>(7), row.get::<_, bool>(8)),
+        (unexpired, true)
+    );
+    println!(
+        "dual gateway lease: request={} window={window} lease={} boot={} fence={fence} state={state} unexpired={unexpired}",
+        charge.request, charge.lease, charge.boot
+    );
+    window
+}
+
+fn assert_cross_process_release_audits(
+    handle: &mut Handle,
+    a: &SyntheticServiceCredential,
+    b: &SyntheticServiceCredential,
+    released: &MemoryGetCharge,
+) -> [Uuid; 3] {
+    let rows = handle
+        .admin
+        .query(
+            "SELECT actor_id::uuid,request_id::uuid,action,result FROM control.audit_events
+         WHERE tenant_id=$1 AND resource_id='memory.get' ORDER BY audit_seq",
+            &[&handle.tenant_id],
+        )
+        .expect("read the original Gateway receipts for both processes");
+    let audits: Vec<(Uuid, Uuid, String, String)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    assert_eq!(audits.len(), 8, "{audits:?}");
+    assert!(
+        audits[..3]
+            .iter()
+            .all(|x| x.0 == a.api_key_id && x.1 == released.request)
+    );
+    assert!(audits[3..].iter().all(|x| x.0 == b.api_key_id));
+    let [before, after, allowed] = [audits[3].1, audits[4].1, audits[5].1];
+    assert_ne!(before, after);
+    assert_ne!(before, allowed);
+    assert_ne!(after, allowed);
+    assert!(
+        audits[3..5]
+            .iter()
+            .all(|x| x.2 == "MCP_REQUEST_DENIED" && x.3 == "QUOTA_EXHAUSTED")
+    );
+    assert!(audits[5..].iter().all(|x| x.1 == allowed && x.3 == "OK"));
+    let row = handle.admin.query_one(
+        "SELECT
+          (SELECT count(*) FROM control.memory_get_lease_slots WHERE tenant_id=$1),
+          (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation='memory.get'),
+          (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND operation='memory.get')",
+        &[&handle.tenant_id],
+    ).expect("one billed read and no fallback to legacy reservation");
+    assert_eq!([row.get::<_, i64>(0), row.get(1), row.get(2)], [2, 1, 0]);
+    println!("dual gateway release audits: {audits:?}");
+    [before, after, allowed]
 }
 
 async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: i32) -> Vec<i32> {
