@@ -526,6 +526,7 @@ fn seed_memory_with_visibility(
         "TENANT_SHARED",
         None,
         None,
+        None,
     )
 }
 
@@ -546,6 +547,7 @@ fn seed_memory_with_visibility_and_evidence(
     evidence_visibility_class: &str,
     evidence_visibility_user_id: Option<Uuid>,
     evidence_visibility_workspace_id: Option<Uuid>,
+    note_body: Option<&str>,
 ) -> (i64, Uuid) {
     // §6.1.2 WITH CHECK: writing USER_PRIVATE/WORKSPACE_SHARED evidence needs the acting
     // member in `humaux.user_id` (remember.rs:450 sets it from `authorization_user_id`) — and
@@ -564,7 +566,7 @@ fn seed_memory_with_visibility_and_evidence(
         consistency_token_expires_at: time::OffsetDateTime::now_utc()
             + std::time::Duration::from_secs(3600),
         batch_id: None,
-        payload_sha256: payload_sha256(content.as_bytes()),
+        payload_sha256: payload_sha256(note_body.unwrap_or(content).as_bytes()),
         data_class: "INTERNAL".to_owned(),
         origin_class: EvidenceOriginClass::DirectUserInput,
         origin_principal_id: None,
@@ -575,7 +577,10 @@ fn seed_memory_with_visibility_and_evidence(
         reasoning_domain_id: handle.reasoning_domain_id,
         occurred_at: None,
         event_kind: "MANUAL_NOTE".to_owned(),
-        event_payload: serde_json::json!({ "content": content }),
+        event_payload: note_body.map_or_else(
+            || serde_json::json!({ "content": content }),
+            |body| serde_json::json!(body),
+        ),
         subjects: humaux_domain::subject::SubjectDeclaration::default(),
         affects: Vec::new(),
         mood_half_life: None,
@@ -1875,6 +1880,7 @@ fn non_tenant_shared_evidence_still_resolves_and_advances_checkpoint() {
                 "USER_PRIVATE",
                 Some(user_a),
                 None,
+                None,
             );
             let (seq2, _) = seed_memory_with_visibility_and_evidence(
                 &mut handle,
@@ -1886,6 +1892,7 @@ fn non_tenant_shared_evidence_still_resolves_and_advances_checkpoint() {
                 "WORKSPACE_SHARED",
                 None,
                 Some(workspace_w),
+                None,
             );
             assert_eq!((seq1, seq2), (1, 2));
             let provider = Arc::new(TestDoubleProvider::new(
@@ -3999,13 +4006,17 @@ mod note_chunk_projection {
     /// One identity note in `scope_id`: the fixture's Evidence + Memory, its content made a note's (`title`,
     /// `key_claim` = the body, ADR-0067 D-E) and the identity contract naming the Memory as the Evidence's output.
     fn seed_note(handle: &mut Handle, scope_id: Uuid, title: &str, body: &str) -> (i64, Uuid) {
-        let (seq, memory_id) = seed_memory_with_visibility(
+        let (seq, memory_id) = seed_memory_with_visibility_and_evidence(
             handle,
             scope_id,
             &format!("note evidence {}", Uuid::new_v4()),
             "TENANT_SHARED",
             None,
             None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some(body),
         );
         let body_sha256 = Sha256::digest(body.as_bytes()).to_vec();
         let mut txn = handle.admin.transaction().expect("owner transaction");
@@ -4310,20 +4321,48 @@ mod note_chunk_projection {
     /// drop `with_chunk` ⇒ red on the payload.
     #[test]
     fn long_note_is_projected_as_chunks() {
-        run_db_fixture::<Fixture, _>("long_note_is_projected_as_chunks", |mut handle| {
+        assert_long_note_chunks("long_note_is_projected_as_chunks", false);
+    }
+
+    #[test]
+    fn g_m07_3_event_only_note_matches_legacy_chunk_count_and_card_text() {
+        assert_long_note_chunks(
+            "g_m07_3_event_only_note_matches_legacy_chunk_count_and_card_text",
+            true,
+        );
+    }
+
+    fn assert_long_note_chunks(test: &str, event_only: bool) {
+        run_db_fixture::<Fixture, _>(test, |mut handle| {
             let mut guard = PolicyGuard::hold();
             guard.enable();
             let scope_id = Uuid::new_v4();
             let title = "a long verbatim note";
             let body = prose(2_000);
             let (seq, note) = seed_note(&mut handle, scope_id, title, &body);
+            if event_only {
+                handle.admin.execute(
+                    "UPDATE private.memory_records SET content = content - 'key_claim' WHERE memory_id = $1",
+                    &[&note],
+                ).expect("fixture shape after the writer drops the duplicate body");
+            }
             let count = sql_chunk_count(&mut handle, title, &body);
             assert!(count > 1, "the fixture note is long");
+            assert_eq!(
+                ledger_slots(&mut handle, scope_id),
+                (i64::from(count), 0, i64::from(count), 0, 0),
+                "the point ledger counts canonical text before projection",
+            );
             let spy = Spy::new();
             let (deps, fingerprint) = labeled_deps(&handle, scope_id, &spy);
             assert_eq!(run(&handle, &deps), (1, 0, 0));
             let key = key(&handle, scope_id);
             assert_eq!(stream_log_state(&mut handle, &key, seq), "DONE");
+            assert_eq!(
+                ledger_slots(&mut handle, scope_id),
+                (i64::from(count), i64::from(count), 0, 0, 0),
+                "the ledger settles the projected canonical chunks",
+            );
 
             let legacy = registration_for(&mut handle, scope_id, &deps.embedding_version, note);
             let ids = chunk_ids(&legacy, count);
