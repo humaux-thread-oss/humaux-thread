@@ -16135,16 +16135,30 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
             operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
             let memory = handle.seed_workspace_visible_context_record().memory_id;
             let observation = Arc::new(std::sync::Mutex::new(None));
+            let budget = Duration::from_secs(8);
             let (status, response) = handle.rt.block_on(async {
                 let proxy = start_commit_ack_proxy(fault)
                     .await
                     .expect("isolated PG proxy");
-                let runtime = handle
-                    .runtime_via_loopback_proxy(proxy.port())
-                    .await
-                    .expect("controlled Gateway runtime");
+                let pool = Arc::new(
+                    handle
+                        .runtime_via_loopback_proxy(proxy.port())
+                        .await
+                        .expect("controlled Gateway runtime"),
+                );
+                let mut settings = guard_settings();
+                settings.finalize_timeout = budget;
+                let request_guard = Arc::new(
+                    build_gateway_guard(Arc::clone(&pool), settings)
+                        .expect("explicit readback budget"),
+                );
                 let app = MemoryGetRetryApp {
-                    app: application(handle, runtime),
+                    app: application_with_guard(
+                        handle,
+                        request_guard,
+                        pool,
+                        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+                    ),
                     observation: Arc::clone(&observation),
                 };
                 let (address, server) = start_mcp(app, false).await;
@@ -16179,7 +16193,6 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
                 .unwrap()
                 .take()
                 .expect("same admitted request was retried");
-            let budget = guard_settings().finalize_timeout;
             assert!(
                 first_elapsed < budget,
                 "{fault:?} {first_elapsed:?} / {budget:?}"
