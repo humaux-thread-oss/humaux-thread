@@ -11,16 +11,38 @@ edition = "core"
 [target.'cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 # why: Linux Landlock, seccomp and process limits; used-by: [tests, worker::sandbox, worker::sandbox::limits, worker::sandbox::probe, worker::tests::sandbox]
 libc = "0.2"
+# why: C-M17-3 processor frames; used-by: [worker::extract, worker::scan, worker::tests::sandbox, worker::tests::scan]
+ciborium = "0.2"
+# why: bounded in-process PNG decoding after sandbox setup; used-by: [worker::extract, worker::tests::sandbox]
+png = "0.18.1"
 
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
-# why: C-M17-3 scan frames; used-by: [worker::scan, worker::tests::scan]
-ciborium = "0.2"
 # why: Typed scan frames and Gitleaks receipt; used-by: [worker::scan, worker::tests::scan]
 serde = { version = "1", features = ["derive"] }
 # why: Pinned Gitleaks report format; used-by: [worker::scan]
 serde_json = "1"
-# why: Verify the opened Gitleaks executable against release.lock; used-by: [worker::scan]
+# why: Verify the opened Gitleaks executable and the CI uploaded bytes; used-by: [worker::scan, worker::tests::sandbox]
 sha2 = "0.11"
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dev-dependencies]
+# why: use the real temporary object and upload adapters in the native image test; used-by: [worker::tests::sandbox]
+humaux-adapters = { path = "../../crates/adapters" }
+# why: construct the normal upload request; used-by: [worker::tests::sandbox]
+humaux-application = { path = "../../crates/application" }
+# why: shared role-bound upload fixture; used-by: [worker::tests::sandbox]
+humaux-domain = { path = "../../crates/domain" }
+# why: shared disposable upload fixture; used-by: [worker::tests::sandbox]
+humaux-testkit = { path = "../../crates/testkit" }
+# why: shared fixture and persisted upload readback; used-by: [worker::tests::sandbox]
+postgres = "0.19"
+# why: shared fixture and normal upload-port pool binding; used-by: [worker::tests::sandbox]
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "uuid"] }
+# why: shared fixture runtime; used-by: [worker::tests::sandbox]
+tokio = { version = "1", features = ["rt-multi-thread"] }
+# why: shared fixture synthetic state; used-by: [worker::tests::sandbox]
+serde_json = "1"
+# why: isolated temporary upload root; used-by: [worker::tests::sandbox]
+tempfile = "3"
 
 [lints]
 workspace = true

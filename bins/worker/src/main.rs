@@ -1,9 +1,14 @@
 //! `worker::main` — `humaux-worker` 进程入口（最小必要进程集见 §4.2；admin 探针契约见 §4.4）。
-//! Depends-on: crates=[]; services=[]; env=[]; modules=[worker::sandbox]
+//! Depends-on: crates=[]; services=[]; env=[]; modules=[worker::extract, worker::sandbox]
 //! Called-by: [process(humaux-worker)]
 //! Invariants: []
 //! Spec: Baseline §4; §4.2; §4.4; §67.2
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod extract;
 mod sandbox;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod scan;
