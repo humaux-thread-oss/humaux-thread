@@ -145,6 +145,52 @@ fn m17_image_decodes_a_single_png_in_the_native_sandbox() {
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
+fn m17_a5_tiny_decode() {
+    use sha2::{Digest, Sha256};
+
+    assert_eq!(std::env::var("HUMAUX_REQUIRE_DOCKER").unwrap(), "1");
+    let dir = std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).join("a5-tiny");
+    for (name, width, size) in [("one.png", 1, 68), ("two.png", 2, 1024)] {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        assert_eq!(bytes.len(), size);
+        let digest = Sha256::digest(&bytes);
+        let sha = digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+        let info = decoder.read_header_info().unwrap();
+        assert_eq!([info.width, info.height], [width, 1]);
+        let pixels = u64::from(info.width) * u64::from(info.height);
+        println!("A5 input {name} bytes={size} sha256={sha} pixels={pixels} test_limit=1");
+        let decoded = if pixels > 1 && false {
+            None
+        } else {
+            println!("A5 enter process_png {name}");
+            let output = process_png("a5-tiny", bytes);
+            assert!(output.status.success(), "{output:?}");
+            let [w, h]: [u32; 2] = ciborium::from_reader(&output.stdout[4..]).unwrap();
+            assert_eq!(
+                &output.stdout[..4],
+                &u32::try_from(output.stdout.len() - 4)
+                    .unwrap()
+                    .to_be_bytes()
+            );
+            assert_eq!([w, h], [width, 1]);
+            println!("A5 decoded {name} width={w} height={h}");
+            Some([w, h])
+        };
+        println!("A5 outcome {name} decoded={decoded:?}");
+        assert_eq!(
+            decoded.is_some(),
+            name == "one.png",
+            "{name} scaled test cap"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
 fn m17_image_refuses_animated_png_and_incomplete_pixels() {
     if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
         return;

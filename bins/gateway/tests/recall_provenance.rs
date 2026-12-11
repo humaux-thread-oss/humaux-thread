@@ -655,6 +655,80 @@ fn assert_uploaded_text(
 }
 
 #[test]
+fn m17_a5_tiny_uploads() {
+    run_db_fixture::<Fixture, _>("m17_a5_tiny_uploads", |mut owner| {
+        owner.seed_current_entitlement_and_window(100);
+        let credential = provision_artifact(&mut owner);
+        let volume = UploadVolume::new();
+        let app = volume.gateway(&owner);
+        let out =
+            std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).join("a5-tiny");
+        std::fs::create_dir(&out).unwrap();
+        let tiny_png = hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
+        // A legal tEXt chunk pads the two-pixel fixture to exactly 1024 bytes.
+        let mut two = hex::decode("89504e470d0a1a0a0000000d4948445200000002000000010800000000d1492056000003b07445587470616400").unwrap();
+        two.extend([b'a'; 940]);
+        two.extend(
+            hex::decode(
+                "5f1359f20000000b49444154789c63e0120100002b001f976c87250000000049454e44ae426082",
+            )
+            .unwrap(),
+        );
+        assert_eq!(two.len(), 1024);
+        let sessions = owner.rt.block_on(async {
+            let (address, server) = start(app).await;
+            let bearer = &credential.bearer;
+            let mut sessions = Vec::new();
+            for (name, bytes) in [("one.png", tiny_png), ("two.png", two)] {
+                let session = create_upload(
+                    address,
+                    bearer,
+                    name,
+                    "image/png",
+                    bytes.len(),
+                    false,
+                    false,
+                )
+                .await;
+                assert_eq!(put_upload(address, bearer, &session, 0, &bytes).await, 204);
+                let digest = Sha256::digest(&bytes).into();
+                let (code, _) = commit_upload(address, bearer, &session, &digest).await;
+                assert_eq!(code, 200);
+                sessions.push((name, session, bytes, digest));
+            }
+            server.abort();
+            sessions
+        });
+        for (name, session, bytes, digest) in sessions {
+            let row = upload_row(&mut owner, &session);
+            assert_eq!(row.get::<_, String>(0), "ACCEPTED");
+            assert_eq!(row.get::<_, Vec<u8>>(1), digest);
+            assert_eq!(row.get::<_, String>(2), "IMAGE");
+            assert_eq!(row.get::<_, String>(3), "USER_PRIVATE");
+            for col in 5..=7 {
+                assert!(row.get::<_, bool>(col));
+            }
+            let id = session["session_id"].as_str().unwrap();
+            let chunk = volume
+                .0
+                .join("tmp")
+                .join(owner.tenant_id.to_string())
+                .join(id)
+                .join("chunks/0");
+            let stored = std::fs::read(chunk).unwrap();
+            assert_eq!(stored, bytes);
+            std::fs::write(out.join(name), &stored).unwrap();
+            println!(
+                "A5 accepted {name} session={id} bytes={} sha256={}",
+                stored.len(),
+                hex::encode(digest)
+            );
+        }
+        remove_upload_fixtures(&mut owner);
+    });
+}
+
+#[test]
 fn m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing() {
     run_db_fixture::<Fixture, _>(
         "m17_upload_rejects_hash_type_pixels_and_shared_images_before_processing",
