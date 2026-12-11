@@ -116,6 +116,30 @@ fi
 cat "$root/drift-out"
 grep -q 'scratch counts differ from exported snapshot' "$root/drift-out"
 assert_previous
+# G-M23-2/4: a filtered dump or a changed data-table set must leave the prior export intact.
+mkdir "$root/scope"
+cat > "$root/scope/pg_dump" <<SH
+#!/bin/bash
+set -e
+mapfile -t extra < "$root/scope/args"
+exec "$real_dump" "\$@" "\${extra[@]}"
+SH
+chmod +x "$root/scope/pg_dump"
+refuse_dump() {
+    local reason="$1"
+    shift
+    printf '%s\n' "$@" > "$root/scope/args"
+    if PATH="$root/scope:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/scope/out" 2>&1; then
+        echo "unexpectedly accepted dump with $*" >&2
+        exit 1
+    fi
+    cat "$root/scope/out"
+    grep -Fq "$reason" "$root/scope/out"
+    assert_previous
+}
+refuse_dump 'dump TOC differs from catalog data relations' --table=projection.memory_vectors
+refuse_dump 'dump TOC differs from catalog data relations' --exclude-table=private.memory_evidence
+refuse_dump 'scratch counts differ from exported snapshot' --role=pg_read_all_data --enable-row-security
 real_restore=$(command -v pg_restore)
 mkdir "$root/truncate"
 cat > "$root/truncate/pg_restore" <<SH
