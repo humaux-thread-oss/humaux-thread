@@ -69,6 +69,22 @@ fn g_m13_5_missing_duplicate_unknown_and_invalid_values_fail_loading() {
     ] {
         assert!(parse_values(&bad, &TYPES).is_err());
     }
+
+    let state_only = "policy_id = \"test\"\nversion = 1\n[[memory_type]]\nname = \"STATE\"";
+    for (threshold, reason) in [
+        // First day count whose conversion to seconds exceeds u64::MAX.
+        (
+            "aging_after_days = 213_503_982_334_602",
+            "threshold overflows seconds",
+        ),
+        ("stale_after_days = 30", "invalid thresholds for STATE"),
+    ] {
+        let raw = format!("{state_only}\n{threshold}");
+        assert_eq!(
+            parse_values(&raw, &["STATE"]).expect_err(threshold).reason,
+            reason
+        );
+    }
 }
 
 #[test]
