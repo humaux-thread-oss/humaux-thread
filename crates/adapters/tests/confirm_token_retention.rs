@@ -295,3 +295,38 @@ fn the_maintenance_role_cannot_delete_a_confirm_token_directly() {
         },
     );
 }
+
+#[test]
+fn issue_13_rehearsal_seed_and_counts() {
+    run_db_fixture::<ConfirmTokenFixture, _>("issue-13 disposable rehearsal", |mut handle| {
+        let version: i32 = handle
+            .admin
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .expect("PG19 version")
+            .get(0);
+        assert_eq!(version / 10000, 19);
+        let script = include_str!("../../../docs/ops/rehearse.sh");
+        let seed = script
+            .split_once("<<'MDSQL'\n")
+            .expect("rehearsal seed start")
+            .1
+            .split_once("\nMDSQL\n")
+            .expect("rehearsal seed end")
+            .0;
+        let seed = seed
+            .replace(":'k'", "'6'")
+            .replace(":'run_id'", "'1bafce20-9604-4b60-aa9e-3442a34b5ed0'");
+        let mut transaction = handle.admin.transaction().expect("disposable transaction");
+        if let Err(error) = transaction.batch_execute(&seed) {
+            let error = error.as_db_error().expect("SQL error");
+            panic!(
+                "rehearsal seed SQLSTATE={} constraint={:?}: {}",
+                error.code().code(),
+                error.constraint(),
+                error.message()
+            );
+        }
+        transaction.commit().expect("rehearsal seed");
+        println!("issue-13 seed passed on PG{version}");
+    });
+}
