@@ -4259,6 +4259,15 @@ mod note_chunk_projection {
         user: Uuid,
         allowed: &[Uuid],
     ) -> i64 {
+        scoped_ledger_slots(handle, workspace, user, allowed).0
+    }
+
+    fn scoped_ledger_slots(
+        handle: &mut Handle,
+        workspace: Uuid,
+        user: Uuid,
+        allowed: &[Uuid],
+    ) -> (i64, i64, i64, i64, i64) {
         let (tenant_id, scope, id, domain, kind, version) = key(handle, workspace);
         let mut txn = handle
             .admin
@@ -4270,8 +4279,9 @@ mod note_chunk_projection {
              SET LOCAL humaux.user_id = '{user}';",
         ))
         .expect("gateway scope");
-        txn.query_one(
-            "SELECT points_expected FROM projection.stream_point_ledger_scoped(
+        let row = txn.query_one(
+            "SELECT points_expected, points_settled, points_in_flight, points_unsettled, points_retiring
+             FROM projection.stream_point_ledger_scoped(
                $1,$2,$3,$4,$5,$6,'SECRET_MATERIAL',$7,NULL,$8)",
             &[
                 &tenant_id,
@@ -4284,8 +4294,75 @@ mod note_chunk_projection {
                 &allowed,
             ],
         )
-        .expect("scoped ledger")
-        .get(0)
+        .expect("scoped ledger");
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+    }
+
+    #[test]
+    fn g_m07_3_scoped_ledger_counts_only_worker_projectable_chunks() {
+        run_db_fixture::<Fixture, _>(
+            "g_m07_3_scoped_ledger_counts_only_worker_projectable_chunks",
+            |mut handle| {
+                let mut guard = PolicyGuard::hold();
+                guard.enable();
+                let workspace = seed_workspace(&mut handle);
+                let member = seed_member(&mut handle, workspace);
+                let title = "A long identity note";
+                let body = prose(2_000);
+                let (matching_seq, matching) = seed_note(&mut handle, workspace, title, &body);
+                let unbound_body = prose(2_100);
+                let (mismatched_seq, mismatched) = seed_memory_with_visibility_and_evidence(
+                    &mut handle,
+                    workspace,
+                    "mismatched event fixture",
+                    "TENANT_SHARED",
+                    None,
+                    None,
+                    "TENANT_SHARED",
+                    None,
+                    None,
+                    Some(&unbound_body),
+                );
+                bind_note(&mut handle, mismatched, title, &body);
+
+                let count = i64::from(sql_chunk_count(&mut handle, title, &body));
+                assert!(count > 1);
+                assert!(sql_chunk_count(&mut handle, title, &unbound_body) > 1);
+                let matching_before =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]);
+                let mismatched_before =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]);
+                let spy = Spy::new();
+                let (deps, _) = labeled_deps(&handle, workspace, &spy);
+                assert_eq!(run(&handle, &deps), (1, 1, 0));
+                let key = key(&handle, workspace);
+                assert_eq!(stream_log_state(&mut handle, &key, matching_seq), "DONE");
+                assert_eq!(
+                    stream_log_state(&mut handle, &key, mismatched_seq),
+                    "FAILED"
+                );
+                assert_eq!(
+                    stream_log_error_class(&mut handle, &key, mismatched_seq).as_deref(),
+                    Some("card_unbuildable")
+                );
+                assert_eq!(slot_rows(&mut handle, matching).len() as i64, count);
+                assert!(slot_rows(&mut handle, mismatched).is_empty());
+                assert!(spy.seen().iter().all(|(id, _)| *id == matching));
+                let matching_after =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]);
+                let mismatched_after =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]);
+                assert_eq!(
+                    (matching_before, matching_after),
+                    ((count, 0, count, 0, 0), (count, count, 0, 0, 0))
+                );
+                assert_eq!(
+                    (mismatched_before, mismatched_after),
+                    ((1, 0, 1, 0, 0), (1, 0, 0, 1, 0)),
+                    "a hash mismatch keeps one base slot and one failed-ticket slack slot"
+                );
+            },
+        );
     }
 
     /// The `CardInput` fields the worker's `card_input` reads for a note (`title`, `key_claim`, no excerpt, INTERNAL
