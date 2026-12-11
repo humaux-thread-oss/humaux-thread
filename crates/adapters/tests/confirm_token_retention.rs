@@ -301,9 +301,10 @@ fn issue_13_rehearsal_seed_and_counts() {
     const SCRIPT: &str = include_str!("../../../docs/ops/rehearse.sh");
 
     fn quoted(name: &str) -> &str {
+        let prefix = format!("{name}=");
         SCRIPT
             .lines()
-            .find_map(|line| line.trim_start().strip_prefix(&format!("{name}=")))
+            .find_map(|line| line.trim_start().strip_prefix(prefix.as_str()))
             .and_then(|assignment| {
                 let content = assignment.split_once('"')?.1;
                 content.split_once('"').map(|(value, _)| value)
@@ -332,6 +333,7 @@ fn issue_13_rehearsal_seed_and_counts() {
         }
         key.replace("$MD_COUNTS_SQL", &counts)
             .replace("$MD_TENANTS_SQL", &tenants)
+            .replace("$CELL_ID", &cell)
     }
 
     fn seed(db: &mut Client, cell: Uuid) {
