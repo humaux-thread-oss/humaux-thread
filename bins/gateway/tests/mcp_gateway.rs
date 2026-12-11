@@ -30987,7 +30987,7 @@ async fn observe_gateway_quota_wait(
                  ORDER BY a.pid",
                     &[&blocker, &statement],
                 )
-                .expect("observe both PostgreSQL backends queued on this fixture window")
+                .expect("observe both PostgreSQL backends queued on the fixture advisory lock")
                 .into_iter()
                 .map(|r| r.get::<_, i32>(0))
                 .collect::<Vec<_>>()
