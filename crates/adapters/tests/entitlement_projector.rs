@@ -797,6 +797,71 @@ fn assert_forward_routes(
     );
 }
 
+fn approve_forward_test_plan(
+    h: &mut Handle,
+    tenant: Uuid,
+    other: Uuid,
+    approval: Uuid,
+    window: &(String, String),
+    admin: &AdminAction<'_>,
+) {
+    assert!(approve_forward(&mut h.admin, tenant, approval, 3, window).is_err());
+    assert!(approve_forward(&mut h.admin, other, approval, 2, window).is_err());
+    assert!(
+        approve_forward(
+            &mut h.admin,
+            tenant,
+            approval,
+            2,
+            &(window.1.clone(), window.0.clone())
+        )
+        .is_err()
+    );
+    assert!(approve_forward(&mut h.admin, tenant, approval, 2, window).unwrap());
+    assert!(!approve_forward(&mut h.admin, tenant, approval, 2, window).unwrap());
+    assert_eq!(
+        approve_forward(&mut h.admin, tenant, approval, 1, window)
+            .unwrap_err()
+            .code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+
+    assert!(
+        h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
+            &h.maintenance,
+            other,
+            approval,
+            admin
+        ))
+        .is_err()
+    );
+    assert!(
+        h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
+            &h.maintenance,
+            tenant,
+            Uuid::new_v4(),
+            admin
+        ))
+        .is_err()
+    );
+    let wrong_policy = Uuid::new_v4();
+    assert!(approve_forward(&mut h.admin, tenant, wrong_policy, 4, window).unwrap());
+    let error =
+        h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
+            &h.maintenance,
+            tenant,
+            wrong_policy,
+            admin,
+        ))
+        .expect_err("publication alone does not authorize changing the issued policy");
+    assert!(
+        error
+            .to_string()
+            .contains("would change the issued BMO policy"),
+        "{error}"
+    );
+}
+
 #[test]
 fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
     run_db_fixture::<ProjectorFixture, _>(
@@ -818,27 +883,6 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
             let approval = Uuid::new_v4();
             let legacy = Uuid::new_v4();
             let window = seed_forward_legacy_window(&mut h, tenant, legacy);
-            assert!(approve_forward(&mut h.admin, tenant, approval, 3, &window).is_err());
-            assert!(approve_forward(&mut h.admin, other, approval, 2, &window).is_err());
-            assert!(
-                approve_forward(
-                    &mut h.admin,
-                    tenant,
-                    approval,
-                    2,
-                    &(window.1.clone(), window.0.clone())
-                )
-                .is_err()
-            );
-            assert!(approve_forward(&mut h.admin, tenant, approval, 2, &window).unwrap());
-            assert!(!approve_forward(&mut h.admin, tenant, approval, 2, &window).unwrap());
-            assert_eq!(
-                approve_forward(&mut h.admin, tenant, approval, 1, &window)
-                    .unwrap_err()
-                    .code(),
-                Some(&SqlState::UNIQUE_VIOLATION)
-            );
-
             let admin = AdminAction {
                 actor: "maintenance-operator",
                 reason: "synthetic forward issuance",
@@ -846,41 +890,7 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
                 trace_id: "issue-trace-0358",
                 step_up_auth_context: "synthetic-step-up",
             };
-            assert!(
-                h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
-                    &h.maintenance,
-                    other,
-                    approval,
-                    &admin
-                ))
-                .is_err()
-            );
-            assert!(
-                h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
-                    &h.maintenance,
-                    tenant,
-                    Uuid::new_v4(),
-                    &admin
-                ))
-                .is_err()
-            );
-            let wrong_policy = Uuid::new_v4();
-            assert!(approve_forward(&mut h.admin, tenant, wrong_policy, 4, &window).unwrap());
-            let error =
-                h.rt.block_on(operator_provisioning::issue_forward_bmo_plan(
-                    &h.maintenance,
-                    tenant,
-                    wrong_policy,
-                    &admin,
-                ))
-                .expect_err("publication alone does not authorize changing the issued policy");
-            assert!(
-                error
-                    .to_string()
-                    .contains("would change the issued BMO policy"),
-                "{error}"
-            );
-
+            approve_forward_test_plan(&mut h, tenant, other, approval, &window, &admin);
             assert_partial_forward_issue_rolls_back(&mut h, tenant, approval);
             let results = h.rt.block_on(async {
                 tokio::join!(
