@@ -162,13 +162,14 @@ pub(crate) async fn set_tenant(txn: &mut Txn<'_>, tenant_id: Uuid) -> Result<()>
 }
 
 /// Consume an owner-approved plan and publish its projection in the same transaction.
-pub async fn issue_forward_bmo_plan(
+async fn issue_forward_bmo_plan(
     pool: &MaintenanceDbPool,
     tenant: TenantId,
     approval: Uuid,
     admin: &AdminAction<'_>,
 ) -> Result<bool> {
     require_admin(admin)?;
+    // dep: PostgreSQL(role_maintenance) — consume the approved grant and publish its projection together
     let mut txn = pool.pool().begin().await?;
     set_tenant(&mut txn, tenant.0).await?;
     let issued = sqlx::query_scalar("SELECT control.consume_forward_bmo_plan($1, $2)")
@@ -1185,11 +1186,11 @@ impl ProvisioningPort for MaintenanceDbPool {
 
     async fn issue_forward_bmo_plan(
         &self,
-        tenant: TenantId,
+        tenant: Uuid,
         approval: Uuid,
         admin: &AdminAction<'_>,
     ) -> std::result::Result<bool, operator::ProvisioningError> {
-        issue_forward_bmo_plan(self, tenant, approval, admin)
+        issue_forward_bmo_plan(self, TenantId(tenant), approval, admin)
             .await
             .map_err(Into::into)
     }

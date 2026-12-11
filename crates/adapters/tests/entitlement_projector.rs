@@ -3,12 +3,14 @@
 //!   the renewal door advanced, leaves a grantless tenant alone; onboarding grants a plan version and leaves the snapshot
 //!   to the projector; no runtime role reads the raw grants (G-M04-13).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, tokio,
-//!   uuid]; services=[PostgreSQL(owner) r=[control.plans] w=[control.entitlement_grants,
-//!   control.entitlement_snapshots, control.plan_versions, control.tenants]
-//!   x=[control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection,
-//!   control.onboard_tenant, control.write_entitlement_snapshot], PostgreSQL(role_maintenance)];
-//!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres, adapters::provisioning,
-//!   adapters::tests::support::throwaway_db, application::entitlement, application::membership_admin, domain::error, domain::ids, humaux-testkit]
+//!   uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.bmo_forward_approvals, control.plans] w=[control.entitlement_grants,
+//!   control.entitlement_snapshots, control.plan_versions, control.quota_windows, control.tenants]
+//!   x=[control.approve_forward_bmo_plan, control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection,
+//!   control.onboard_tenant, control.write_entitlement_snapshot],
+//!   PostgreSQL(role_maintenance) x=[control.consume_forward_bmo_plan],
+//!   PostgreSQL(role_gateway) w=[control.usage_reservations] x=[control.pin_lease_plan, control.route_pin_charge]];
+//!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres,
+//!   adapters::tests::support::throwaway_db, application::entitlement, application::membership_admin, application::operator_provisioning, domain::error, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every test owns its throwaway database humaux_thread_m04_ent_<pid>_<n>, created and migrated by the
 //!   fixture and dropped by its Drop even on panic; recompute runs as role_maintenance through entitlement_repo, the
@@ -20,9 +22,9 @@
 use humaux_adapters::entitlement_repo::{self, RecomputeOutcome};
 use humaux_adapters::plan_repo;
 use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_adapters::provisioning;
 use humaux_application::entitlement::GrantSource;
 use humaux_application::membership_admin::AdminAction;
+use humaux_application::operator_provisioning::ProvisioningPort;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
@@ -644,6 +646,7 @@ fn approve_forward(
     window: &(String, String),
 ) -> Result<bool, postgres::Error> {
     let mut txn = db.transaction()?;
+    // dep: PostgreSQL(owner) — enter the owner-only approval door within the synthetic transaction
     txn.batch_execute("SET LOCAL ROLE role_migration_owner")?;
     txn.execute(
         "SELECT set_config('humaux.tenant_id', $1, true)",
@@ -669,12 +672,12 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
             let other = h.tenant("forward other");
             seed_plans(
                 &h,
-                &json!([1, 2, 3].map(|version| json!({
+                &json!([1, 2, 3, 4].map(|version| json!({
                     "plan_key": "forward_test", "version": version,
                     "price_cents": 0, "currency": "USD", "billing_interval": "month",
                     "lease_block": 2, "published": version != 3, "provider_product_ref": {},
                     "entitlement_template": {
-                        PER_PERIOD: { "limit": 7, "period": "subscription_period", "charge_policy": "success_only" }
+                        PER_PERIOD: { "limit": if version == 4 { 8 } else { 7 }, "period": "subscription_period", "charge_policy": "success_only" }
                     }
                 }))),
             );
@@ -692,10 +695,25 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
             policy["period_end"] = json!(window.1);
             h.grant(tenant, "PLAN", PER_PERIOD, &policy, 0);
             assert_eq!(h.recompute(tenant), Ok(RecomputeOutcome::Written));
-            h.admin.execute(
-                "INSERT INTO control.usage_reservations                   (request_id,tenant_id,principal_id,entitlement_key,window_start,operation,                    request_fingerprint,units,expires_at)                  VALUES ($1,$2,$3,$4,$5::text::timestamptz,'memory.get',repeat('a',64),1,now()+interval '1 minute')",
-                &[&legacy,&tenant,&Uuid::new_v4(),&PER_PERIOD,&window.0],
-            ).expect("in-flight legacy reservation");
+            {
+                let mut txn = h.admin.transaction().expect("old gateway");
+                // dep: PostgreSQL(role_gateway) — insert the in-flight old reservation under the tenant scope
+                txn.batch_execute("SET LOCAL ROLE role_gateway")
+                    .expect("gateway");
+                txn.execute(
+                    "SELECT set_config('humaux.tenant_id', $1, true)",
+                    &[&tenant.to_string()],
+                )
+                .expect("scope");
+                txn.execute(
+                    "INSERT INTO control.usage_reservations
+                      (request_id, tenant_id, principal_id, entitlement_key, window_start, operation,
+                       request_fingerprint, units, expires_at)
+                     VALUES ($1,$2,$3,$4,$5::text::timestamptz,'memory.get',repeat('a',64),1,now()+interval '1 minute')",
+                    &[&legacy, &tenant, &Uuid::new_v4(), &PER_PERIOD, &window.0],
+                ).expect("in-flight legacy reservation");
+                txn.commit().expect("legacy reservation committed");
+            }
 
             assert!(approve_forward(&mut h.admin, tenant, approval, 3, &window).is_err());
             assert!(approve_forward(&mut h.admin, other, approval, 2, &window).is_err());
@@ -726,25 +744,37 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
                 step_up_auth_context: "synthetic-step-up",
             };
             assert!(
-                h.rt.block_on(provisioning::issue_forward_bmo_plan(
-                    &h.maintenance,
-                    TenantId(other),
-                    approval,
-                    &admin
-                ))
+                h.rt.block_on(
+                    h.maintenance
+                        .issue_forward_bmo_plan(other, approval, &admin)
+                )
                 .is_err()
             );
             assert!(
-                h.rt.block_on(provisioning::issue_forward_bmo_plan(
-                    &h.maintenance,
-                    TenantId(tenant),
-                    Uuid::new_v4(),
-                    &admin
-                ))
+                h.rt.block_on(
+                    h.maintenance
+                        .issue_forward_bmo_plan(tenant, Uuid::new_v4(), &admin)
+                )
                 .is_err()
             );
+            let wrong_policy = Uuid::new_v4();
+            assert!(approve_forward(&mut h.admin, tenant, wrong_policy, 4, &window).unwrap());
+            let error =
+                h.rt.block_on(
+                    h.maintenance
+                        .issue_forward_bmo_plan(tenant, wrong_policy, &admin),
+                )
+                .expect_err("publication alone does not authorize changing the issued policy");
+            assert!(
+                error
+                    .to_string()
+                    .contains("would change the issued BMO policy"),
+                "{error}"
+            );
+
             {
                 let mut txn = h.admin.transaction().expect("test partial consumption");
+                // dep: PostgreSQL(role_maintenance) — omit the projector and require commit to fail
                 txn.batch_execute("SET LOCAL ROLE role_maintenance")
                     .expect("maintenance");
                 txn.execute(
@@ -773,18 +803,10 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
             assert!(empty.get::<_, bool>(1));
             let results = h.rt.block_on(async {
                 tokio::join!(
-                    provisioning::issue_forward_bmo_plan(
-                        &h.maintenance,
-                        TenantId(tenant),
-                        approval,
-                        &admin
-                    ),
-                    provisioning::issue_forward_bmo_plan(
-                        &h.maintenance,
-                        TenantId(tenant),
-                        approval,
-                        &admin
-                    ),
+                    h.maintenance
+                        .issue_forward_bmo_plan(tenant, approval, &admin),
+                    h.maintenance
+                        .issue_forward_bmo_plan(tenant, approval, &admin),
                 )
             });
             assert_ne!(results.0.expect("issue"), results.1.expect("retry"));
@@ -800,6 +822,7 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
             assert_eq!(proof.get::<_, i32>(5), 2);
             {
                 let mut txn = h.admin.transaction().expect("gateway route");
+                // dep: PostgreSQL(role_gateway) — verify the actual old and new charge selector
                 txn.batch_execute("SET LOCAL ROLE role_gateway")
                     .expect("gateway");
                 txn.execute(
@@ -834,6 +857,7 @@ fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
                 &[&tenant,&PER_PERIOD,&window.0,&window.1],
             ).expect("fixture advances the projection selector");
             let mut txn = h.admin.transaction().expect("later gateway read");
+            // dep: PostgreSQL(role_gateway) — the subsequent window must not inherit the approval
             txn.batch_execute("SET LOCAL ROLE role_gateway")
                 .expect("gateway");
             txn.execute(
