@@ -148,7 +148,7 @@ async fn owner_automation_policy(
     .execute(&mut **txn)
     .await?;
     sqlx::query(
-        "SELECT auto_consolidate_enabled, COALESCE(max_byok_tokens_per_period > 0, false) AS has_budget \
+        "SELECT auto_consolidate_enabled, COALESCE(max_byok_tokens_per_period > 0, true) AS has_budget \
          FROM control.memory_automation_policies WHERE tenant_id = $1 AND user_id = $2",
     )
     .bind(tenant_id)
