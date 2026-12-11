@@ -1186,9 +1186,44 @@ async fn try_raw_response_at(
     Ok((status, body.to_owned()))
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CommitAckFault {
+    WriteReceipt,
+    ReadHold,
+    ReadSettlement,
+    RejectedReadSettlement,
+}
+
+impl CommitAckFault {
+    fn statement(self) -> &'static [u8] {
+        match self {
+            Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
+            Self::ReadHold => b"FROM control.hold_memory_get_slot(",
+            Self::ReadSettlement | Self::RejectedReadSettlement => {
+                b"FROM control.finish_memory_get_slot("
+            }
+        }
+    }
+
+    fn drops(self, tag: u8, payload: &[u8]) -> bool {
+        match self {
+            Self::RejectedReadSettlement => {
+                tag == b'E'
+                    && payload
+                        .windows(READ_SETTLEMENT_REJECTION.len())
+                        .any(|bytes| bytes == READ_SETTLEMENT_REJECTION)
+            }
+            _ => tag == b'C' && payload == b"COMMIT\0",
+        }
+    }
+}
+
+const READ_SETTLEMENT_REJECTION: &[u8] = b"memory.get acceptance rejects settlement commit";
+
 struct CommitAckWitness {
-    receipt_insert_sent: AtomicBool,
-    commit_ack_dropped: AtomicBool,
+    statement_sent: AtomicBool,
+    reply_dropped: AtomicBool,
+    readback_sent: AtomicBool,
 }
 
 struct CommitAckProxy {
@@ -1203,7 +1238,7 @@ impl CommitAckProxy {
         self.address.port()
     }
 
-    async fn shutdown(self) -> Result<(bool, bool), String> {
+    async fn shutdown(self) -> Result<(bool, bool, bool), String> {
         let Self {
             witness,
             stopped,
@@ -1216,13 +1251,14 @@ impl CommitAckProxy {
             .map_err(|_| "COMMIT-ACK proxy did not stop within 5s".to_owned())
             .and_then(|result| result.map_err(|_| "COMMIT-ACK proxy task panicked".to_owned()))?;
         Ok((
-            witness.receipt_insert_sent.load(Ordering::Acquire),
-            witness.commit_ack_dropped.load(Ordering::Acquire),
+            witness.statement_sent.load(Ordering::Acquire),
+            witness.reply_dropped.load(Ordering::Acquire),
+            witness.readback_sent.load(Ordering::Acquire),
         ))
     }
 }
 
-async fn start_commit_ack_proxy() -> Result<CommitAckProxy, String> {
+async fn start_commit_ack_proxy(fault: CommitAckFault) -> Result<CommitAckProxy, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| "bind COMMIT-ACK proxy".to_owned())?;
@@ -1230,8 +1266,9 @@ async fn start_commit_ack_proxy() -> Result<CommitAckProxy, String> {
         .local_addr()
         .map_err(|_| "read COMMIT-ACK proxy address".to_owned())?;
     let witness = Arc::new(CommitAckWitness {
-        receipt_insert_sent: AtomicBool::new(false),
-        commit_ack_dropped: AtomicBool::new(false),
+        statement_sent: AtomicBool::new(false),
+        reply_dropped: AtomicBool::new(false),
+        readback_sent: AtomicBool::new(false),
     });
     let stopped = Arc::new(AtomicBool::new(false));
     let task_witness = Arc::clone(&witness);
@@ -1245,7 +1282,7 @@ async fn start_commit_ack_proxy() -> Result<CommitAckProxy, String> {
             {
                 let witness = Arc::clone(&task_witness);
                 connections.spawn(async move {
-                    let _ = proxy_postgres_connection(client, witness).await;
+                    let _ = proxy_postgres_connection(client, witness, fault).await;
                 });
             }
         }
@@ -1263,6 +1300,7 @@ async fn start_commit_ack_proxy() -> Result<CommitAckProxy, String> {
 async fn proxy_postgres_connection(
     client: TcpStream,
     witness: Arc<CommitAckWitness>,
+    fault: CommitAckFault,
 ) -> Result<(), String> {
     // Upstream = the gateway role DSN's authority (host:port), never a machine-local literal —
     // the fixture already validated host == 127.0.0.1 and the port matches HUMAUX_TEST_PG_DSN.
@@ -1278,22 +1316,25 @@ async fn proxy_postgres_connection(
     let upstream = TcpStream::connect(upstream_authority.as_str())
         .await
         .map_err(|_| "connect isolated PostgreSQL from proxy".to_owned())?;
-    let receipt_insert_sent = Arc::new(AtomicBool::new(false));
+    let statement_sent = Arc::new(AtomicBool::new(false));
     let (client_read, client_write) = client.into_split();
     let (postgres_read, postgres_write) = upstream.into_split();
     tokio::select! {
-        result = forward_client_to_postgres(client_read, postgres_write, Arc::clone(&receipt_insert_sent), Arc::clone(&witness)) => result,
-        result = forward_postgres_to_client(postgres_read, client_write, receipt_insert_sent, witness) => result,
+        result = forward_client_to_postgres(client_read, postgres_write, Arc::clone(&statement_sent), Arc::clone(&witness), fault) => result,
+        result = forward_postgres_to_client(postgres_read, client_write, statement_sent, witness, fault) => result,
     }
 }
 
 async fn forward_client_to_postgres(
     mut client: tokio::net::tcp::OwnedReadHalf,
     mut postgres: tokio::net::tcp::OwnedWriteHalf,
-    receipt_insert_sent: Arc<AtomicBool>,
+    statement_sent: Arc<AtomicBool>,
     witness: Arc<CommitAckWitness>,
+    fault: CommitAckFault,
 ) -> Result<(), String> {
-    const RECEIPT_INSERT: &[u8] = b"INSERT INTO control.operation_receipts";
+    const READBACK: &[u8] = b"FROM control.read_memory_get_slot(";
+    let statement = fault.statement();
+    let keep = statement.len().max(READBACK.len()) - 1;
     let mut buffer = [0_u8; 8_192];
     let mut tail = Vec::new();
     loop {
@@ -1308,19 +1349,22 @@ async fn forward_client_to_postgres(
             .write_all(&buffer[..read])
             .await
             .map_err(|_| "forward PostgreSQL client bytes".to_owned())?;
-        if !receipt_insert_sent.load(Ordering::Acquire) {
-            tail.extend_from_slice(&buffer[..read]);
-            if tail
-                .windows(RECEIPT_INSERT.len())
-                .any(|bytes| bytes == RECEIPT_INSERT)
-            {
-                receipt_insert_sent.store(true, Ordering::Release);
-                witness.receipt_insert_sent.store(true, Ordering::Release);
-            }
-            let keep = RECEIPT_INSERT.len().saturating_sub(1);
-            if tail.len() > keep {
-                tail.drain(..tail.len() - keep);
-            }
+        tail.extend_from_slice(&buffer[..read]);
+        if !statement_sent.load(Ordering::Acquire)
+            && tail
+                .windows(statement.len())
+                .any(|bytes| bytes == statement)
+        {
+            statement_sent.store(true, Ordering::Release);
+            witness.statement_sent.store(true, Ordering::Release);
+        }
+        if witness.reply_dropped.load(Ordering::Acquire)
+            && tail.windows(READBACK.len()).any(|bytes| bytes == READBACK)
+        {
+            witness.readback_sent.store(true, Ordering::Release);
+        }
+        if tail.len() > keep {
+            tail.drain(..tail.len() - keep);
         }
     }
 }
@@ -1328,8 +1372,9 @@ async fn forward_client_to_postgres(
 async fn forward_postgres_to_client(
     mut postgres: tokio::net::tcp::OwnedReadHalf,
     mut client: tokio::net::tcp::OwnedWriteHalf,
-    receipt_insert_sent: Arc<AtomicBool>,
+    statement_sent: Arc<AtomicBool>,
     witness: Arc<CommitAckWitness>,
+    fault: CommitAckFault,
 ) -> Result<(), String> {
     loop {
         let mut tag = [0_u8; 1];
@@ -1352,10 +1397,9 @@ async fn forward_postgres_to_client(
             .read_exact(&mut payload)
             .await
             .map_err(|_| "read PostgreSQL backend payload".to_owned())?;
-        if tag == *b"C"
-            && payload == b"COMMIT\0"
-            && receipt_insert_sent.load(Ordering::Acquire)
-            && !witness.commit_ack_dropped.swap(true, Ordering::AcqRel)
+        if fault.drops(tag[0], &payload)
+            && statement_sent.load(Ordering::Acquire)
+            && !witness.reply_dropped.swap(true, Ordering::AcqRel)
         {
             return Ok(());
         }
@@ -15662,6 +15706,331 @@ fn native_mcp_context_records_final_metric_only_after_quota_settlement() {
     );
 }
 
+#[derive(Debug)]
+struct MemoryGetCharge {
+    request: Uuid,
+    lease: Uuid,
+    boot: Uuid,
+    fence: i64,
+    slot: i32,
+    state: String,
+    reserved_audit: Uuid,
+    terminal_audit: Option<Uuid>,
+    event: Option<Uuid>,
+}
+
+fn assert_memory_get_charge(
+    handle: &mut Handle,
+    request: Option<Uuid>,
+    state: &str,
+    finished: Option<&str>,
+    denied: bool,
+) -> MemoryGetCharge {
+    let row = handle.admin.query_one(
+        "SELECT request_id,lease_id,gateway_boot_id,fence_generation,slot,state,
+                reserved_audit_id,terminal_audit_id,journal_event_id
+           FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND ($2::uuid IS NULL OR request_id=$2)",
+        &[&handle.tenant_id,&request],
+    ).expect("read the exact durable memory.get slot");
+    let charge = MemoryGetCharge {
+        request: row.get("request_id"),
+        lease: row.get("lease_id"),
+        boot: row.get("gateway_boot_id"),
+        fence: row.get("fence_generation"),
+        slot: row.get("slot"),
+        state: row.get("state"),
+        reserved_audit: row.get("reserved_audit_id"),
+        terminal_audit: row.get("terminal_audit_id"),
+        event: row.get("journal_event_id"),
+    };
+    assert_eq!(charge.state, state);
+    assert!(!charge.boot.is_nil() && charge.fence > 0);
+    let journal: Vec<(Uuid, Uuid, i32)> = handle
+        .admin
+        .query(
+            "SELECT event_id,lease_id,slot FROM ops.usage_journal
+         WHERE tenant_id=$1 AND operation='memory.get' AND operation_id=$2",
+            &[&handle.tenant_id, &charge.request],
+        )
+        .expect("read journal for the same request")
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    if state == "CONSUMED" {
+        assert_eq!(
+            journal,
+            [(
+                charge.event.expect("consumed slot stores the journal id"),
+                charge.lease,
+                charge.slot
+            )]
+        );
+    } else {
+        assert!(journal.is_empty() && charge.event.is_none());
+    }
+    let audit: Vec<(Uuid, String, String)> = handle
+        .admin
+        .query(
+            "SELECT audit_event_id,action,result FROM control.audit_events
+         WHERE tenant_id=$1 AND request_id=$2 AND resource_id='memory.get'
+           AND action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED','MCP_QUOTA_RELEASED',
+                          'MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED')",
+            &[&handle.tenant_id, &charge.request.to_string()],
+        )
+        .expect("read quota and terminal audits for the same request")
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let action = |a: &str| {
+        audit
+            .iter()
+            .filter(|(_, name, _)| name == a)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        action("MCP_QUOTA_RESERVED"),
+        [&(
+            charge.reserved_audit,
+            "MCP_QUOTA_RESERVED".into(),
+            "OK".into()
+        )]
+    );
+    for (terminal, expected_state) in [
+        ("MCP_QUOTA_CONSUMED", "CONSUMED"),
+        ("MCP_QUOTA_RELEASED", "RELEASED"),
+    ] {
+        let rows = action(terminal);
+        if state == expected_state {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(Some(rows[0].0), charge.terminal_audit);
+        } else {
+            assert!(rows.is_empty());
+        }
+    }
+    if state == "HELD" {
+        assert!(charge.terminal_audit.is_none());
+    }
+    let results: Vec<_> = action("MCP_REQUEST_FINISHED")
+        .into_iter()
+        .map(|r| r.2.as_str())
+        .collect();
+    assert_eq!(results, finished.into_iter().collect::<Vec<_>>());
+    assert_eq!(action("MCP_REQUEST_DENIED").len(), usize::from(denied));
+    println!("memory.get durable proof: {charge:?} journal={journal:?} audit={audit:?}");
+    charge
+}
+
+fn read_with_unknown_commit(
+    handle: &Handle,
+    bearer: &str,
+    memory: Uuid,
+    fault: CommitAckFault,
+) -> (u16, Value) {
+    let rt = handle.rt.handle().clone();
+    rt.block_on(async {
+        let proxy = start_commit_ack_proxy(fault).await.expect("isolated commit proxy");
+        let runtime = handle.runtime_via_loopback_proxy(proxy.port()).await
+            .expect("checked gateway runtime through the loopback proxy");
+        let (address, server) = start(application(handle, runtime)).await;
+        let headers = tool_call_headers("memory", bearer);
+        let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get", "memory_id": memory})));
+        let response = try_raw_request(address, &headers, &body).await;
+        stop_server(server).await.expect("stop read quota server");
+        let observations = proxy.shutdown().await.expect("join commit proxy");
+        assert_eq!(observations, (true, true, true),
+            "{fault:?}: observed the intended statement, dropped its response and saw a status read; response={response:?}");
+        println!("memory.get COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
+        response.expect("HTTP response after ambiguous commit")
+    })
+}
+
+#[test]
+fn read_quota_memory_get_recovers_committed_read_when_ack_is_lost() {
+    for (fault, miss) in [
+        (CommitAckFault::ReadHold, false),
+        (CommitAckFault::ReadSettlement, false),
+        (CommitAckFault::ReadSettlement, true),
+    ] {
+        with_single_read_quota("read_quota_unknown_commit_committed", |handle, bearer| {
+            operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+            let memory = if miss {
+                Uuid::now_v7()
+            } else {
+                handle.seed_workspace_visible_context_record().memory_id
+            };
+            let (status, response) = read_with_unknown_commit(handle, bearer, memory, fault);
+            assert_eq!(status, 200, "{response}");
+            if miss {
+                assert_memory_not_found(&response);
+                let released =
+                    assert_memory_get_charge(handle, None, "RELEASED", Some("NOT_FOUND"), false);
+                let found = handle.seed_workspace_visible_context_record().memory_id;
+                let (status, response) = quota_memory_get(handle, bearer, found);
+                assert_eq!(status, 200, "{response}");
+                assert_memory_response(&response, found, 5);
+                let current: (Uuid, i32) = handle.admin.query_one(
+                    "SELECT lease_id,slot FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='CONSUMED'",
+                    &[&handle.tenant_id],
+                ).map(|r| (r.get(0),r.get(1))).unwrap();
+                assert_eq!(current, (released.lease, released.slot));
+            } else {
+                assert_memory_response(&response, memory, 5);
+                assert_memory_get_charge(handle, None, "CONSUMED", Some("OK"), false);
+            }
+        });
+    }
+}
+
+#[test]
+fn read_quota_memory_get_with_unknown_uncommitted_settlement_does_not_publish() {
+    with_single_read_quota("read_quota_unknown_commit_rolled_back", |handle, bearer| {
+        operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+        let memory = handle.seed_workspace_visible_context_record().memory_id;
+        let trigger = format!("humaux_read_settlement_fault_{}", handle.tenant_id.simple());
+        let message =
+            std::str::from_utf8(READ_SETTLEMENT_REJECTION).expect("static fixture message");
+        let mut owner = handle
+            .owner_client()
+            .expect("isolated deferred fault connection");
+        owner.batch_execute(&format!(
+            "CREATE FUNCTION public.{trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION '{message}' USING ERRCODE='23514'; END $$;
+             CREATE CONSTRAINT TRIGGER {trigger} AFTER UPDATE ON control.memory_get_lease_slots
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.tenant_id = '{}' AND NEW.state='CONSUMED')
+             EXECUTE FUNCTION public.{trigger}();",
+             handle.tenant_id,
+        )).expect("inject deferred rollback in this synthetic tenant");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read_with_unknown_commit(
+                handle,
+                bearer,
+                memory,
+                CommitAckFault::RejectedReadSettlement,
+            )
+        }));
+        owner.batch_execute(&format!(
+            "DROP TRIGGER {trigger} ON control.memory_get_lease_slots; DROP FUNCTION public.{trigger}();"
+        )).expect("remove deferred fault");
+        let (status, response) = outcome.unwrap_or_else(|p| std::panic::resume_unwind(p));
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(
+            response["result"]["structuredContent"]["code"],
+            "DEPENDENCY_UNAVAILABLE"
+        );
+        assert_memory_get_charge(handle, None, "HELD", None, false);
+        let (status, response) = quota_memory_get(handle, bearer, memory);
+        assert_eq!(status, 429, "{response}");
+        assert_eq!(response["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+    });
+}
+
+struct MemoryGetRetryApp {
+    app: GatewayMcpApplication,
+    observation: Arc<std::sync::Mutex<Option<(Uuid, Result<(), ErrorCode>)>>>,
+}
+
+#[async_trait::async_trait]
+impl McpApplication for MemoryGetRetryApp {
+    async fn check_access(
+        &self,
+        context: &McpHttpContext,
+        operation: McpOperation,
+    ) -> Result<(), ErrorCode> {
+        self.app.check_access(context, operation).await
+    }
+
+    async fn invoke(
+        &self,
+        context: &McpHttpContext,
+        tool: ToolName,
+        arguments: McpToolArguments<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let raw: &serde_json::value::RawValue = serde_json::from_str(
+            arguments
+                .raw_json()
+                .expect("synthetic HTTP has raw arguments"),
+        )
+        .expect("validated HTTP arguments");
+        let first = self
+            .app
+            .invoke(
+                context,
+                tool,
+                McpToolArguments::from_local_json(arguments.decoded(), raw),
+            )
+            .await;
+        let retry = self.app.invoke(context, tool, arguments).await.map(|_| ());
+        *self.observation.lock().expect("retry witness") = Some((context.request_id(), retry));
+        first
+    }
+}
+
+#[test]
+fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
+    for miss in [false, true] {
+        with_single_read_quota("read_quota_internal_key_retry", |handle, bearer| {
+            operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let selected = if miss { Uuid::now_v7() } else { memory };
+            let runtime = handle
+                .rt
+                .block_on(handle.fresh_runtime())
+                .expect("checked read quota runtime");
+            let observation = Arc::new(std::sync::Mutex::new(None));
+            let app = MemoryGetRetryApp {
+                app: application(handle, runtime),
+                observation: Arc::clone(&observation),
+            };
+            let (status, response) = handle.rt.block_on(async {
+                let (address, server) = start_mcp(app, false).await;
+                let body = rpc(
+                    1,
+                    "tools/call",
+                    call_params("memory", json!({"action":"get", "memory_id": selected})),
+                );
+                let response =
+                    raw_request(address, &tool_call_headers("memory", bearer), &body).await;
+                stop_server(server)
+                    .await
+                    .expect("stop internal retry server");
+                response
+            });
+            assert_eq!(status, 200, "{response}");
+            let (request, retry) = observation
+                .lock()
+                .expect("retry witness")
+                .take()
+                .expect("same server context invoked twice");
+            assert_eq!(retry, Err(ErrorCode::Conflict));
+            if miss {
+                assert_memory_not_found(&response);
+                let released = assert_memory_get_charge(
+                    handle,
+                    Some(request),
+                    "RELEASED",
+                    Some("NOT_FOUND"),
+                    true,
+                );
+                let (status, response) = quota_memory_get(handle, bearer, memory);
+                assert_eq!(
+                    status, 200,
+                    "retired request must leave the released slot available: {response}"
+                );
+                assert_memory_response(&response, memory, 5);
+                let current: (Uuid, i32) = handle.admin.query_one(
+                    "SELECT lease_id,slot FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='CONSUMED'",
+                    &[&handle.tenant_id],
+                ).map(|r| (r.get(0),r.get(1))).unwrap();
+                assert_eq!(current, (released.lease, released.slot));
+            } else {
+                assert_memory_response(&response, memory, 5);
+                assert_memory_get_charge(handle, Some(request), "CONSUMED", Some("OK"), true);
+            }
+        });
+    }
+}
+
 #[test]
 fn native_mcp_memory_get_records_final_metric_only_after_quota_settlement() {
     assert_local_read_final_metric_after_settlement(
@@ -16220,7 +16589,7 @@ fn native_mcp_gateway_commit_ack_loss_is_unknown_and_replays_the_committed_recei
             let before = counts(&mut handle);
             let runtime_handle = handle.rt.handle().clone();
             let proxy = runtime_handle
-                .block_on(start_commit_ack_proxy())
+                .block_on(start_commit_ack_proxy(CommitAckFault::WriteReceipt))
                 .expect("start COMMIT-ACK proxy");
             let proxied_runtime =
                 match runtime_handle.block_on(handle.runtime_via_loopback_proxy(proxy.port())) {
@@ -16264,13 +16633,13 @@ fn native_mcp_gateway_commit_ack_loss_is_unknown_and_replays_the_committed_recei
             });
             let (first, retry, server_stop, proxy_stop) = responses;
             assert!(server_stop.is_ok(), "{server_stop:?}");
-            let (receipt_insert_sent, commit_ack_dropped) = proxy_stop.expect("proxy joins");
+            let (statement_sent, reply_dropped, _) = proxy_stop.expect("proxy joins");
             assert!(
-                receipt_insert_sent,
+                statement_sent,
                 "proxy must observe the actual receipt INSERT bytes; first={first:?}; retry={retry:?}"
             );
             assert!(
-                commit_ack_dropped,
+                reply_dropped,
                 "proxy must discard PostgreSQL CommandComplete(COMMIT); first={first:?}; retry={retry:?}"
             );
 
