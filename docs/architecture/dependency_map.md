@@ -24973,7 +24973,7 @@ default run:
 - `bins/gateway/tests/mcp_gateway.rs:1203` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1208` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1353` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:30476` [table-undeclared] (line) — this parameter only matches pg_stat_activity text
+- `bins/gateway/tests/mcp_gateway.rs:30489` [table-undeclared] (line) — this parameter only matches pg_stat_activity text
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

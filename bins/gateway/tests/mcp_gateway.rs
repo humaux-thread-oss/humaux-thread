@@ -16112,7 +16112,7 @@ fn reap_expired_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge, 
         (
             settled.get::<_, &str>(0),
             settled.get::<_, i64>(1),
-            settled.get::<_, i64>(2)
+            i64::from(settled.get::<_, i32>(2))
         ),
         ("SETTLED", charge.fence + 1, consumed)
     );
@@ -16462,7 +16462,7 @@ fn assert_local_read_final_metric_after_settlement(
             .expect("read actual settlement outcome");
             assert_eq!(settled.get::<_, String>(0), "RESERVED");
             assert_eq!(settled.get::<_, i64>(1), 1);
-            assert_eq!(i64::from(settled.get::<_, i32>(2)), 0);
+            assert_eq!(settled.get::<_, i64>(2), 0);
 
             let runtime = handle
                 .fresh_runtime()
