@@ -8595,6 +8595,7 @@ read by:
 written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -8664,6 +8665,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(humaux-admin): `adapters::quota_repo`
 - process(humaux-consolidation-worker): `adapters::quota_repo`
@@ -24968,10 +24970,10 @@ default run:
 - `bins/gateway/src/bootstrap.rs:4816` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4821` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4826` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/tests/mcp_gateway.rs:1201` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1204` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1337` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:30313` [table-undeclared] (line) — this parameter only matches pg_stat_activity text
+- `bins/gateway/tests/mcp_gateway.rs:1203` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1208` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1353` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:30491` [table-undeclared] (line) — this parameter only matches pg_stat_activity text
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

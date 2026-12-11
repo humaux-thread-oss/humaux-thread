@@ -4683,6 +4683,7 @@ read by:
 written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -4821,6 +4822,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::quota_leases`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(humaux-admin): `adapters::quota_repo`
 - process(humaux-consolidation-worker): `adapters::quota_repo`

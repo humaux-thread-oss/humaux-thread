@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.quota_leases, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -1190,7 +1190,9 @@ async fn try_raw_response_at(
 enum CommitAckFault {
     WriteReceipt,
     ReadHold,
+    ReadHoldAndReadback,
     ReadSettlement,
+    ReadSettlementAndReadback,
     RejectedReadSettlement,
 }
 
@@ -1199,12 +1201,21 @@ impl CommitAckFault {
         match self {
             Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
             // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-            Self::ReadHold => b"FROM control.hold_memory_get_slot(",
-            Self::ReadSettlement | Self::RejectedReadSettlement => {
+            Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_get_slot(",
+            Self::ReadSettlement
+            | Self::ReadSettlementAndReadback
+            | Self::RejectedReadSettlement => {
                 // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
                 b"FROM control.finish_memory_get_slot("
             }
         }
+    }
+
+    fn drops_readback(self) -> bool {
+        matches!(
+            self,
+            Self::ReadHoldAndReadback | Self::ReadSettlementAndReadback
+        )
     }
 
     fn drops(self, tag: u8, payload: &[u8]) -> bool {
@@ -1226,6 +1237,7 @@ struct CommitAckWitness {
     statement_sent: AtomicBool,
     reply_dropped: AtomicBool,
     readback_sent: AtomicBool,
+    readback_reply_dropped: AtomicBool,
 }
 
 struct CommitAckProxy {
@@ -1240,7 +1252,7 @@ impl CommitAckProxy {
         self.address.port()
     }
 
-    async fn shutdown(self) -> Result<(bool, bool, bool), String> {
+    async fn shutdown(self) -> Result<(bool, bool, bool, bool), String> {
         let Self {
             witness,
             stopped,
@@ -1256,6 +1268,7 @@ impl CommitAckProxy {
             witness.statement_sent.load(Ordering::Acquire),
             witness.reply_dropped.load(Ordering::Acquire),
             witness.readback_sent.load(Ordering::Acquire),
+            witness.readback_reply_dropped.load(Ordering::Acquire),
         ))
     }
 }
@@ -1271,6 +1284,7 @@ async fn start_commit_ack_proxy(fault: CommitAckFault) -> Result<CommitAckProxy,
         statement_sent: AtomicBool::new(false),
         reply_dropped: AtomicBool::new(false),
         readback_sent: AtomicBool::new(false),
+        readback_reply_dropped: AtomicBool::new(false),
     });
     let stopped = Arc::new(AtomicBool::new(false));
     let task_witness = Arc::clone(&witness);
@@ -1319,11 +1333,12 @@ async fn proxy_postgres_connection(
         .await
         .map_err(|_| "connect isolated PostgreSQL from proxy".to_owned())?;
     let statement_sent = Arc::new(AtomicBool::new(false));
+    let readback_sent = Arc::new(AtomicBool::new(false));
     let (client_read, client_write) = client.into_split();
     let (postgres_read, postgres_write) = upstream.into_split();
     tokio::select! {
-        result = forward_client_to_postgres(client_read, postgres_write, Arc::clone(&statement_sent), Arc::clone(&witness), fault) => result,
-        result = forward_postgres_to_client(postgres_read, client_write, statement_sent, witness, fault) => result,
+        result = forward_client_to_postgres(client_read, postgres_write, Arc::clone(&statement_sent), Arc::clone(&readback_sent), Arc::clone(&witness), fault) => result,
+        result = forward_postgres_to_client(postgres_read, client_write, statement_sent, readback_sent, witness, fault) => result,
     }
 }
 
@@ -1331,6 +1346,7 @@ async fn forward_client_to_postgres(
     mut client: tokio::net::tcp::OwnedReadHalf,
     mut postgres: tokio::net::tcp::OwnedWriteHalf,
     statement_sent: Arc<AtomicBool>,
+    readback_sent: Arc<AtomicBool>,
     witness: Arc<CommitAckWitness>,
     fault: CommitAckFault,
 ) -> Result<(), String> {
@@ -1348,10 +1364,6 @@ async fn forward_client_to_postgres(
         if read == 0 {
             return Ok(());
         }
-        postgres
-            .write_all(&buffer[..read])
-            .await
-            .map_err(|_| "forward PostgreSQL client bytes".to_owned())?;
         tail.extend_from_slice(&buffer[..read]);
         if !statement_sent.load(Ordering::Acquire)
             && tail
@@ -1364,8 +1376,13 @@ async fn forward_client_to_postgres(
         if witness.reply_dropped.load(Ordering::Acquire)
             && tail.windows(READBACK.len()).any(|bytes| bytes == READBACK)
         {
+            readback_sent.store(true, Ordering::Release);
             witness.readback_sent.store(true, Ordering::Release);
         }
+        postgres
+            .write_all(&buffer[..read])
+            .await
+            .map_err(|_| "forward PostgreSQL client bytes".to_owned())?;
         if tail.len() > keep {
             tail.drain(..tail.len() - keep);
         }
@@ -1376,6 +1393,7 @@ async fn forward_postgres_to_client(
     mut postgres: tokio::net::tcp::OwnedReadHalf,
     mut client: tokio::net::tcp::OwnedWriteHalf,
     statement_sent: Arc<AtomicBool>,
+    readback_sent: Arc<AtomicBool>,
     witness: Arc<CommitAckWitness>,
     fault: CommitAckFault,
 ) -> Result<(), String> {
@@ -1403,6 +1421,13 @@ async fn forward_postgres_to_client(
         if fault.drops(tag[0], &payload)
             && statement_sent.load(Ordering::Acquire)
             && !witness.reply_dropped.swap(true, Ordering::AcqRel)
+        {
+            return Ok(());
+        }
+        if fault.drops_readback()
+            && tag[0] == b'D'
+            && readback_sent.load(Ordering::Acquire)
+            && !witness.readback_reply_dropped.swap(true, Ordering::AcqRel)
         {
             return Ok(());
         }
@@ -15727,7 +15752,7 @@ fn assert_memory_get_charge(
     request: Option<Uuid>,
     state: &str,
     finished: Option<&str>,
-    denied: bool,
+    denied: usize,
 ) -> MemoryGetCharge {
     let row = handle.admin.query_one(
         "SELECT request_id,lease_id,gateway_boot_id,fence_generation,slot,state,
@@ -15818,7 +15843,7 @@ fn assert_memory_get_charge(
         .map(|r| r.2.as_str())
         .collect();
     assert_eq!(results, finished.into_iter().collect::<Vec<_>>());
-    assert_eq!(action("MCP_REQUEST_DENIED").len(), usize::from(denied));
+    assert_eq!(action("MCP_REQUEST_DENIED").len(), denied);
     println!("memory.get durable proof: {charge:?} journal={journal:?} audit={audit:?}");
     charge
 }
@@ -15840,7 +15865,7 @@ fn read_with_unknown_commit(
         let response = try_raw_request(address, &headers, &body).await;
         stop_server(server).await.expect("stop read quota server");
         let observations = proxy.shutdown().await.expect("join commit proxy");
-        assert_eq!(observations, (true, true, true),
+        assert_eq!(observations, (true, true, true, false),
             "{fault:?}: observed the intended statement, dropped its response and saw a status read; response={response:?}");
         println!("memory.get COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
         response.expect("HTTP response after ambiguous commit")
@@ -15866,7 +15891,7 @@ fn read_quota_memory_get_recovers_committed_read_when_ack_is_lost() {
             if miss {
                 assert_memory_not_found(&response);
                 let released =
-                    assert_memory_get_charge(handle, None, "RELEASED", Some("NOT_FOUND"), false);
+                    assert_memory_get_charge(handle, None, "RELEASED", Some("NOT_FOUND"), 0);
                 let found = handle.seed_workspace_visible_context_record().memory_id;
                 let (status, response) = quota_memory_get(handle, bearer, found);
                 assert_eq!(status, 200, "{response}");
@@ -15878,7 +15903,7 @@ fn read_quota_memory_get_recovers_committed_read_when_ack_is_lost() {
                 assert_eq!(current, (released.lease, released.slot));
             } else {
                 assert_memory_response(&response, memory, 5);
-                assert_memory_get_charge(handle, None, "CONSUMED", Some("OK"), false);
+                assert_memory_get_charge(handle, None, "CONSUMED", Some("OK"), 0);
             }
         });
     }
@@ -15921,7 +15946,7 @@ fn read_quota_memory_get_with_unknown_uncommitted_settlement_does_not_publish() 
             response["result"]["structuredContent"]["code"],
             "DEPENDENCY_UNAVAILABLE"
         );
-        assert_memory_get_charge(handle, None, "HELD", None, false);
+        assert_memory_get_charge(handle, None, "HELD", None, 0);
         let (status, response) = quota_memory_get(handle, bearer, memory);
         assert_eq!(status, 429, "{response}");
         assert_eq!(response["error"]["data"]["code"], "QUOTA_EXHAUSTED");
@@ -15930,6 +15955,7 @@ fn read_quota_memory_get_with_unknown_uncommitted_settlement_does_not_publish() 
 
 struct MemoryGetRetryObservation {
     request: Uuid,
+    first_elapsed: Duration,
     retry: Result<(), ErrorCode>,
 }
 
@@ -15960,6 +15986,7 @@ impl McpApplication for MemoryGetRetryApp {
                 .expect("synthetic HTTP has raw arguments"),
         )
         .expect("validated HTTP arguments");
+        let started = Instant::now();
         let first = self
             .app
             .invoke(
@@ -15968,9 +15995,11 @@ impl McpApplication for MemoryGetRetryApp {
                 McpToolArguments::from_local_json(arguments.decoded(), raw),
             )
             .await;
+        let first_elapsed = started.elapsed();
         let retry = self.app.invoke(context, tool, arguments).await.map(|_| ());
         *self.observation.lock().expect("retry witness") = Some(MemoryGetRetryObservation {
             request: context.request_id(),
+            first_elapsed,
             retry,
         });
         first
@@ -16008,7 +16037,7 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
                 response
             });
             assert_eq!(status, 200, "{response}");
-            let MemoryGetRetryObservation { request, retry } = observation
+            let MemoryGetRetryObservation { request, retry, .. } = observation
                 .lock()
                 .expect("retry witness")
                 .take()
@@ -16021,7 +16050,7 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
                     Some(request),
                     "RELEASED",
                     Some("NOT_FOUND"),
-                    true,
+                    1,
                 );
                 let (status, response) = quota_memory_get(handle, bearer, memory);
                 assert_eq!(
@@ -16036,7 +16065,156 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
                 assert_eq!(current, (released.lease, released.slot));
             } else {
                 assert_memory_response(&response, memory, 5);
-                assert_memory_get_charge(handle, Some(request), "CONSUMED", Some("OK"), true);
+                assert_memory_get_charge(handle, Some(request), "CONSUMED", Some("OK"), 1);
+            }
+        });
+    }
+}
+
+fn reap_expired_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge, consumed: i64) {
+    assert_eq!(read_window_counts(handle), (1, 0));
+    // dep: PostgreSQL(owner) — simulate expiry by advancing this synthetic lease to the database clock.
+    let changed = handle
+        .admin
+        .execute(
+            "UPDATE control.quota_leases SET expires_at=clock_timestamp()
+         WHERE tenant_id=$1 AND lease_id=$2 AND state='ACTIVE' AND fence_generation=$3",
+            &[&handle.tenant_id, &charge.lease, &charge.fence],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    let mut txn = handle.admin.transaction().unwrap();
+    // dep: PostgreSQL(role_maintenance) — run the same scoped reaper used by the lease acceptance fixture.
+    txn.batch_execute("SET LOCAL ROLE role_maintenance")
+        .unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true)",
+        &[&handle.tenant_id.to_string()],
+    )
+    .unwrap();
+    for expected in [1_i64, 0] {
+        let reaped: i64 = txn
+            .query_one(
+                "SELECT control.reap_quota_leases($1,1)",
+                &[&handle.tenant_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(reaped, expected);
+    }
+    txn.commit().unwrap();
+    let settled = handle.admin.query_one(
+        "SELECT state, fence_generation, settled_count FROM control.quota_leases WHERE tenant_id=$1 AND lease_id=$2",
+        &[&handle.tenant_id, &charge.lease],
+    ).unwrap();
+    assert_eq!(
+        (
+            settled.get::<_, &str>(0),
+            settled.get::<_, i64>(1),
+            i64::from(settled.get::<_, i32>(2))
+        ),
+        ("SETTLED", charge.fence + 1, consumed)
+    );
+    assert_eq!(read_window_counts(handle), (0, consumed));
+    println!(
+        "memory.get expiry: request={} lease={} fence={} SETTLED usage={consumed}; reaper 1 then 0",
+        charge.request,
+        charge.lease,
+        charge.fence + 1
+    );
+}
+
+#[test]
+fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
+    for (fault, state, consumed, denials) in [
+        (CommitAckFault::ReadHoldAndReadback, "HELD", 0, 2),
+        (CommitAckFault::ReadSettlementAndReadback, "CONSUMED", 1, 1),
+    ] {
+        with_single_read_quota("read_quota_readback_failure", |handle, bearer| {
+            operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let observation = Arc::new(std::sync::Mutex::new(None));
+            let budget = Duration::from_secs(8);
+            let (status, response) = handle.rt.block_on(async {
+                let proxy = start_commit_ack_proxy(fault)
+                    .await
+                    .expect("isolated PG proxy");
+                let pool = Arc::new(
+                    handle
+                        .runtime_via_loopback_proxy(proxy.port())
+                        .await
+                        .expect("controlled Gateway runtime"),
+                );
+                let mut settings = guard_settings();
+                settings.finalize_timeout = budget;
+                let request_guard = Arc::new(
+                    build_gateway_guard(Arc::clone(&pool), settings)
+                        .expect("explicit readback budget"),
+                );
+                let app = MemoryGetRetryApp {
+                    app: application_with_guard(
+                        handle,
+                        request_guard,
+                        pool,
+                        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+                    ),
+                    observation: Arc::clone(&observation),
+                };
+                let (address, server) = start_mcp(app, false).await;
+                let body = rpc(
+                    1,
+                    "tools/call",
+                    call_params("memory", json!({"action":"get", "memory_id":memory})),
+                );
+                let response =
+                    raw_request(address, &tool_call_headers("memory", bearer), &body).await;
+                stop_server(server)
+                    .await
+                    .expect("stop readback failure fixture");
+                assert_eq!(
+                    proxy.shutdown().await.expect("join isolated PG proxy"),
+                    (true, true, true, true)
+                );
+                response
+            });
+            assert_eq!(status, 200, "{response}");
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert_eq!(
+                response["result"]["structuredContent"]["code"], "DEPENDENCY_UNAVAILABLE",
+                "{response}"
+            );
+            let MemoryGetRetryObservation {
+                request,
+                first_elapsed,
+                retry,
+            } = observation
+                .lock()
+                .unwrap()
+                .take()
+                .expect("same admitted request was retried");
+            assert!(
+                first_elapsed < budget,
+                "{fault:?} {first_elapsed:?} / {budget:?}"
+            );
+            assert_eq!(retry, Err(ErrorCode::Conflict));
+            println!(
+                "memory.get readback response lost: {fault:?} request={request} HTTP={status} DEPENDENCY_UNAVAILABLE elapsed={first_elapsed:?}/{budget:?}; same-context retry CONFLICT"
+            );
+
+            // The ordinary read writes its finished audit inside the settlement transaction.
+            let finished = (consumed != 0).then_some("OK");
+            let charge = assert_memory_get_charge(handle, Some(request), state, finished, denials);
+            reap_expired_memory_get_lease(handle, &charge, consumed);
+            let settled = assert_memory_get_charge(handle, Some(request), state, finished, denials);
+            assert_eq!(settled.event, charge.event);
+            let (status, response) = quota_memory_get(handle, bearer, memory);
+            if consumed == 0 {
+                assert_eq!(status, 200, "{response}");
+                assert_memory_response(&response, memory, 5);
+            } else {
+                assert_eq!(status, 429, "{response}");
+                assert_eq!(response["error"]["data"]["code"], "QUOTA_EXHAUSTED");
             }
         });
     }
@@ -16644,7 +16822,7 @@ fn native_mcp_gateway_commit_ack_loss_is_unknown_and_replays_the_committed_recei
             });
             let (first, retry, server_stop, proxy_stop) = responses;
             assert!(server_stop.is_ok(), "{server_stop:?}");
-            let (statement_sent, reply_dropped, _) = proxy_stop.expect("proxy joins");
+            let (statement_sent, reply_dropped, ..) = proxy_stop.expect("proxy joins");
             assert!(
                 statement_sent,
                 "proxy must observe the actual receipt INSERT bytes; first={first:?}; retry={retry:?}"
@@ -30364,8 +30542,7 @@ fn assert_dual_gateway_get_accounting(
     );
     assert_eq!(consumed.4, plan.to_string());
     assert_eq!(reserved.4, plan.to_string());
-    let charge =
-        assert_memory_get_charge(handle, Some(winning_request), "CONSUMED", Some("OK"), false);
+    let charge = assert_memory_get_charge(handle, Some(winning_request), "CONSUMED", Some("OK"), 0);
     assert_eq!(charge.slot, 0);
     let row = handle.admin.query_one(
         "SELECT q.hard_limit,q.reserved,q.consumed,l.lease_id,l.gateway_boot_id,
