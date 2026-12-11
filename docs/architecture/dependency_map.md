@@ -6534,6 +6534,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 ### process(humaux-worker)
 
+#### `worker::extract`
+
 #### `worker::main`
 
 #### `worker::sandbox`
@@ -22411,12 +22413,22 @@ modules naming it:
 - `worker::tests::scan`
 
 ### humaux-worker → `ciborium` (normal)
-why: C-M17-3 scan frames
+why: C-M17-3 processor frames
 
 modules naming it:
 - `tests`
+- `worker::extract`
 - `worker::scan`
+- `worker::tests::sandbox`
 - `worker::tests::scan`
+
+### humaux-worker → `png` (normal)
+why: bounded in-process PNG decoding after sandbox setup
+
+modules naming it:
+- `tests`
+- `worker::extract`
+- `worker::tests::sandbox`
 
 ### humaux-worker → `serde` (normal)
 why: Typed scan frames and Gitleaks receipt

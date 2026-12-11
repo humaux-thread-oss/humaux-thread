@@ -1,5 +1,5 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[libc]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC]; modules=[]
+//! Depends-on: crates=[ciborium, libc, png]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
@@ -90,6 +90,73 @@ fn disposable_worker_group(
         "-ec",
     ]);
     command
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn tiny_png(animated: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+    encoder.set_color(png::ColorType::Grayscale);
+    if animated {
+        encoder.set_animated(2, 0).unwrap();
+    }
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[10, 20]).unwrap();
+    if animated {
+        writer.write_image_data(&[30, 40]).unwrap();
+    }
+    writer.finish().unwrap();
+    bytes
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn process_png(case: &str, bytes: Vec<u8>) -> Output {
+    let mut body = Vec::new();
+    ciborium::into_writer(&ciborium::value::Value::Bytes(bytes), &mut body).unwrap();
+    let mut input = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    input.extend_from_slice(&body);
+    let mut command = disposable_worker_group(case, "512M", "0", "512M", false);
+    command.args([
+        r#"exec "$1" parse-sandbox image-png --wall-ms 2000 --cpu-seconds 2 --frame-bytes 65536"#,
+        "m17-image-fixture",
+        env!("CARGO_BIN_EXE_humaux-worker"),
+    ]);
+    parse(command, &input)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_image_decodes_a_single_png_in_the_native_sandbox() {
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    let output = process_png("image-decode", tiny_png(false));
+    assert!(output.status.success(), "{output:?}");
+    let [width, height]: [u32; 2] = ciborium::from_reader(&output.stdout[4..]).unwrap();
+    assert_eq!(
+        &output.stdout[..4],
+        &u32::try_from(output.stdout.len() - 4)
+            .unwrap()
+            .to_be_bytes()
+    );
+    assert_eq!([width, height], [2, 1]);
+    println!("M17 local PNG decoded width={width} height={height}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_image_refuses_animated_png_and_incomplete_pixels() {
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    for (case, png) in [
+        ("image-animation", tiny_png(true)),
+        ("image-incomplete", tiny_png(false)[..41].to_vec()),
+    ] {
+        let result = process_png(case, png);
+        assert_eq!(result.status.code(), Some(65), "{case}: {result:?}");
+        assert!(result.stdout.is_empty(), "{case}: {result:?}");
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
