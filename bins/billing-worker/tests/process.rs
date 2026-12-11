@@ -89,9 +89,12 @@ fn free() -> Value {
     json!({"feature.byok":false})
 }
 fn deliver(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid) {
-    let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":"sub_fixture","status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
+    deliver_for(h, id, arrival, tenant, "sub_fixture");
+}
+fn deliver_for(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid, reference: &str) {
+    let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":reference,"status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
     // dep: PostgreSQL(owner) — authenticated ingress with provider payment facts (§71.3).
-    let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,'sub_fixture',$3) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&payload]).unwrap();
+    let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&reference,&payload]).unwrap();
     assert_eq!(stored, 1);
 }
 fn process(h: &Handle, current: &str) -> bool {
@@ -143,6 +146,122 @@ fn process_fetched(
 }
 fn fetched_subscription(current: &str, product: &str) -> Value {
     json!({"id":"sub_fixture","customer":"cust_fixture","product":{"id":product},"status":current,"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z"})
+}
+
+async fn controlled_fetch(
+    tenant: Uuid,
+    reference: &str,
+    state: &str,
+) -> (
+    CreemClient,
+    Arc<fake_creem::FetchOrder>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut subscription = fetched_subscription(state, "prod_fixture");
+    subscription["id"] = json!(reference);
+    let order = Arc::new(fake_creem::FetchOrder {
+        newer: subscription.clone(),
+        fetches: AtomicUsize::new(0),
+        release_first: Notify::new(),
+    });
+    // dep: HTTP(loopback) — record authenticated requests and hold the first response.
+    let (base, server) =
+        fake_creem::start_controlled(subscription, json!({}), None, Some(order.clone())).await;
+    let client = CreemClient::new(
+        &base,
+        &BillingMode::parse(Some("fake"), None).unwrap(),
+        Arc::new(CreemEgress::new(
+            TenantId(tenant),
+            ProcessorId(Uuid::new_v4()),
+            HttpEgressConfig::default(),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+        )),
+    )
+    .unwrap();
+    (client, order, server)
+}
+
+/// The second event must hold its event key, wait on this tenant's quota and have no subscription lock.
+async fn wait_for_quota(admin: &mut Client, tenant: Uuid, second: &fake_creem::FetchOrder) {
+    let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+    loop {
+        assert_eq!(
+            second.fetches.load(Ordering::SeqCst),
+            0,
+            "second reference fetched before quota was released"
+        );
+        let waiting: bool = tokio::task::block_in_place(|| {
+            admin.query_one(
+                "WITH locks AS (SELECT pid, granted, (classid::bigint << 32) | objid::bigint AS key
+                 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND objsubid=1 AND
+                 database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
+                 SELECT EXISTS (SELECT 1 FROM locks q JOIN locks e USING(pid)
+                   WHERE NOT q.granted AND q.key=hashtextextended($1,0)
+                     AND e.granted AND e.key=hashtextextended('billing-event:creem:order_b',0)
+                     AND NOT EXISTS (SELECT 1 FROM locks s WHERE s.pid=q.pid
+                       AND s.key=hashtextextended('billing-subscription:creem:sub_b',0)))",
+                &[&quota],
+            ).unwrap().get(0)
+        });
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+fn processor_orders_different_references_by_tenant() {
+    run_db_fixture::<Fixture, _>(
+        "processor_orders_different_references_by_tenant",
+        |mut h| {
+            let tenant = h.tenant;
+            let other: Uuid = h.admin.query_one("INSERT INTO control.tenants(name,state) VALUES ('independent','ACTIVE') RETURNING tenant_id", &[]).unwrap().get(0);
+            deliver(&mut h, "order_a", "canceled", tenant);
+            deliver_for(&mut h, "order_b", "active", tenant, "sub_b");
+            deliver_for(&mut h, "order_c", "active", other, "sub_c");
+            h.rt.block_on(async {
+                let (a, first, s1) = controlled_fetch(tenant, "sub_fixture", "canceled").await;
+                let (b, second, s2) = controlled_fetch(tenant, "sub_b", "active").await;
+                let (c, third, s3) = controlled_fetch(other, "sub_c", "active").await;
+                let rest = async {
+                    while first.fetches.load(Ordering::SeqCst) == 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let observe = async {
+                        wait_for_quota(&mut h.admin, tenant, &second).await;
+                        third.release_first.notify_one();
+                        assert_eq!(process_one(&h.pool, &c, &h.config).await, Ok(true));
+                        assert_eq!(third.fetches.load(Ordering::SeqCst), 1);
+                        assert_eq!(second.fetches.load(Ordering::SeqCst), 0);
+                        first.release_first.notify_one();
+                        second.release_first.notify_one();
+                    };
+                    tokio::join!(process_one(&h.pool, &b, &h.config), observe).0
+                };
+                let result = tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(process_one(&h.pool, &a, &h.config), rest)
+                })
+                .await;
+                s1.abort();
+                s2.abort();
+                s3.abort();
+                assert_eq!(result.unwrap(), (Ok(true), Ok(true)));
+                assert_eq!(second.fetches.load(Ordering::SeqCst), 1);
+            });
+            let processed: i64 = h
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM control.billing_inbox WHERE status='PROCESSED'",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(processed, 3);
+            assert_eq!(snapshot(&mut h), paid());
+        },
+    );
 }
 
 /// G-M04-25: an older response committed last cannot overwrite a newer authoritative observation (§71.3).
