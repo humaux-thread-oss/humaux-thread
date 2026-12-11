@@ -26,7 +26,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::{
-    audited_read_quota::{MemoryGetLeaseState, PostgresReadQuota},
+    audited_read_quota::{MemoryGetLeaseState, PostgresReadQuota, PostgresReadReservation},
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
     meter::{self, ChargeClass, Lease, OperationIdentity, SpendResult},
     operation_receipt::{self, AtomicRememberRequest},
@@ -1174,10 +1174,10 @@ fn reserve_legacy_get(
     handle: &Handle,
     request: Uuid,
     operation: &str,
-) -> Result<quota_repo::QuotaReservation, ErrorCode> {
+) -> Result<PostgresReadReservation, ErrorCode> {
     handle
         .rt
-        .block_on(PostgresReadQuota::new(&handle.runtime).reserve(
+        .block_on(PostgresReadQuota::new(&handle.runtime, false).reserve(
             &handle.auth,
             fixture_read_request(operation, &"a".repeat(64)),
             &get_reserved_audit(handle, request, operation),
@@ -1224,7 +1224,7 @@ fn memory_get_rust_store_settles_and_reuses_the_only_released_slot() {
     run_db_fixture::<Fixture, _>("memory_get_rust_store", |mut handle| {
         handle.seed_current_entitlement_and_window(1);
         seed_receipt_lease_plan(&mut handle, 1);
-        let store = PostgresReadQuota::new(&handle.runtime);
+        let store = PostgresReadQuota::new(&handle.runtime, true);
         let first = Uuid::new_v4();
         let next = Uuid::new_v4();
         let fingerprint = "a".repeat(64);
@@ -1235,15 +1235,19 @@ fn memory_get_rust_store_settles_and_reuses_the_only_released_slot() {
         finished.result = ErrorCode::NotFound.as_str().into();
         let hold = handle
             .rt
-            .block_on(store.reserve_memory_get(&handle.auth, &request, &reserved))
-            .expect("first hold commits")
-            .expect("the fixture has projected lease terms");
+            .block_on(store.reserve(
+                &handle.auth,
+                fixture_read_request("memory.get", &fingerprint),
+                &reserved,
+            ))
+            .expect("first hold commits");
+        assert!(matches!(&hold, PostgresReadReservation::Leased { .. }));
         assert!(
             !handle
                 .rt
-                .block_on(store.settle_memory_get(
+                .block_on(store.settle(
                     &handle.auth,
-                    &hold,
+                    Some(&hold),
                     false,
                     &finished,
                     request.timeout,
@@ -1256,19 +1260,19 @@ fn memory_get_rust_store_settles_and_reuses_the_only_released_slot() {
         finished.action = McpAuditAction::McpRequestFinished.as_str().into();
         let hold = handle
             .rt
-            .block_on(store.reserve_memory_get(&handle.auth, &request, &reserved))
-            .expect("the released last slot is available")
-            .expect("the existing terms apply");
+            .block_on(store.reserve(
+                &handle.auth,
+                fixture_read_request("memory.get", &fingerprint),
+                &reserved,
+            ))
+            .expect("the released last slot is available");
+        assert!(matches!(&hold, PostgresReadReservation::Leased { .. }));
         assert!(
             handle
                 .rt
-                .block_on(store.settle_memory_get(
-                    &handle.auth,
-                    &hold,
-                    true,
-                    &finished,
-                    request.timeout,
-                ))
+                .block_on(
+                    store.settle(&handle.auth, Some(&hold), true, &finished, request.timeout,)
+                )
                 .expect("matching terminal audit and journal commit")
         );
 
@@ -1861,7 +1865,7 @@ fn memory_get_overlap_same_request_waits_in_both_orders() {
                 // dep: PostgreSQL(role_gateway) — independent connection competing on the same request.
                 let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
                 if lease_first {
-                    return PostgresReadQuota::new(&pool)
+                    return PostgresReadQuota::new(&pool, false)
                         .reserve(
                             &auth,
                             fixture_read_request("memory.get", &"a".repeat(64)),
@@ -1941,7 +1945,7 @@ fn memory_get_overlap_last_unit_excludes_legacy_reserve() {
         let contender = handle.rt.spawn(async move {
             // dep: PostgreSQL(role_gateway) — legacy request uses a separate connection.
             let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
-            PostgresReadQuota::new(&pool)
+            PostgresReadQuota::new(&pool, false)
                 .reserve(
                     &auth,
                     fixture_read_request("memory.get", &"a".repeat(64)),
