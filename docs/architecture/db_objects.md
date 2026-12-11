@@ -2063,6 +2063,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_slot_handover`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
@@ -3021,6 +3022,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::operation_receipts`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
