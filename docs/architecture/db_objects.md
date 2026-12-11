@@ -18169,6 +18169,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -18221,6 +18222,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:

@@ -14885,6 +14885,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14914,6 +14915,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:
@@ -16664,6 +16666,7 @@ executed by:
 - `adapters::tests::plan_catalog`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_lag`
+- `adapters::tests::projection_worker`
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
 - `adapters::tests::quota_leases`
