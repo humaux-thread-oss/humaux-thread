@@ -440,11 +440,12 @@ pub fn facet_completeness(
         .into_iter()
         .filter(|kind| required.contains(kind))
         .collect();
-    let missing: Vec<ContinuityFacetKind> = wanted
+    let mut missing: Vec<ContinuityFacetKind> = wanted
         .iter()
         .copied()
         .filter(|kind| !covered_kind(*kind))
         .collect();
+    missing.sort_by_key(|kind| required.iter().position(|entry| entry == kind));
     let class = if wanted.is_empty() || !missing.is_empty() {
         CompletenessClass::CannotEstablish
     } else {
