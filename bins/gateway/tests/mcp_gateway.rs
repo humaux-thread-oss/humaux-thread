@@ -16449,7 +16449,7 @@ fn assert_local_read_final_metric_after_settlement(
             .expect("read actual settlement outcome");
             assert_eq!(settled.get::<_, String>(0), "RESERVED");
             assert_eq!(settled.get::<_, i64>(1), 1);
-            assert_eq!(settled.get::<_, i64>(2), 0);
+            assert_eq!(i64::from(settled.get::<_, i32>(2)), 0);
 
             let runtime = handle
                 .fresh_runtime()
