@@ -194,7 +194,8 @@ groups:
       # (`reason` queue_full | wait_timeout, §41.2) — `key_limit` is the per-key rate policy D3 excludes. Denominator:
       # every inbound attempt that reached a tool call (humaux_mcp_requests_total) plus every refusal, so a gateway whose
       # traffic is entirely refused reads 1. `changes(...) > 1` is the gate's own condition: at any traffic level a
-      # single refusal is not a ratio (one attempt ⇒ 100 %) and must not page. sum() drops the reason labels.
+      # single refusal is not a ratio (one attempt ⇒ 100 %) and must not page.
+      # Put the dominant reason in an annotation so a change of reason preserves the alert's hold.
       # `reason!="key_limit"` is D3's exclusion: quota/rate policy is not a capacity bound (§67.2).
       # ponytail: the 2 m / 1 m holds and `changes(...) > 1` are lead-approved starting values pending X-M22-3;
       # the note gives the ratio window and the exclusion, not a hold or a count guard.
@@ -203,6 +204,9 @@ groups:
         for: 2m
         labels:
           severity: warning
+        annotations:
+          reason: >-
+            {{ with query `topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[15m])))` }}{{ label "reason" (first .) }}{{ end }}
 
       # Same ratio over the critical window (D3: >2 % / 5 m), held 1 m.
       - alert: CapacityRejectionRatioCritical
@@ -210,6 +214,9 @@ groups:
         for: 1m
         labels:
           severity: critical
+        annotations:
+          reason: >-
+            {{ with query `topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[5m])))` }}{{ label "reason" (first .) }}{{ end }}
 
       # §42 "DNS pin deferred" (card 39, ADR-0066 D-P): distill jobs keep deferring on TRANSPORT while a DNS pin is
       # configured and no memory record is written — the pinned address (or the provider) is unreachable, not a single

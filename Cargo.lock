@@ -1296,6 +1296,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "sha2 0.11.0",
+ "syn 2.0.119",
  "toml",
 ]
 
@@ -1601,11 +1602,19 @@ name = "humaux-worker"
 version = "0.1.0"
 dependencies = [
  "ciborium",
+ "humaux-adapters",
+ "humaux-application",
+ "humaux-domain",
+ "humaux-testkit",
  "libc",
  "png",
+ "postgres",
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "sqlx",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

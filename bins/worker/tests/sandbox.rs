@@ -1,11 +1,21 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[ciborium, libc, png]; services=[subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo)]; env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC]; modules=[]
+//! Depends-on: crates=[ciborium, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, libc, png, postgres, serde_json, sha2, sqlx, tempfile, tokio];
+//!   services=[fs(upload fixture), subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo),
+//!   PostgreSQL(owner) r=[private.upload_sessions] w=[private.upload_sessions], PostgreSQL(role_gateway)];
+//!   env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC];
+//!   modules=[adapters::document_repo, adapters::object_store, adapters::object_store::fs,
+//!   adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::document_upload, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[allow(dead_code)]
+#[path = "../../../crates/adapters/tests/support/operation_receipt_fixture.rs"]
+mod operation_receipt_fixture;
 
 fn worker(mode: &str) -> Command {
     // dep: subprocess(humaux-worker) — run the exact test binary entry point.
@@ -141,6 +151,127 @@ fn m17_image_decodes_a_single_png_in_the_native_sandbox() {
     );
     assert_eq!([width, height], [2, 1]);
     println!("M17 local PNG decoded width={width} height={height}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn upload_png(
+    runtime: &tokio::runtime::Runtime,
+    scope: &humaux_domain::identity::AuthorizationScope,
+    root: &std::path::Path,
+    bytes: &[u8],
+    digest: [u8; 32],
+) -> sqlx::types::Uuid {
+    use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
+    use humaux_application::document_upload::{CreateDocumentUpload, DocumentUploadMedia};
+
+    let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN").unwrap();
+    runtime.block_on(async {
+        // dep: PostgreSQL(role_gateway) — use the normal caller's scoped upload adapter.
+        let pool = std::sync::Arc::new(RuntimeDbPool::connect(&dsn).await.unwrap());
+        let upload = document_upload_port(pool, root.to_path_buf()).unwrap();
+        let opened = upload
+            .create(
+                scope,
+                CreateDocumentUpload {
+                    size_bytes: bytes.len(),
+                    media: DocumentUploadMedia::Png,
+                    workspace_shared: false,
+                    review_window: false,
+                },
+            )
+            .await
+            .unwrap();
+        upload
+            .put_chunk(scope, opened.session_id, 0, bytes)
+            .await
+            .unwrap();
+        upload
+            .commit(scope, opened.session_id, digest)
+            .await
+            .unwrap()
+            .session_id
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn m17_uploaded_png_decodes_in_the_native_sandbox() {
+    use humaux_adapters::object_store::{ObjectKey, ObjectStore, fs::FsObjectStore, temp_prefix};
+    use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
+    use operation_receipt_fixture::{Fixture, SyntheticCredentialScopes};
+    use sha2::{Digest, Sha256};
+
+    if std::env::var("HUMAUX_REQUIRE_DOCKER").as_deref() != Ok("1") {
+        return;
+    }
+    humaux_testkit::run_db_fixture::<Fixture, _>(
+        "m17_uploaded_png_decodes_in_the_native_sandbox",
+        |mut owner| {
+            // dep: fs(upload fixture) — one disposable store for the real upload and read adapter.
+            let root = tempfile::tempdir().unwrap();
+            let png = tiny_png(false);
+            let digest: [u8; 32] = Sha256::digest(&png).into();
+            let prefix = format!("img{}", &owner.tenant_id.simple().to_string()[..12]);
+            let credential = owner.seed_synthetic_service_credential(
+                SyntheticCredentialScopes::ContextRead,
+                &prefix,
+                "synthetic-png-fixture",
+                &Sha256::digest(prefix.as_bytes()),
+            );
+            let scope = AuthorizationScope::new(
+                owner.auth.tenant_id(),
+                PrincipalId(credential.api_key_id),
+                owner.auth.user_id(),
+                BoundedSet::new([humaux_domain::ids::WorkspaceId(owner.workspace_id)]).unwrap(),
+            );
+            let session = upload_png(&owner.rt, &scope, root.path(), &png, digest);
+            // dep: PostgreSQL(owner) — read the persisted synthetic upload receipt.
+            let row: postgres::Row = owner.admin.query_one(
+                "SELECT state='ACCEPTED' AND media_kind='IMAGE' AND visibility_class='USER_PRIVATE'
+                 FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+                &[&owner.tenant_id, &session],
+            ).unwrap();
+            let prefix = temp_prefix(owner.tenant_id, session);
+            let key = ObjectKey::parse(&format!("{}chunks/0", prefix.as_str())).unwrap();
+            let bytes = FsObjectStore::new(root.path().to_path_buf())
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .unwrap();
+            let read_digest = Sha256::digest(&bytes);
+            let output = process_png("image-upload", bytes);
+            // dep: PostgreSQL(owner) — fixture cleanup precedes membership teardown.
+            owner
+                .admin
+                .execute(
+                    "DELETE FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+                    &[&owner.tenant_id, &session],
+                )
+                .unwrap();
+
+            assert!(row.get::<_, bool>(0));
+            assert_eq!(read_digest.as_slice(), &digest);
+            assert!(output.status.success(), "{output:?}");
+            let [width, height]: [u32; 2] = ciborium::from_reader(&output.stdout[4..]).unwrap();
+            assert_eq!(
+                &output.stdout[..4],
+                &u32::try_from(output.stdout.len() - 4)
+                    .unwrap()
+                    .to_be_bytes()
+            );
+            assert_eq!([width, height], [2, 1]);
+            println!(
+                "M17 PNG {}",
+                serde_json::json!({
+                    "session": session.to_string(),
+                    "sha256": read_digest.as_slice(),
+                    "decoded": true,
+                    "width": width,
+                    "height": height,
+                })
+            );
+        },
+    );
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
