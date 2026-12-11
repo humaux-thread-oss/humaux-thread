@@ -1138,7 +1138,14 @@ fn processor_pg_lock_timeout_precedes_fetch() {
 
 /// One slow settlement tests statement_timeout. Two individually legal statements
 /// test the transaction cap across the payment savepoint and outer settlement.
-fn delayed_settlement(mut h: Handle, aggregate: bool) {
+enum DelayAt {
+    Settle,
+    PaymentAndSettle,
+    Entitlement,
+}
+
+fn delayed_settlement(mut h: Handle, point: DelayAt) {
+    let aggregate = matches!(point, DelayAt::PaymentAndSettle);
     let payload = money_payload(&h, "transient", "checkout.completed", "checkout_timed");
     insert_payload(&mut h, &payload);
     let before = effects(&mut h);
@@ -1155,12 +1162,32 @@ fn delayed_settlement(mut h: Handle, aggregate: bool) {
     h.admin
         .batch_execute(
             "CREATE FUNCTION control.billing_fixture_delay() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN PERFORM pg_catalog.pg_sleep(1.7); RETURN NEW; END $$;
-         CREATE TRIGGER delay_settle BEFORE UPDATE OF status ON control.billing_inbox
-         FOR EACH ROW WHEN (NEW.event_id='transient' AND NEW.status='PROCESSED')
-         EXECUTE FUNCTION control.billing_fixture_delay()",
+         BEGIN PERFORM pg_catalog.pg_sleep(1.7); RETURN NEW; END $$;",
         )
         .unwrap();
+    let (statement, drop_trigger) = if matches!(point, DelayAt::Entitlement) {
+        h.admin.batch_execute(&format!(
+            "CREATE TRIGGER delay_snapshot BEFORE INSERT OR UPDATE ON control.entitlement_snapshots
+             FOR EACH ROW WHEN (NEW.tenant_id='{}') EXECUTE FUNCTION control.billing_fixture_delay()",
+            h.tenant
+        )).unwrap();
+        (
+            "write_entitlement_snapshot",
+            "DROP TRIGGER delay_snapshot ON control.entitlement_snapshots",
+        )
+    } else {
+        h.admin
+            .batch_execute(
+                "CREATE TRIGGER delay_settle BEFORE UPDATE OF status ON control.billing_inbox
+         FOR EACH ROW WHEN (NEW.event_id='transient' AND NEW.status='PROCESSED')
+         EXECUTE FUNCTION control.billing_fixture_delay()",
+            )
+            .unwrap();
+        (
+            "billing_inbox_settle",
+            "DROP TRIGGER delay_settle ON control.billing_inbox",
+        )
+    };
     if aggregate {
         h.admin
             .batch_execute(
@@ -1187,7 +1214,7 @@ fn delayed_settlement(mut h: Handle, aggregate: bool) {
                     if let Some(row) = row {
                         let query: String = row.get(1);
                         payment_seen |= query.contains("billing_append_payment");
-                        if query.contains("billing_inbox_settle") {
+                        if query.contains(statement) {
                             settling = Some(row.get::<_, i32>(0));
                         }
                     }
@@ -1197,21 +1224,30 @@ fn delayed_settlement(mut h: Handle, aggregate: bool) {
         server.abort();
         assert_eq!(order.fetches.load(Ordering::SeqCst), 1);
         assert_eq!(payment_seen, aggregate);
-        (result, settling.expect("must reach the actual settlement statement"))
+        (result, settling.expect("must observe PgSleep in the selected billing statement"))
     });
-    assert_eq!(
-        result,
-        Err(ErrorCode::DependencyUnavailable),
-        "slow settlement must abort"
-    );
     if aggregate {
         h.admin
             .batch_execute("DROP TRIGGER delay_payment ON control.billing_payments")
             .unwrap();
     }
-    h.admin
-        .batch_execute("DROP TRIGGER delay_settle ON control.billing_inbox")
-        .unwrap();
+    h.admin.batch_execute(drop_trigger).unwrap();
+    let inbox: Value = h
+        .admin
+        .query_one(
+            "SELECT jsonb_build_array(status,error_class,processed_at IS NULL)
+         FROM control.billing_inbox WHERE event_id='transient'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    eprintln!("PgSleep in {statement} pid={backend} result={result:?} inbox={inbox}");
+    assert_eq!(
+        result,
+        Err(ErrorCode::DependencyUnavailable),
+        "slow settlement must abort"
+    );
+    assert_eq!(inbox, json!(["RECEIVED", null, true]));
     retry_transient(&mut h, &before, result);
     if aggregate {
         let terminated: bool = h
@@ -1233,15 +1269,25 @@ fn delayed_settlement(mut h: Handle, aggregate: bool) {
 #[test]
 fn processor_pg_statement_timeout_undoes_effects() {
     run_db_fixture::<Fixture, _>("processor_pg_statement_timeout_undoes_effects", |h| {
-        delayed_settlement(h, false);
+        delayed_settlement(h, DelayAt::Settle);
     });
 }
 
 #[test]
 fn processor_pg_transaction_timeout_spans_savepoint() {
     run_db_fixture::<Fixture, _>("processor_pg_transaction_timeout_spans_savepoint", |h| {
-        delayed_settlement(h, true);
+        delayed_settlement(h, DelayAt::PaymentAndSettle);
     });
+}
+
+#[test]
+fn processor_pg_statement_timeout_during_entitlement_recompute() {
+    run_db_fixture::<Fixture, _>(
+        "processor_pg_statement_timeout_during_entitlement_recompute",
+        |h| {
+            delayed_settlement(h, DelayAt::Entitlement);
+        },
+    );
 }
 
 /// §71.3 / §76: onboarding grants from any legacy plan version end on cancellation.
