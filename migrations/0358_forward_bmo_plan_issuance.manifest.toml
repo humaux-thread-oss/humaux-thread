@@ -1,0 +1,26 @@
+migration_id = "0358_forward_bmo_plan_issuance"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.pin_lease_plan(uuid)') IS NOT NULL
+   AND to_regclass('control.bmo_forward_approvals') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+         WHERE oid='control.bmo_forward_approvals'::regclass)
+   AND NOT has_table_privilege('role_maintenance','control.bmo_forward_approvals','SELECT,INSERT,UPDATE,DELETE')
+   AND NOT has_table_privilege('role_gateway','control.bmo_forward_approvals','SELECT,INSERT,UPDATE,DELETE')
+   AND has_function_privilege('role_migration_owner',
+       'control.approve_forward_bmo_plan(uuid,uuid,text,integer,timestamptz,timestamptz,text,text,text,text,text)','EXECUTE')
+   AND NOT has_function_privilege('role_maintenance',
+       'control.approve_forward_bmo_plan(uuid,uuid,text,integer,timestamptz,timestamptz,text,text,text,text,text)','EXECUTE')
+   AND has_function_privilege('role_maintenance','control.consume_forward_bmo_plan(uuid,uuid)','EXECUTE')
+   AND NOT has_function_privilege('role_gateway','control.consume_forward_bmo_plan(uuid,uuid)','EXECUTE')
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='control.bmo_forward_approvals'::regclass
+                AND tgname='require_forward_bmo_projection' AND tgdeferrable AND tginitdeferred)
+   AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Stop issuing new approvals and revoke the maintenance consume entry point. Retain existing grants, audit, and exact-window lease fence until the last approved window has ended. Never recreate a historical approval."
+backup_restore_requirement = "The window-bound approval is commercial runtime state, excluded with grants and quota from knowledge export. Preserve it with the operational database; when unavailable keep the existing metered compatibility path."

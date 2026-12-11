@@ -7,8 +7,8 @@
 //!   control.entitlement_snapshots, control.plan_versions, control.tenants]
 //!   x=[control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection,
 //!   control.onboard_tenant, control.write_entitlement_snapshot], PostgreSQL(role_maintenance)];
-//!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres,
-//!   adapters::tests::support::throwaway_db, application::entitlement, domain::error, domain::ids, humaux-testkit]
+//!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres, adapters::provisioning,
+//!   adapters::tests::support::throwaway_db, application::entitlement, application::membership_admin, domain::error, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every test owns its throwaway database humaux_thread_m04_ent_<pid>_<n>, created and migrated by the
 //!   fixture and dropped by its Drop even on panic; recompute runs as role_maintenance through entitlement_repo, the
@@ -20,7 +20,9 @@
 use humaux_adapters::entitlement_repo::{self, RecomputeOutcome};
 use humaux_adapters::plan_repo;
 use humaux_adapters::postgres::MaintenanceDbPool;
+use humaux_adapters::provisioning;
 use humaux_application::entitlement::GrantSource;
+use humaux_application::membership_admin::AdminAction;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
@@ -632,4 +634,218 @@ fn forward_bmo_approval_acl() {
             assert_eq!(privileges.get::<_, bool>(1), can_consume, "{role}");
         }
     });
+}
+
+fn approve_forward(
+    db: &mut Client,
+    tenant: Uuid,
+    approval: Uuid,
+    version: i32,
+    window: &(String, String),
+) -> Result<bool, postgres::Error> {
+    let mut txn = db.transaction()?;
+    txn.batch_execute("SET LOCAL ROLE role_migration_owner")?;
+    txn.execute(
+        "SELECT set_config('humaux.tenant_id', $1, true)",
+        &[&tenant.to_string()],
+    )?;
+    let created = txn
+        .query_one(
+            "SELECT control.approve_forward_bmo_plan($1,$2,'forward_test',$3,                $4::text::timestamptz,$5::text::timestamptz,'commercial-owner',                'OWNER-0358','test approved plan','trace-0358','synthetic-approval')",
+            &[&tenant, &approval, &version, &window.0, &window.1],
+        )?
+        .get(0);
+    txn.commit()?;
+    Ok(created)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // The same fixture and request identities span both sides of the cutover.
+fn forward_bmo_approval_projects_once_preserving_the_legacy_window() {
+    run_db_fixture::<ProjectorFixture, _>(
+        "forward_bmo_approval_projects_once_preserving_the_legacy_window",
+        |mut h| {
+            let tenant = h.tenant("forward legacy");
+            let other = h.tenant("forward other");
+            seed_plans(
+                &h,
+                &json!([1, 2, 3].map(|version| json!({
+                    "plan_key": "forward_test", "version": version,
+                    "price_cents": 0, "currency": "USD", "billing_interval": "month",
+                    "lease_block": 2, "published": version != 3, "provider_product_ref": {},
+                    "entitlement_template": {
+                        PER_PERIOD: { "limit": 7, "period": "subscription_period", "charge_policy": "success_only" }
+                    }
+                }))),
+            );
+            let approval = Uuid::new_v4();
+            let legacy = Uuid::new_v4();
+            let window: (String, String) = {
+                let row = h.admin.query_one(
+                    "INSERT INTO control.quota_windows                       (tenant_id, entitlement_key, window_start, window_end, hard_limit, reserved, consumed)                      VALUES ($1,$2,now()-interval '1 day',now()+interval '1 day',7,1,2)                      RETURNING window_start::text,window_end::text",
+                    &[&tenant, &PER_PERIOD],
+                ).expect("issued legacy window");
+                (row.get(0), row.get(1))
+            };
+            let mut policy = plan_policy();
+            policy["period_start"] = json!(window.0);
+            policy["period_end"] = json!(window.1);
+            h.grant(tenant, "PLAN", PER_PERIOD, &policy, 0);
+            assert_eq!(h.recompute(tenant), Ok(RecomputeOutcome::Written));
+            h.admin.execute(
+                "INSERT INTO control.usage_reservations                   (request_id,tenant_id,principal_id,entitlement_key,window_start,operation,                    request_fingerprint,units,expires_at)                  VALUES ($1,$2,$3,$4,$5::text::timestamptz,'memory.get',repeat('a',64),1,now()+interval '1 minute')",
+                &[&legacy,&tenant,&Uuid::new_v4(),&PER_PERIOD,&window.0],
+            ).expect("in-flight legacy reservation");
+
+            assert!(approve_forward(&mut h.admin, tenant, approval, 3, &window).is_err());
+            assert!(approve_forward(&mut h.admin, other, approval, 2, &window).is_err());
+            assert!(
+                approve_forward(
+                    &mut h.admin,
+                    tenant,
+                    approval,
+                    2,
+                    &(window.1.clone(), window.0.clone())
+                )
+                .is_err()
+            );
+            assert!(approve_forward(&mut h.admin, tenant, approval, 2, &window).unwrap());
+            assert!(!approve_forward(&mut h.admin, tenant, approval, 2, &window).unwrap());
+            assert_eq!(
+                approve_forward(&mut h.admin, tenant, approval, 1, &window)
+                    .unwrap_err()
+                    .code(),
+                Some(&SqlState::UNIQUE_VIOLATION)
+            );
+
+            let admin = AdminAction {
+                actor: "maintenance-operator",
+                reason: "synthetic forward issuance",
+                ticket: "ISSUE-0358",
+                trace_id: "issue-trace-0358",
+                step_up_auth_context: "synthetic-step-up",
+            };
+            assert!(
+                h.rt.block_on(provisioning::issue_forward_bmo_plan(
+                    &h.maintenance,
+                    TenantId(other),
+                    approval,
+                    &admin
+                ))
+                .is_err()
+            );
+            assert!(
+                h.rt.block_on(provisioning::issue_forward_bmo_plan(
+                    &h.maintenance,
+                    TenantId(tenant),
+                    Uuid::new_v4(),
+                    &admin
+                ))
+                .is_err()
+            );
+            {
+                let mut txn = h.admin.transaction().expect("test partial consumption");
+                txn.batch_execute("SET LOCAL ROLE role_maintenance")
+                    .expect("maintenance");
+                txn.execute(
+                    "SELECT set_config('humaux.tenant_id', $1, true)",
+                    &[&tenant.to_string()],
+                )
+                .expect("scope");
+                assert!(
+                    txn.query_one(
+                        "SELECT control.consume_forward_bmo_plan($1,$2)",
+                        &[&tenant, &approval]
+                    )
+                    .expect("stage a grant")
+                    .get::<_, bool>(0)
+                );
+                assert_eq!(
+                    txn.commit().unwrap_err().code(),
+                    Some(&SqlState::CHECK_VIOLATION)
+                );
+            }
+            let empty = h.admin.query_one(
+                "SELECT consumed_at IS NULL, NOT EXISTS (SELECT FROM control.entitlement_grants                    WHERE grant_id = $1) FROM control.bmo_forward_approvals WHERE approval_id = $1",
+                &[&approval],
+            ).expect("rollback inspection");
+            assert!(empty.get::<_, bool>(0));
+            assert!(empty.get::<_, bool>(1));
+            let results = h.rt.block_on(async {
+                tokio::join!(
+                    provisioning::issue_forward_bmo_plan(
+                        &h.maintenance,
+                        TenantId(tenant),
+                        approval,
+                        &admin
+                    ),
+                    provisioning::issue_forward_bmo_plan(
+                        &h.maintenance,
+                        TenantId(tenant),
+                        approval,
+                        &admin
+                    ),
+                )
+            });
+            assert_ne!(results.0.expect("issue"), results.1.expect("retry"));
+            let proof = h.admin.query_one(
+                "SELECT a.plan_version_id, (g.valid_from = a.consumed_at AND                    g.valid_from >= a.approved_at AND g.valid_from > w.window_start                    AND g.valid_until = w.window_end),                    (w.hard_limit = 7 AND w.reserved = 1 AND w.consumed = 2),                    (SELECT count(*) FROM control.audit_events e WHERE e.tenant_id = a.tenant_id                      AND e.resource_id = $1::uuid::text AND e.action IN                      ('APPROVE_FORWARD_BMO_PLAN','ISSUE_FORWARD_BMO_PLAN')),                    (SELECT r.status FROM control.usage_reservations r                      WHERE r.tenant_id = a.tenant_id AND r.request_id = $2), pv.version                  FROM control.bmo_forward_approvals a                  JOIN control.entitlement_grants g ON g.grant_id=a.approval_id                  JOIN control.plan_versions pv ON pv.plan_version_id=a.plan_version_id                  JOIN control.quota_windows w ON w.tenant_id=a.tenant_id AND w.window_start=a.window_start                  WHERE a.approval_id=$1",
+                &[&approval,&legacy],
+            ).expect("same approval, grant, counts, reservation and audit");
+            let plan: Uuid = proof.get(0);
+            assert!(proof.get::<_, bool>(1));
+            assert!(proof.get::<_, bool>(2));
+            assert_eq!(proof.get::<_, i64>(3), 2);
+            assert_eq!(proof.get::<_, String>(4), "RESERVED");
+            assert_eq!(proof.get::<_, i32>(5), 2);
+            {
+                let mut txn = h.admin.transaction().expect("gateway route");
+                txn.batch_execute("SET LOCAL ROLE role_gateway")
+                    .expect("gateway");
+                txn.execute(
+                    "SELECT set_config('humaux.tenant_id', $1, true)",
+                    &[&tenant.to_string()],
+                )
+                .expect("scope");
+                let route = |txn: &mut postgres::Transaction<'_>, request: Uuid| {
+                    txn.query_one(
+                        "SELECT control.route_pin_charge($1,$2,$3,$4::text::timestamptz)",
+                        &[&tenant, &request, &plan, &window.0],
+                    )
+                    .expect("charge route")
+                    .get::<_, bool>(0)
+                };
+                assert!(
+                    !route(&mut txn, legacy),
+                    "legacy in-flight key stays on its ledger"
+                );
+                assert!(
+                    route(&mut txn, Uuid::new_v4()),
+                    "fresh key selects the approved lease"
+                );
+            }
+            // The current projector has one cached plan ID. A later successor must not inherit this approval.
+            h.admin.execute(
+                "INSERT INTO control.quota_windows (tenant_id,entitlement_key,window_start,window_end,hard_limit)                  VALUES ($1,$2,$3::text::timestamptz + interval '1 hour',$4::text::timestamptz + interval '1 hour',7)",
+                &[&tenant,&PER_PERIOD,&window.0,&window.1],
+            ).expect("fixture successor window");
+            h.admin.execute(
+                "UPDATE control.entitlement_snapshots SET successor_from=now()-interval '1 hour',                     successor=jsonb_build_object($2::text, (effective -> $2::text) || jsonb_build_object(                       'period_start',$3::text::timestamptz+interval '1 hour',                       'period_end',$4::text::timestamptz+interval '1 hour')) WHERE tenant_id=$1",
+                &[&tenant,&PER_PERIOD,&window.0,&window.1],
+            ).expect("fixture advances the projection selector");
+            let mut txn = h.admin.transaction().expect("later gateway read");
+            txn.batch_execute("SET LOCAL ROLE role_gateway")
+                .expect("gateway");
+            txn.execute(
+                "SELECT set_config('humaux.tenant_id', $1, true)",
+                &[&tenant.to_string()],
+            )
+            .expect("scope");
+            assert!(
+                txn.query("SELECT * FROM control.pin_lease_plan($1)", &[&tenant])
+                    .expect("plan projection")
+                    .is_empty()
+            );
+        },
+    );
 }

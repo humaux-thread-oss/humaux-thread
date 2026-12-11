@@ -2,7 +2,7 @@
 //!   re-drive of DEAD distill jobs (ADR-0058 R4), plus the daemon and retention audit guard (ADR-0062/0063).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, uuid]; services=[PostgreSQL(role_maintenance) r=[control.api_keys, control.memberships,
 //!   control.retrieval_provider_admission_limits, control.tenants, control.workspaces, projection.family_activations,
-//!   projection.stream_checkpoints, projection.tenant_placements] x=[control.audit_event_insert,
+//!   projection.stream_checkpoints, projection.tenant_placements] x=[control.audit_event_insert, control.consume_forward_bmo_plan,
 //!   control.ensure_admission_tier, control.ensure_user, control.issue_api_key, control.onboard_tenant,
 //!   control.onboard_workspace, control.revoke_api_key, control.set_workspace_membership, ops.requeue_dead_distill,
 //!   projection.ensure_tenant_placement], PostgreSQL(owner) x=[control.audit_event_insert]]; env=[];
@@ -159,6 +159,43 @@ pub(crate) async fn set_tenant(txn: &mut Txn<'_>, tenant_id: Uuid) -> Result<()>
         .execute(&mut **txn)
         .await?;
     Ok(())
+}
+
+/// Consume an owner-approved plan and publish its projection in the same transaction.
+pub async fn issue_forward_bmo_plan(
+    pool: &MaintenanceDbPool,
+    tenant: TenantId,
+    approval: Uuid,
+    admin: &AdminAction<'_>,
+) -> Result<bool> {
+    require_admin(admin)?;
+    let mut txn = pool.pool().begin().await?;
+    set_tenant(&mut txn, tenant.0).await?;
+    let issued = sqlx::query_scalar("SELECT control.consume_forward_bmo_plan($1, $2)")
+        .bind(tenant.0)
+        .bind(approval)
+        .fetch_one(&mut *txn)
+        .await?;
+    if issued {
+        entitlement_repo::recompute_in_txn(&mut txn, tenant)
+            .await
+            .map_err(|code| {
+                ProvisioningError::Refused(format!("entitlement recompute: {code:?}"))
+            })?;
+        audit(
+            &mut txn,
+            tenant.0,
+            "ISSUE_FORWARD_BMO_PLAN",
+            "bmo_forward_approval",
+            &approval.to_string(),
+            AUDIT_RESULT_SUCCESS,
+            admin,
+            json!({}),
+        )
+        .await?;
+    }
+    txn.commit().await?;
+    Ok(issued)
 }
 
 /// One onboarding §77 row (risk tag [`AUDIT_RISK_TAG`]); see [`audit_tagged`].
@@ -1142,6 +1179,17 @@ impl ProvisioningPort for MaintenanceDbPool {
         admin: &AdminAction<'_>,
     ) -> std::result::Result<TenantReceipt, operator::ProvisioningError> {
         onboard_tenant(self, request, mint, admin)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn issue_forward_bmo_plan(
+        &self,
+        tenant: TenantId,
+        approval: Uuid,
+        admin: &AdminAction<'_>,
+    ) -> std::result::Result<bool, operator::ProvisioningError> {
+        issue_forward_bmo_plan(self, tenant, approval, admin)
             .await
             .map_err(Into::into)
     }

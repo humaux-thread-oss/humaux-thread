@@ -104,7 +104,7 @@ const GIT_SHA: Option<&str> = option_env!("HUMAUX_BUILD_GIT_SHA");
 const MAINTENANCE_PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
 
 const USAGE: &str = "usage: humaux-maintenance <deploy-init | onboard tenant|workspace|user | \
-apikey issue|revoke | apikey pepper-epoch advance|close | placement ensure | collection ensure | activate | status | \
+plan issue-forward --tenant ID --approval ID | apikey issue|revoke | apikey pepper-epoch advance|close | placement ensure | collection ensure | activate | status | \
 jobs requeue-dead --tenant ID (--job ID | --error-class CLASS) | \
 reasoning register|bind|attest-health|profile-state|status --tenant ID | \
 roles rotate --roles-sql PATH [--role ROLE]... [--create-missing] | deploy-check --roles-sql PATH | \
@@ -799,6 +799,22 @@ async fn reasoning_status(args: &Args, connector: &impl ConnectMaintenancePool) 
     ))
 }
 
+async fn issue_forward_bmo_plan(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
+    let admin = Admin::from(args)?;
+    let tenant = uuid_flag(args, "--tenant")?;
+    let approval = uuid_flag(args, "--approval")?;
+    let pool = pool(connector).await?;
+    let issued = pool
+        .issue_forward_bmo_plan(TenantId(tenant), approval, &admin.action())
+        .await?;
+    Ok(Output::ok(
+        json!({ "tenant_id": tenant, "approval_id": approval, "issued": issued }),
+    ))
+}
+
 async fn run(args: Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let words: Vec<&str> = args.0.iter().take(2).map(String::as_str).collect();
     match words.as_slice() {
@@ -806,6 +822,7 @@ async fn run(args: Args, connector: &impl ConnectMaintenancePool) -> Result<Outp
         ["onboard", "tenant"] => onboard_tenant(&args, connector).await,
         ["onboard", "workspace"] => onboard_workspace(&args, connector).await,
         ["onboard", "user"] => onboard_user(&args, connector).await,
+        ["plan", "issue-forward"] => issue_forward_bmo_plan(&args, connector).await,
         ["apikey", "issue"] => apikey_issue(&args, connector).await,
         ["apikey", "revoke"] => apikey_revoke(&args, connector).await,
         ["placement", "ensure"] => placement_ensure(&args, connector).await,

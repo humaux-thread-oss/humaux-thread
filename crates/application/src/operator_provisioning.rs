@@ -1,11 +1,12 @@
 //! `application::operator_provisioning` — Operator provisioning inputs, receipts and I/O ports (ADR-0130 D2, SLICE-15c).
-//! Depends-on: crates=[async-trait, hex, humaux-domain, serde, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::membership_admin, domain::identity, domain::ticket_family]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, serde, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::membership_admin, domain::identity, domain::ids, domain::ticket_family]
 //! Called-by: [adapters::provisioning, adapters::retrieval_provisioning, application::reasoning_route_admin, maintenance::bootstrap, maintenance::main]
 //! Invariants: [the wire API key stays in the CLI; persistence and SQLSTATE handling stay in the adapter]
 //! Spec: ADR-0053; ADR-0058; ADR-0060; ADR-0130 D2
 
 use async_trait::async_trait;
 use humaux_domain::identity::MembershipRole;
+use humaux_domain::ids::TenantId;
 use humaux_domain::ticket_family::TicketFamily;
 use serde::Serialize;
 use serde_json::Value;
@@ -374,6 +375,14 @@ pub trait ProvisioningPort: Sync {
         mint: &mut (dyn FnMut(Uuid) -> NewApiKey + Send),
         admin: &AdminAction<'_>,
     ) -> Result<TenantReceipt>;
+
+    /// Consumes a Commercial owner-approved plan and projects it in the same transaction.
+    async fn issue_forward_bmo_plan(
+        &self,
+        tenant: TenantId,
+        approval: Uuid,
+        admin: &AdminAction<'_>,
+    ) -> Result<bool>;
 
     /// Executes `onboard_workspace` through its existing persistence boundary.
     async fn onboard_workspace(
