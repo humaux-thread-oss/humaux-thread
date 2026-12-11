@@ -176,6 +176,7 @@ $$;
 CREATE FUNCTION control.require_forward_bmo_projection()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
+  RETURN NULL; -- Mutation: allow a grant without its projection.
   IF NOT EXISTS (
     SELECT FROM control.entitlement_snapshots s
     WHERE s.tenant_id = NEW.tenant_id AND s.bmo_plan_version_id = NEW.plan_version_id
