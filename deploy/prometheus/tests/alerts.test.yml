@@ -654,6 +654,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+            exp_annotations:
+              reason: queue_full
       - eval_time: 2m
         alertname: CapacityRejectionRatioCritical
         exp_alerts: []
@@ -662,6 +664,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+            exp_annotations:
+              reason: queue_full
 
   # capacity rejection ratio silent below the warning line: 1 refusal per minute against 250 admitted calls per minute
   # is 1/251 ≈ 0.4 %, under 0.5 %; both rows stay silent even though the count is well over `changes() > 1`.
@@ -740,6 +744,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+            exp_annotations:
+              reason: queue_full
 
   # Critical threshold pinned just below 2 %: 1 refusal/min against 55 admitted/min is 1/56 ≈ 1.786 % — silent.
   - interval: 1m
@@ -766,6 +772,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+            exp_annotations:
+              reason: queue_full
 
   # G-M22-3 one rejection never pages: one queue_full refusal at 10 m against 600 admitted calls per minute is
   # 1/9001 ≈ 0.01 % over the High 15 m window (1/3001 over the Critical 5 m window), and `changes() > 1` is false
@@ -788,6 +796,42 @@ tests:
       - eval_time: 20m
         alertname: CapacityRejectionRatioHigh
         exp_alerts: []
+
+  # The aggregate ratio is critical at 17m although neither reason crosses 2% alone. key_limit
+  # is the largest raw class. The 5m leading reason changes without restarting the hold, while
+  # the 15m window still has queue_full as its leading reason.
+  - interval: 1m
+    input_series:
+      - series: 'admission_rejected_total{class="gateway_inbound",reason="queue_full"}'
+        values: '0+6x14 84x12'
+      - series: 'admission_rejected_total{class="gateway_inbound",reason="wait_timeout"}'
+        values: '0x14 3+3x12'
+      - series: 'admission_rejected_total{class="gateway_inbound",reason="key_limit"}'
+        values: '0+100x27'
+      - series: 'humaux_mcp_requests_total{tool="recall",result="ok",plan_class="unclassified"}'
+        values: '0+40x27'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: CapacityRejectionRatioCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              reason: queue_full
+      - eval_time: 17m
+        alertname: CapacityRejectionRatioCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              reason: wait_timeout
+      - eval_time: 17m
+        alertname: CapacityRejectionRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              reason: queue_full
 
   # DNS pin deferred fire (§42 injection, ADR-0066 D-P: the pinned address stops answering ⇒ every distill call is a
   # TRANSPORT retry): deferrals rise one per minute, outputs stay flat. The condition holds from the second sample, so

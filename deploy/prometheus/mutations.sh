@@ -90,6 +90,8 @@ cap_mem_crit|alerts.rules.yml|host_memory_available_bytes < 2147483648|host_memo
 cap_rej_crit|alerts.rules.yml|> 0.02|> 0.20|CapacityRejectionRatioCritical
 cap_rej_filter|alerts.rules.yml|sum(rate(admission_rejected_total{reason!="key_limit"}[15m])) / (sum(rate(humaux_mcp_requests_total[15m])) + sum(rate(admission_rejected_total[15m]))) > 0.005 and sum(changes(admission_rejected_total{reason!="key_limit"}[15m])) > 1|sum(rate(admission_rejected_total[15m])) / (sum(rate(humaux_mcp_requests_total[15m])) + sum(rate(admission_rejected_total[15m]))) > 0.005 and sum(changes(admission_rejected_total[15m])) > 1|CapacityRejectionRatioHigh
 cap_changes|alerts.rules.yml| and sum(changes(admission_rejected_total{reason!="key_limit"}[15m])) > 1||CapacityRejectionRatioHigh
+cap_rej_reason_high|alerts.rules.yml|topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[15m])))|bottomk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[15m])))|CapacityRejectionRatioHigh
+cap_rej_reason_critical|alerts.rules.yml|topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[5m])))|bottomk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[5m])))|CapacityRejectionRatioCritical
 rec_cpu|alerts.rules.yml|0.70 - host_cpu_busy_ratio|0.80 - host_cpu_busy_ratio|expr:capacity:headroom_cpu_ratio
 rec_mem|alerts.rules.yml|host_memory_available_bytes - 4294967296|host_memory_available_bytes - 3221225472|expr:capacity:headroom_memory_bytes
 rec_psi|alerts.rules.yml|0.20 - host_pressure_ratio{resource="cpu",kind="some"}|0.30 - host_pressure_ratio{resource="cpu",kind="some"}|expr:capacity:headroom_psi_cpu_ratio
