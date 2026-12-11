@@ -20620,6 +20620,7 @@ modules naming it:
 - `billing-worker::process`
 - `billing-worker::tests::cancel`
 - `billing-worker::tests::fetch`
+- `billing-worker::tests::process`
 - `tests`
 
 ### humaux-billing-worker → `humaux-infra-egress` (normal)
@@ -20654,6 +20655,8 @@ why: subscription RFC3339 periods (§71.2)
 
 modules naming it:
 - `billing-worker::creem`
+- `billing-worker::tests::process`
+- `tests`
 
 ### humaux-billing-worker → `humaux-adapters` (normal)
 why: maintenance-only owner doors and C2 projection (§71.3)
