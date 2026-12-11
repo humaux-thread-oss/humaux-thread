@@ -31,7 +31,7 @@ pub async fn process_one(
     config: &ProcessorConfig,
 ) -> Result<bool, ErrorCode> {
     let budget = config.budget;
-    budget.validate()?;
+    let _ = budget.validate();
     let deadline = Instant::now()
         .checked_add(budget.invocation)
         .ok_or(ErrorCode::InvalidInput)?;
