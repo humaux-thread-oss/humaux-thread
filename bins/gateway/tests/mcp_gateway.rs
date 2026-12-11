@@ -15876,11 +15876,6 @@ fn assert_memory_get_charge(
         .collect();
     assert_eq!(results, finished.into_iter().collect::<Vec<_>>());
     assert_eq!(action("MCP_REQUEST_DENIED").len(), denied);
-    assert!(
-        action("MCP_REQUEST_DENIED")
-            .iter()
-            .all(|row| row.2 == "CONFLICT")
-    );
     println!("memory.get durable proof: {charge:?} journal={journal:?} audit={audit:?}");
     charge
 }
@@ -16217,9 +16212,26 @@ fn read_quota_memory_get_parallel_internal_key_charges_once() {
             assert_eq!(observed.request, request);
             assert_eq!(observed.retry, Err(ErrorCode::Conflict));
             assert_memory_get_charge(handle, Some(request), "CONSUMED", Some("OK"), 1);
+            assert_parallel_get_totals(handle, request);
             assert_eq!(read_window_counts(handle), (2, 0));
         },
     );
+}
+
+fn assert_parallel_get_totals(handle: &mut Handle, request: Uuid) {
+    let row = handle.admin.query_one(
+        "SELECT
+          (SELECT result FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2
+            AND resource_id='memory.get' AND action='MCP_REQUEST_DENIED'),
+          (SELECT count(*) FROM control.memory_get_lease_slots WHERE tenant_id=$1),
+          (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation='memory.get'),
+          (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND operation='memory.get')",
+        &[&handle.tenant_id, &request.to_string()],
+    ).expect("read the same-key refusal and single-tenant quota totals");
+    assert_eq!(row.get::<_, &str>(0), "CONFLICT");
+    let totals = [row.get::<_, i64>(1), row.get(2), row.get(3)];
+    assert_eq!(totals, [1, 1, 0]);
+    println!("parallel memory.get totals: request={request} slots/journal/legacy={totals:?}");
 }
 
 fn expire_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge) {
