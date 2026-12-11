@@ -4,7 +4,7 @@
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]
 //!   x=[control.claim_quota_lease, control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot],
-//!   PostgreSQL(owner) r=[control.audit_events, control.memory_get_lease_slots, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
+//!   PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
 //!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::subject, humaux-testkit]
@@ -36,7 +36,7 @@ use humaux_adapters::{
     remember::RememberCommand,
     request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
-use humaux_application::read_quota::{ReadQuotaStore, ReadReservationRequest};
+use humaux_application::read_quota::{ReadQuotaStore, ReadReservationRequest, ReservationLease};
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     error::ErrorCode,
@@ -1220,6 +1220,47 @@ fn memory_get_deployed_state_check_matches_rust() {
 }
 
 #[test]
+fn memory_get_rust_store_without_projected_plan_uses_legacy_reservation_and_audit() {
+    run_db_fixture::<Fixture, _>("memory_get_without_projected_plan", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan: Option<Uuid> = handle
+            .admin
+            .query_one(
+                "SELECT bmo_plan_version_id FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .expect("fixture has quota facts without a projected plan")
+            .get(0);
+        assert_eq!(plan, None);
+
+        let store = PostgresReadQuota::new(&handle.runtime, true);
+        let request = Uuid::new_v4();
+        let reserved = get_reserved_audit(&handle, request, "memory.get");
+        let reservation = handle
+            .rt
+            .block_on(store.reserve(
+                &handle.auth,
+                fixture_read_request("memory.get", &"a".repeat(64)),
+                &reserved,
+            ))
+            .expect("the legacy reservation and its audit commit");
+        assert!(matches!(&reservation, PostgresReadReservation::Legacy(_)));
+        assert_eq!(get_charge_rows(&mut handle, request), (1, 0, 0));
+        let audits: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2
+                   AND resource_type='MCP_OPERATION' AND resource_id='memory.get'
+                   AND action='MCP_QUOTA_RESERVED'",
+                &[&handle.tenant_id, &request.to_string()],
+            )
+            .expect("read the audit for the same legacy reservation request")
+            .get(0);
+        assert_eq!(audits, 1);
+    });
+}
+
+#[test]
 fn memory_get_rust_store_settles_and_reuses_the_only_released_slot() {
     run_db_fixture::<Fixture, _>("memory_get_rust_store", |mut handle| {
         handle.seed_current_entitlement_and_window(1);
@@ -1241,7 +1282,16 @@ fn memory_get_rust_store_settles_and_reuses_the_only_released_slot() {
                 &reserved,
             ))
             .expect("first hold commits");
-        assert!(matches!(&hold, PostgresReadReservation::Leased { .. }));
+        let PostgresReadReservation::Leased {
+            hold: reserved_slot,
+            ..
+        } = &hold
+        else {
+            panic!("the projected plan supplies a lease slot");
+        };
+        let valid_for = hold.valid_for();
+        assert_eq!(valid_for, reserved_slot.valid_for());
+        assert!(!valid_for.is_zero() && valid_for <= request.ttl);
         assert!(
             !handle
                 .rt
