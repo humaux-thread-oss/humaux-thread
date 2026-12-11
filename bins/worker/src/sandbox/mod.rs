@@ -1,6 +1,6 @@
 //! `worker::sandbox` — Per-request exec, framed exchange and startup availability for parse-sandbox.
 //! Depends-on: crates=[libc]; services=[subprocess(current_exe)]; env=[];
-//!   modules=[worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe, worker::scan]
+//!   modules=[worker::extract, worker::sandbox::frame, worker::sandbox::limits, worker::sandbox::probe, worker::scan]
 //! Called-by: [worker::main, worker::scan]
 //! Invariants: [no processing before sandbox installation; failed setup is WAITING]
 //! Spec: Baseline §4.3; ADR-0119
@@ -166,8 +166,7 @@ mod linux {
             #[cfg(not(target_arch = "aarch64"))]
             return report(WAITING);
         }
-        // No document processor is registered until its route lands.
-        if mode != "probe" {
+        if mode != "probe" && mode != "image-png" {
             return report(WAITING);
         }
         let cap = settings.limits.frame_bytes;
@@ -215,10 +214,18 @@ mod linux {
         let Ok(body) = frame::read(io::stdin().lock(), cap) else {
             return POISON;
         };
-        if processor != "probe" || !probe::controls(scratch) {
+        if !probe::controls(scratch) {
             return WAITING;
         }
-        if frame::write(io::stdout().lock(), &body, cap).is_ok() {
+        let reply = match processor.to_str() {
+            Some("probe") => body,
+            Some("image-png") => match crate::extract::decode_png(&body) {
+                Some(reply) => reply,
+                None => return POISON,
+            },
+            _ => return WAITING,
+        };
+        if frame::write(io::stdout().lock(), &reply, cap).is_ok() {
             0
         } else {
             POISON
