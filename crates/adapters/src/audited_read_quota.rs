@@ -468,7 +468,7 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
             && let Some(hold) = self.reserve_memory_get(auth, &request, audit).await?
         {
             return Ok(PostgresReadReservation::Leased {
-                valid_for: hold.valid_for(),
+                valid_for: hold.valid_for,
                 hold,
             });
         }
