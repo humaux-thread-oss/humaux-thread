@@ -35033,8 +35033,8 @@ async fn serving_version_in_txn() {}
         );
     }
 
-    /// Green fixture, plus everything that must NOT count: a comment naming a column, a test module, a test tree, and a
-    /// longer identifier that merely starts with a needle.
+    /// Green fixture, plus everything that must NOT count: a comment naming a column, a test module, a test tree, and
+    /// longer identifiers containing a needle at either boundary.
     #[test]
     fn m13_2_passes_and_ignores_comments_test_modules_test_trees_and_longer_identifiers() {
         let tmp = fresh_tmp("m13-2-green");
@@ -35046,6 +35046,16 @@ async fn serving_version_in_txn() {}
                 "// {M13_2_EVIDENCE_COLUMN} is dormant (ADR-0110 D-B)\nfn f() -> u8 {{ let {M13_2_KNOWLEDGE_FIELD}x = 1; \
                  {M13_2_KNOWLEDGE_FIELD}x }}\n#[cfg(test)]\nmod tests {{ const S: &str = \"{M13_2_EVIDENCE_COLUMN}\"; }}\n"
             ),
+        );
+        m07_write(
+            &tmp,
+            "bins/gateway/src/saved.rs",
+            "fn demo() -> u64 { let saved_evidence_hw = 1; saved_evidence_hw }\n",
+        );
+        m07_write(
+            &tmp,
+            "bins/gateway/src/unicode.rs",
+            "fn demo() -> u64 { let 猫evidence_hw = 1; let knowledge_hw\u{301} = 2; 猫evidence_hw + knowledge_hw\u{301} }\n",
         );
         m07_write(
             &tmp,
