@@ -16327,47 +16327,55 @@ fn read_quota_memory_get_releases_single_slot_near_settlement_deadline() {
                 since_commit < budget + Duration::from_secs(1),
                 "{since_commit:?}"
             );
-            assert_eq!(first.0, 200, "{first:?}");
-            let release_id = handle.admin.query_one(
-                "SELECT request_id FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='RELEASED'",
-                &[&handle.tenant_id],
-            ).expect("original release").get(0);
-            let released = assert_memory_get_charge(
-                handle,
-                Some(release_id),
-                "RELEASED",
-                Some("NOT_FOUND"),
-                0,
-            );
             if lose_ack {
-                assert!(delayed);
                 assert!(elapsed >= budget, "{elapsed:?}");
-                assert_eq!(first.1["result"]["isError"], true, "{first:?}");
-                assert_eq!(
-                    first.1["result"]["structuredContent"]["code"],
-                    "DEPENDENCY_UNAVAILABLE"
-                );
-                assert_eq!(next.0, 429, "{next:?}");
-                assert_eq!(next.1["error"]["data"]["code"], "QUOTA_EXHAUSTED");
-            } else {
-                assert_memory_not_found(&first.1);
-                assert_eq!(
-                    next.0, 200,
-                    "confirmed release must leave the slot available: {next:?}"
-                );
-                assert!(
-                    !delayed,
-                    "a confirmed release must not need a second database receipt"
-                );
-                assert_memory_response(&next.1, memory, 5);
-                let charge: (Uuid, Uuid, i32) = handle.admin.query_one(
-                    "SELECT request_id,lease_id,slot FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='CONSUMED'",
-                    &[&handle.tenant_id],
-                ).map(|r| (r.get(0),r.get(1),r.get(2))).unwrap();
-                assert_eq!((charge.1, charge.2), (released.lease, released.slot));
-                assert_memory_get_charge(handle, Some(charge.0), "CONSUMED", Some("OK"), 0);
             }
+            assert_late_release_outcome(handle, memory, lose_ack, first, next, delayed);
         });
+    }
+}
+
+fn assert_late_release_outcome(
+    handle: &mut Handle,
+    memory: Uuid,
+    lose_ack: bool,
+    first: (u16, Value),
+    next: (u16, Value),
+    delayed: bool,
+) {
+    assert_eq!(first.0, 200, "{first:?}");
+    let release_id = handle.admin.query_one(
+        "SELECT request_id FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='RELEASED'",
+        &[&handle.tenant_id],
+    ).expect("original release").get(0);
+    let released =
+        assert_memory_get_charge(handle, Some(release_id), "RELEASED", Some("NOT_FOUND"), 0);
+    if lose_ack {
+        assert!(delayed);
+        assert_eq!(first.1["result"]["isError"], true, "{first:?}");
+        assert_eq!(
+            first.1["result"]["structuredContent"]["code"],
+            "DEPENDENCY_UNAVAILABLE"
+        );
+        assert_eq!(next.0, 429, "{next:?}");
+        assert_eq!(next.1["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+    } else {
+        assert_memory_not_found(&first.1);
+        assert_eq!(
+            next.0, 200,
+            "confirmed release must leave the slot available: {next:?}"
+        );
+        assert!(
+            !delayed,
+            "a confirmed release must not need a second database receipt"
+        );
+        assert_memory_response(&next.1, memory, 5);
+        let charge: (Uuid, Uuid, i32) = handle.admin.query_one(
+            "SELECT request_id,lease_id,slot FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='CONSUMED'",
+            &[&handle.tenant_id],
+        ).map(|r| (r.get(0),r.get(1),r.get(2))).unwrap();
+        assert_eq!((charge.1, charge.2), (released.lease, released.slot));
+        assert_memory_get_charge(handle, Some(charge.0), "CONSUMED", Some("OK"), 0);
     }
 }
 
