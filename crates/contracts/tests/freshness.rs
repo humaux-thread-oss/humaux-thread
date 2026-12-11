@@ -1,5 +1,5 @@
 //! `contracts::tests::freshness` — G-M13-5, §21.5 / §50 values-file loading and §78.1 literal guard.
-//! Depends-on: crates=[]; services=[]; env=[]; modules=[contracts::freshness]
+//! Depends-on: crates=[syn]; services=[]; env=[]; modules=[contracts::freshness]
 //! Called-by: [cargo-test]
 //! Invariants: [missing config inputs fail; exact row set and count; no business durations in signals production]
 //! Spec: Baseline §8.5; §21.5; §50; §78.1; §80.1; ADR-0111
@@ -71,22 +71,113 @@ fn g_m13_5_missing_duplicate_unknown_and_invalid_values_fail_loading() {
     }
 }
 
+// Inspect literal expressions in production Rust. Comments, documentation and wire
+// strings can describe a threshold without applying it.
+fn numeric(expr: &syn::Expr) -> bool {
+    use syn::{Expr, Lit};
+    match expr {
+        Expr::Lit(value) => matches!(value.lit, Lit::Int(_) | Lit::Float(_)),
+        Expr::Binary(value) => numeric(&value.left) && numeric(&value.right),
+        Expr::Paren(value) => numeric(&value.expr),
+        Expr::Cast(value) => numeric(&value.expr),
+        _ => false,
+    }
+}
+
+fn duration_count(expr: &syn::Expr) -> bool {
+    matches!(expr, syn::Expr::MethodCall(call) if matches!(call.method.to_string().as_str(),
+        "as_secs" | "as_secs_f64" | "as_secs_f32" | "as_millis" | "as_micros" | "as_nanos"))
+}
+
+#[derive(Default)]
+struct DurationViolations(Vec<String>);
+
+impl<'ast> syn::visit::Visit<'ast> for DurationViolations {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let test_only = module.attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Ident>()
+                    .is_ok_and(|cfg| cfg == "test")
+        });
+        if !test_only {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*call.func {
+            let mut path = path.path.segments.iter().rev();
+            if let (Some(method), Some(owner)) = (path.next(), path.next()) {
+                let name = method.ident.to_string();
+                if owner.ident == "Duration"
+                    && (name == "new" || name.starts_with("from_"))
+                    && !call.args.is_empty()
+                    && call.args.iter().all(numeric)
+                {
+                    self.0.push(format!("Duration::{name}"));
+                }
+            }
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        use syn::BinOp;
+        if matches!(
+            expr.op,
+            BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Eq(_) | BinOp::Ne(_)
+        ) && ((duration_count(&expr.left) && numeric(&expr.right))
+            || (duration_count(&expr.right) && numeric(&expr.left)))
+        {
+            self.0.push("duration count compared with literal".into());
+        }
+        syn::visit::visit_expr_binary(self, expr);
+    }
+}
+
+fn duration_violations(source: &str) -> Vec<String> {
+    use syn::visit::Visit;
+    let mut scan = DurationViolations::default();
+    scan.visit_file(&syn::parse_file(source).expect("valid signals source"));
+    scan.0
+}
+
 #[test]
 fn g_m13_5_signals_has_no_hardcoded_duration() {
-    let source = include_str!("../../retrieval/src/signals.rs");
-    let production = source.split("#[cfg(test)]").next().expect("signals source");
-    let violations: Vec<_> = production
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            !line.trim_start().starts_with("//")
-                && (line.contains("Duration::from_secs(") || line.contains("Duration::from_days("))
-        })
-        .collect();
-    assert_eq!(
-        violations,
-        vec![],
-        "G-M13-5 fail: duration construction in signals: {violations:?}"
+    let violations = duration_violations(include_str!("../../retrieval/src/signals.rs"));
+    assert!(
+        violations.is_empty(),
+        "G-M13-5 fail: literal duration threshold in signals: {violations:?}"
     );
-    println!("G-M13-5 pass: no duration construction in signals production");
+    println!("G-M13-5 pass: no literal duration thresholds in signals production");
+}
+
+#[test]
+fn g_m13_5_literal_scan_examples() {
+    for threshold in [
+        "age > Duration::from_secs(7 * 86_400)",
+        "age > Duration::from_days(7)",
+        "age > Duration::from_millis(604_800_000)",
+        "age > Duration::new(604_800, 0)",
+        "age > Duration::from_secs_f64(604800.0)",
+        "age.as_secs() > 604_800",
+        "604800u64 < age.as_secs()",
+    ] {
+        let source = format!("fn expired(age: Duration) -> bool {{ {threshold} }}");
+        assert!(
+            !duration_violations(&source).is_empty(),
+            "missed {threshold}"
+        );
+    }
+    let allowed = r#"
+        fn configured(seconds: u64) -> Duration { Duration::from_secs(seconds) }
+        fn age_seconds(age: Duration) -> u64 { age.as_secs() }
+        const SAMPLE_COUNT: usize = 604_800;
+        // Duration::from_millis(604_800_000)
+        const EXAMPLE: &str = "Duration::new(604_800, 0)";
+        #[cfg(test)]
+        mod tests { const WEEK: Duration = Duration::from_secs(604_800); }
+    "#;
+    assert!(duration_violations(allowed).is_empty());
 }

@@ -20,3 +20,7 @@ toml = "1"
 # §50: effective config fingerprint（规范序列化后 sha256）。
 # why: sha256 digests for hashes, fingerprints and scope_hash; used-by: [contracts::config_registry]
 sha2 = "0.11"
+
+[dev-dependencies]
+# why: inspect Rust duration expressions in the G-M13-5 literal guard; used-by: [contracts::tests::freshness]
+syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
