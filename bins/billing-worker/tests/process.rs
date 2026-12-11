@@ -11,14 +11,21 @@ mod fake_creem;
 mod fixture_credential;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
-use humaux_adapters::{entitlement_repo, postgres::MaintenanceDbPool};
+use humaux_adapters::{
+    billing_repo::PostgresBillingWebhookInbox,
+    entitlement_repo,
+    postgres::{MaintenanceDbPool, RuntimeDbPool},
+};
+use humaux_application::billing::BillingWebhookInbox;
 use humaux_billing_worker::{
     creem::CreemClient,
     creem_egress::CreemEgress,
     mode::BillingMode,
     process::{ProcessorConfig, process_one},
 };
-use humaux_domain::{egress::ProcessorId, error::ErrorCode, ids::TenantId};
+use humaux_domain::{
+    billing::BillingProviderId, egress::ProcessorId, error::ErrorCode, ids::TenantId,
+};
 use humaux_infra_egress::http::HttpEgressConfig;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
@@ -88,8 +95,11 @@ fn paid() -> Value {
 fn free() -> Value {
     json!({"feature.byok":false})
 }
+fn delivery_payload(id: &str, arrival: &str, tenant: Uuid) -> Value {
+    json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":"sub_fixture","status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}})
+}
 fn deliver(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid) {
-    let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":"sub_fixture","status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
+    let payload = delivery_payload(id, arrival, tenant);
     // dep: PostgreSQL(owner) — authenticated ingress with provider payment facts (§71.3).
     let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,'sub_fixture',$3) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&payload]).unwrap();
     assert_eq!(stored, 1);
@@ -316,6 +326,122 @@ fn snapshot(h: &mut Handle) -> Value {
 fn effects(h: &mut Handle) -> Value {
     h.admin.query_one("SELECT jsonb_build_object('subscriptions',(SELECT jsonb_agg(to_jsonb(s)) FROM control.subscriptions s),'events',(SELECT jsonb_agg(to_jsonb(e)) FROM control.subscription_events e),'grants',(SELECT jsonb_agg(to_jsonb(g)) FROM control.entitlement_grants g),'snapshots',(SELECT jsonb_agg(to_jsonb(p)) FROM control.entitlement_snapshots p))", &[]).unwrap().get(0)
 }
+
+#[test]
+fn g_m04_10_synthetic_inbox_link() {
+    run_db_fixture::<Fixture, _>("g_m04_10_synthetic_inbox_link", |mut adapter| {
+        run_db_fixture::<Fixture, _>("g_m04_10_direct_seed_control", |mut control| {
+            let actual = observe_inbox_link(&mut adapter, "adapter_delivery", true);
+            let expected = observe_inbox_link(&mut control, "direct_seed_control", false);
+            assert_eq!(expected, json!(["PROCESSED", null, 1, 1]));
+            assert_eq!(
+                actual, expected,
+                "G-M04-10 adapter delivery must reach the same processor outcome as the direct seed"
+            );
+        });
+    });
+}
+
+fn observe_inbox_link(h: &mut Handle, id: &str, via_adapter: bool) -> Value {
+    let tenant = h.tenant;
+    let payload = delivery_payload(id, "canceled", tenant);
+    let before_effects = effects(h);
+    let before_payments = payments(h);
+    if via_adapter {
+        let dsn = h._db.dsn();
+        let sep = if dsn.contains('?') { '&' } else { '?' };
+        let disposition = h.rt.block_on(async {
+            let pool =
+                RuntimeDbPool::connect(&format!("{dsn}{sep}options=-c%20role%3Drole_gateway"))
+                    .await
+                    .unwrap();
+            PostgresBillingWebhookInbox::new(Arc::new(pool))
+                .record_verified_delivery(
+                    BillingProviderId::Creem,
+                    id,
+                    payload["eventType"].as_str().unwrap(),
+                    &payload,
+                )
+                .await
+        });
+        println!("M04_LINK {id} adapter={disposition:?}");
+        assert_eq!(disposition, Ok(()));
+    } else {
+        deliver(h, id, "canceled", tenant);
+    }
+    let read_inbox = |h: &mut Handle| -> Value {
+        h.admin
+            .query_one("SELECT to_jsonb(i) FROM control.billing_inbox i", &[])
+            .unwrap()
+            .get(0)
+    };
+    let before = read_inbox(h);
+    println!("M04_LINK {id} before={before}");
+    let (disposition, fetches) = h.rt.block_on(async {
+        let subscription = fetched_subscription("active", "prod_fixture");
+        let order = Arc::new(fake_creem::FetchOrder {
+            newer: subscription.clone(),
+            fetches: AtomicUsize::new(0),
+            release_first: Notify::new(),
+        });
+        order.release_first.notify_one();
+        let (base, server) =
+            fake_creem::start_controlled(subscription, json!({}), None, Some(order.clone())).await;
+        let provider = CreemClient::new(
+            &base,
+            &BillingMode::parse(Some("fake"), None).unwrap(),
+            Arc::new(CreemEgress::new(
+                TenantId(tenant),
+                ProcessorId(Uuid::new_v4()),
+                HttpEgressConfig::default(),
+                Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+                Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+            )),
+        )
+        .unwrap();
+        let result = process_one(&h.pool, &provider, &h.config).await;
+        server.abort();
+        (result, order.fetches.load(Ordering::SeqCst))
+    });
+    let after = read_inbox(h);
+    let after_effects = effects(h);
+    let after_payments = payments(h);
+    let event_count = after_effects["events"].as_array().map_or(0, Vec::len);
+    let effects_changed = before_effects != after_effects;
+    println!(
+        "M04_LINK {id} processor={disposition:?} fetches={fetches} after={after} events={event_count} effects_changed={effects_changed} effects_before={before_effects} effects_after={after_effects} payments_before={before_payments} payments_after={after_payments}"
+    );
+    assert_eq!(disposition, Ok(true));
+    assert_eq!(before["provider"], "creem");
+    assert_eq!(before["event_id"], id);
+    assert_eq!(before["event_type"], payload["eventType"]);
+    assert_eq!(before["payload"], payload);
+    assert_eq!(before["status"], "RECEIVED");
+    assert_eq!(before["processed_at"], Value::Null);
+    assert_eq!(before["error_class"], Value::Null);
+    assert_eq!(before["api_version"], Value::Null);
+    for field in [
+        "provider",
+        "event_id",
+        "event_type",
+        "payload",
+        "object_id",
+        "api_version",
+        "received_at",
+    ] {
+        assert_eq!(after[field], before[field]);
+    }
+    assert!(!after["processed_at"].is_null());
+    assert_eq!(after_payments, before_payments);
+    if after["status"] == "PROCESSED" {
+        assert_eq!(after_effects["events"][0]["source_event_id"], id);
+        assert_eq!(snapshot(h), paid());
+    } else {
+        assert!(!effects_changed);
+    }
+    json!([after["status"], after["error_class"], fetches, event_count])
+}
+
 /// G-M04-10: replays have zero effects and reversed delivery order still follows the current fetch.
 #[test]
 fn replay_and_reordered_delivery() {
