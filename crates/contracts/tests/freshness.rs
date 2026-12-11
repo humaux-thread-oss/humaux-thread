@@ -71,22 +71,49 @@ fn g_m13_5_missing_duplicate_unknown_and_invalid_values_fail_loading() {
     }
 }
 
-#[test]
-fn g_m13_5_signals_has_no_hardcoded_duration() {
-    let source = include_str!("../../retrieval/src/signals.rs");
+fn duration_violations(source: &str) -> Vec<(usize, &str)> {
     let production = source.split("#[cfg(test)]").next().expect("signals source");
-    let violations: Vec<_> = production
+    production
         .lines()
         .enumerate()
         .filter(|(_, line)| {
             !line.trim_start().starts_with("//")
                 && (line.contains("Duration::from_secs(") || line.contains("Duration::from_days("))
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn g_m13_5_signals_has_no_hardcoded_duration() {
+    let violations = duration_violations(include_str!("../../retrieval/src/signals.rs"));
     assert_eq!(
         violations,
         vec![],
         "G-M13-5 fail: duration construction in signals: {violations:?}"
     );
     println!("G-M13-5 pass: no duration construction in signals production");
+}
+
+#[test]
+fn g_m13_5_literal_scan_examples() {
+    for threshold in [
+        "age > Duration::from_millis(604_800_000)",
+        "age > Duration::new(604_800, 0)",
+        "age > Duration::from_secs_f64(604800.0)",
+        "age.as_secs() > 604_800",
+        "604800u64 < age.as_secs()",
+    ] {
+        let source = format!("fn expired(age: Duration) -> bool {{ {threshold} }}");
+        assert!(!duration_violations(&source).is_empty(), "missed {threshold}");
+    }
+    let allowed = r#"
+        fn configured(seconds: u64) -> Duration { Duration::from_secs(seconds) }
+        fn age_seconds(age: Duration) -> u64 { age.as_secs() }
+        const SAMPLE_COUNT: usize = 604_800;
+        // Duration::from_millis(604_800_000)
+        const EXAMPLE: &str = "Duration::new(604_800, 0)";
+        #[cfg(test)]
+        mod tests { const WEEK: Duration = Duration::from_secs(604_800); }
+    "#;
+    assert!(duration_violations(allowed).is_empty());
 }
