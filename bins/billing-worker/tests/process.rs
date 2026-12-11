@@ -1354,3 +1354,157 @@ fn legacy_paid_grants(upgrade: bool) {
         assert_eq!(snapshot(&mut h), paid(), "paid snapshot survives");
     });
 }
+
+#[path = "../src/normalize.rs"]
+mod deadline_envelope;
+
+#[test]
+fn processor_precommit_deadline_rolls_back_and_retries() {
+    use humaux_application::{
+        billing::{ExternalCustomerRef, ExternalSubscriptionRef, ProviderSubscription},
+        billing_process::{
+            BillingClaim, BillingEffects, BillingEventPayload, BillingInbox, PaymentFacts,
+        },
+    };
+    use humaux_domain::{
+        billing::{InboxStatus, PaymentKind, SubscriptionState},
+        plan::Currency,
+    };
+    use time::OffsetDateTime;
+    use tokio::time::{Instant, sleep_until};
+
+    run_db_fixture::<Fixture, _>(
+        "processor_precommit_deadline_rolls_back_and_retries",
+        |mut h| {
+            let event_id = "precommit_deadline";
+            let payload = money_payload(&h, event_id, "checkout.completed", "checkout_deadline");
+            insert_payload(&mut h, &payload);
+            let before = effects(&mut h);
+            let result = h.rt.block_on(async {
+                let budget = h.config.budget;
+                let started = Instant::now();
+                let deadline = started + budget.acquire;
+                let inbox = billing_processor_repo::processor_inbox(
+                    &h.pool,
+                    deadline_envelope::StoredEnvelope,
+                    budget,
+                    deadline,
+                );
+                let (mut claim, event, envelope) = inbox.claim().await.unwrap().unwrap();
+                assert_eq!(event.event_id, event_id);
+                let tenant = envelope.tenant(&event).unwrap();
+                let reference = envelope.subscription_ref(&event).unwrap();
+                let period = [1_577_836_800, 4_070_908_800]
+                    .map(|seconds| OffsetDateTime::from_unix_timestamp(seconds).unwrap());
+                let fetched = ProviderSubscription {
+                    reference: ExternalSubscriptionRef(reference.into()),
+                    customer: ExternalCustomerRef("cust_fixture".into()),
+                    product: "prod_fixture".into(),
+                    status: deadline_envelope::status("active").unwrap(),
+                    current_period_start: period[0],
+                    current_period_end: period[1],
+                };
+                let mut staged = claim.begin_effects().await.unwrap();
+                let plan = h.config.plans[&fetched.product];
+                let free = h.config.free_plan_version;
+                staged.scope_tenant(tenant).await.unwrap();
+                staged
+                    .lock_subscription(tenant, &event, reference)
+                    .await
+                    .unwrap();
+                assert!(
+                    staged
+                        .append_payment(
+                            tenant,
+                            &event,
+                            &fetched,
+                            plan,
+                            free,
+                            &PaymentFacts {
+                                kind: PaymentKind::Charge,
+                                reference: "txn_charge",
+                                amount: 1210,
+                                currency: Currency::Usd,
+                                period,
+                                occurred_at: OffsetDateTime::from_unix_timestamp(1_700_000_000)
+                                    .unwrap(),
+                            }
+                        )
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    staged
+                        .apply_subscription(
+                            tenant,
+                            &event,
+                            &fetched,
+                            plan,
+                            free,
+                            SubscriptionState::Active,
+                        )
+                        .await
+                        .unwrap()
+                );
+                staged.recompute_entitlements(tenant).await.unwrap();
+                staged.release().await.unwrap();
+
+                // Wait for the injected absolute deadline with the savepoint already released.
+                assert!(
+                    Instant::now() < deadline,
+                    "stage effects before the deadline"
+                );
+                sleep_until(deadline).await;
+                let active_claim =
+                    "SELECT EXTRACT(EPOCH FROM (clock_timestamp() - xact_start))::double precision
+                    FROM pg_catalog.pg_stat_activity
+                    WHERE datname=current_database() AND state='idle in transaction'";
+                let transaction_age: f64 = tokio::task::block_in_place(|| {
+                    h.admin.query_one(active_claim, &[]).unwrap().get(0)
+                });
+                assert!(Instant::now() >= deadline);
+                assert!(transaction_age < budget.transaction.as_secs_f64());
+                println!(
+                    "precommit deadline expired with live PG transaction age={transaction_age:.3}s"
+                );
+                let result = claim.settle(&event, InboxStatus::Processed, None).await;
+                assert!(
+                    started.elapsed() < budget.transaction,
+                    "PG transaction budget must still have headroom"
+                );
+                result
+            });
+            let terminal = |admin: &mut Client| -> Value {
+                admin
+                    .query_one(
+                        "SELECT jsonb_build_array(status,error_class,processed_at IS NULL)
+                 FROM control.billing_inbox WHERE provider='creem' AND event_id=$1",
+                        &[&event_id],
+                    )
+                    .unwrap()
+                    .get(0)
+            };
+            let inbox = terminal(&mut h.admin);
+            let persisted_payments = payments(&mut h);
+            println!(
+                "precommit settle={result:?} owner inbox={inbox} payments={persisted_payments}"
+            );
+            assert_eq!(
+                result,
+                Err(ErrorCode::DependencyUnavailable),
+                "expired application deadline must reject commit"
+            );
+            assert_eq!(inbox, json!(["RECEIVED", null, true]));
+            assert_eq!(persisted_payments, json!([]));
+            assert_eq!(effects(&mut h), before);
+
+            assert!(process(&h, "active"));
+            assert_eq!(terminal(&mut h.admin), json!(["PROCESSED", null, false]));
+            assert_eq!(
+                payments(&mut h),
+                json!([["txn_charge", "CHARGE", 1210, "USD"]])
+            );
+            assert_eq!(snapshot(&mut h), paid());
+        },
+    );
+}
