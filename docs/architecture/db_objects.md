@@ -17541,10 +17541,12 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
 
 executed by:
