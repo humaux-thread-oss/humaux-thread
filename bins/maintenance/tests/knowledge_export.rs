@@ -213,6 +213,61 @@ fi
 cat "$root/orphan-out"
 grep -q 'scratch orphan violates messages_conversation_id_fkey' "$root/orphan-out"
 assert_previous
+
+# G-M23-4: retain the table and let the real snapshot count and hash its empty data.
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
+INSERT INTO control.private_reasoning_domains(tenant_id,name) VALUES (:'tenant','provenance')
+RETURNING reasoning_domain_id AS domain \gset
+INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,
+    origin_class,visibility_class,reasoning_domain_id)
+VALUES (:'tenant','EVENT',sha256('{}'::bytea),'INTERNAL','DirectUserInput','TENANT_SHARED',:'domain')
+RETURNING evidence_id AS evidence \gset
+INSERT INTO private.events(event_id,event_kind,payload) VALUES (:'evidence','MANUAL_NOTE','{}');
+INSERT INTO private.memory_records(tenant_id,memory_type,content,visibility_class,
+    authority_class,confidence,status,asserted_at,epistemic_status)
+VALUES (:'tenant','NOTE','{"title":"synthetic provenance"}','TENANT_SHARED',
+    'PrivateKnowledge',0.9,'active',now(),'SOURCE_REPORTED')
+RETURNING memory_id AS memory \gset
+INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+VALUES (:'memory',:'evidence','PRIMARY','SNAPSHOT');
+COMMIT;
+SQL
+export_seed() {
+    /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output"
+}
+provenance_counts() {
+    psql -XAtv ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM private.memory_records),
+        (SELECT count(*) FROM private.evidence_objects), (SELECT count(*) FROM private.memory_evidence)"
+}
+test "$(provenance_counts)" = '1|1|1'
+export_seed > "$root/provenance-complete"
+grep -Fq '"outcome":"SCRATCH_CHECKED"' "$root/provenance-complete"
+cat "$root/provenance-complete"
+echo 'G-M23-4 complete seed: scratch checked (memory=1 evidence=1 links=1)'
+manifests=$(find "$root/output" -name manifest.json | sort)
+assert_previous
+psql -Xqv ON_ERROR_STOP=1 -c 'DELETE FROM private.memory_evidence'
+test "$(provenance_counts)" = '1|1|0'
+echo 'G-M23-4 missing-link seed: memory=1 evidence=1 links=0'
+rc=0
+export_seed > "$root/provenance-missing" 2>&1 || rc=$?
+cat "$root/provenance-missing"
+readlink -z "$root/output/current" > "$root/current-pointer"
+cmp "$root/expected-pointer" "$root/current-pointer"
+cmp "$root/expected-marker" "$root/output/current/VERIFIED"
+test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
+echo 'G-M23-4 old current and sole VERIFIED marker unchanged'
+if [ "$rc" -eq 0 ]; then
+    echo 'G-M23-4 provenance assertion: scratch accepted a Memory with no private.memory_evidence link' >&2
+    exit 1
+fi
+if ! grep -Fq 'no private.memory_evidence link' "$root/provenance-missing"; then
+    echo 'G-M23-4 provenance assertion: scratch failed without a provenance diagnostic' >&2
+    exit 1
+fi
+assert_previous
 psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01a IS NULL"
 if /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/guard-out" 2>&1; then
     exit 1
