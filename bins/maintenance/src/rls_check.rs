@@ -258,6 +258,12 @@ const MATRIX: &[Cell] = &[
     cell!("private.events", "role_gateway", ["SELECT", "INSERT"]),
     cell!("private.events", "role_private_worker", ["SELECT"]),
     cell!("private.events", "role_maintenance", ["SELECT"]),
+    cell!(
+        "private.events",
+        "role_retrieval_worker",
+        [],
+        [("SELECT", ["event_id", "payload"])]
+    ),
     // projection.stream_log
     cell!(
         "projection.stream_log",
@@ -1703,6 +1709,7 @@ const ADDITIVE_SEAM_MATRIX: &[Cell] = &[
     // (absence == no grant).
     cell!("private.memory_text_v", "role_gateway", ["SELECT"]),
     cell!("private.memory_text_v", "role_private_worker", ["SELECT"]),
+    cell!("private.memory_text_v", "role_retrieval_worker", ["SELECT"]),
     // 0260 (SEC-1, M02-1): the eight control tables that hold a credential verifier (key_hash, token_hash, code_hash,
     // password_hash) leave the `control.*` domain default. Only role_gateway and role_maintenance SELECT, exactly what
     // they held before; every other non-owner role — (absence == no grant). A later table that holds a verifier adds
