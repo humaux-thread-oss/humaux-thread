@@ -30973,7 +30973,6 @@ async fn observe_gateway_quota_wait(
                    AND NOT waiting.granted AND a.usename='role_gateway'
                    AND strpos(a.query,$2)>0
                  ORDER BY a.pid",
-                    // dep-map: allow table-undeclared — this parameter only matches pg_stat_activity text
                     &[&blocker, &statement],
                 )
                 .expect("observe both PostgreSQL backends queued on this fixture window")
