@@ -1194,6 +1194,7 @@ enum CommitAckFault {
     ReadSettlement,
     ReadSettlementAndReadback,
     RejectedReadSettlement,
+    LateRelease { lose_ack: bool },
 }
 
 impl CommitAckFault {
@@ -1204,7 +1205,8 @@ impl CommitAckFault {
             Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_get_slot(",
             Self::ReadSettlement
             | Self::ReadSettlementAndReadback
-            | Self::RejectedReadSettlement => {
+            | Self::RejectedReadSettlement
+            | Self::LateRelease { .. } => {
                 // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
                 b"FROM control.finish_memory_get_slot("
             }
@@ -1226,6 +1228,7 @@ impl CommitAckFault {
                         .windows(READ_SETTLEMENT_REJECTION.len())
                         .any(|bytes| bytes == READ_SETTLEMENT_REJECTION)
             }
+            Self::LateRelease { lose_ack: false } => false,
             _ => tag == b'C' && payload == b"COMMIT\0",
         }
     }
@@ -1238,6 +1241,8 @@ struct CommitAckWitness {
     reply_dropped: AtomicBool,
     readback_sent: AtomicBool,
     readback_reply_dropped: AtomicBool,
+    release_commit_seen: AtomicBool,
+    release_readback_delayed: AtomicBool,
 }
 
 struct CommitAckProxy {
@@ -1285,6 +1290,8 @@ async fn start_commit_ack_proxy(fault: CommitAckFault) -> Result<CommitAckProxy,
         reply_dropped: AtomicBool::new(false),
         readback_sent: AtomicBool::new(false),
         readback_reply_dropped: AtomicBool::new(false),
+        release_commit_seen: AtomicBool::new(false),
+        release_readback_delayed: AtomicBool::new(false),
     });
     let stopped = Arc::new(AtomicBool::new(false));
     let task_witness = Arc::clone(&witness);
@@ -1373,7 +1380,8 @@ async fn forward_client_to_postgres(
             statement_sent.store(true, Ordering::Release);
             witness.statement_sent.store(true, Ordering::Release);
         }
-        if witness.reply_dropped.load(Ordering::Acquire)
+        if (witness.reply_dropped.load(Ordering::Acquire)
+            || witness.release_commit_seen.load(Ordering::Acquire))
             && tail.windows(READBACK.len()).any(|bytes| bytes == READBACK)
         {
             readback_sent.store(true, Ordering::Release);
@@ -1418,6 +1426,23 @@ async fn forward_postgres_to_client(
             .read_exact(&mut payload)
             .await
             .map_err(|_| "read PostgreSQL backend payload".to_owned())?;
+        if matches!(fault, CommitAckFault::LateRelease { .. })
+            && tag[0] == b'C'
+            && payload == b"COMMIT\0"
+            && statement_sent.load(Ordering::Acquire)
+            && !witness.release_commit_seen.swap(true, Ordering::AcqRel)
+        {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        if matches!(fault, CommitAckFault::LateRelease { .. })
+            && tag[0] == b'D'
+            && readback_sent.load(Ordering::Acquire)
+            && !witness
+                .release_readback_delayed
+                .swap(true, Ordering::AcqRel)
+        {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+        }
         if fault.drops(tag[0], &payload)
             && statement_sent.load(Ordering::Acquire)
             && !witness.reply_dropped.swap(true, Ordering::AcqRel)
@@ -16215,6 +16240,116 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
             } else {
                 assert_eq!(status, 429, "{response}");
                 assert_eq!(response["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+            }
+        });
+    }
+}
+
+#[test]
+fn read_quota_memory_get_releases_single_slot_near_settlement_deadline() {
+    for lose_ack in [true, false] {
+        with_single_read_quota("read_quota_release_near_deadline", |handle, bearer| {
+            operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let budget = Duration::from_secs(8);
+            let (first, next, elapsed, committed, delayed, dropped) = handle.rt.block_on(async {
+                let proxy = start_commit_ack_proxy(CommitAckFault::LateRelease { lose_ack })
+                    .await
+                    .expect("isolated PG release proxy");
+                let pool = Arc::new(
+                    handle
+                        .runtime_via_loopback_proxy(proxy.port())
+                        .await
+                        .expect("controlled Gateway runtime"),
+                );
+                let mut settings = guard_settings();
+                settings.finalize_timeout = budget;
+                let guard = Arc::new(
+                    build_gateway_guard(Arc::clone(&pool), settings)
+                        .expect("explicit settlement budget"),
+                );
+                let app = application_with_guard(
+                    handle,
+                    guard,
+                    pool,
+                    ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+                );
+                let (address, server) = start(app).await;
+                let headers = tool_call_headers("memory", bearer);
+                let missing = rpc(
+                    1,
+                    "tools/call",
+                    call_params(
+                        "memory",
+                        json!({"action":"get", "memory_id":Uuid::now_v7()}),
+                    ),
+                );
+                let found = rpc(
+                    2,
+                    "tools/call",
+                    call_params("memory", json!({"action":"get", "memory_id":memory})),
+                );
+                let started = Instant::now();
+                let first = raw_request(address, &headers, &missing).await;
+                let elapsed = started.elapsed();
+                let committed = proxy.witness.release_commit_seen.load(Ordering::Acquire);
+                let delayed = proxy
+                    .witness
+                    .release_readback_delayed
+                    .load(Ordering::Acquire);
+                let dropped = proxy.witness.reply_dropped.load(Ordering::Acquire);
+                let next = raw_request(address, &headers, &found).await;
+                stop_server(server)
+                    .await
+                    .expect("stop release deadline fixture");
+                proxy.shutdown().await.expect("join release deadline proxy");
+                (first, next, elapsed, committed, delayed, dropped)
+            });
+            println!(
+                "memory.get release deadline: lose_ack={lose_ack} committed={committed} delayed_readback={delayed} dropped_ack={dropped} elapsed={elapsed:?} budget={budget:?} first={first:?} next={next:?}"
+            );
+            assert!(committed);
+            assert_eq!(dropped, lose_ack);
+            assert!(elapsed < budget + Duration::from_secs(4), "{elapsed:?}");
+            assert_eq!(first.0, 200, "{first:?}");
+            let release_id = handle.admin.query_one(
+                "SELECT request_id FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='RELEASED'",
+                &[&handle.tenant_id],
+            ).expect("original release").get(0);
+            let released = assert_memory_get_charge(
+                handle,
+                Some(release_id),
+                "RELEASED",
+                Some("NOT_FOUND"),
+                0,
+            );
+            if lose_ack {
+                assert!(delayed);
+                assert!(elapsed >= budget, "{elapsed:?}");
+                assert_eq!(first.1["result"]["isError"], true, "{first:?}");
+                assert_eq!(
+                    first.1["result"]["structuredContent"]["code"],
+                    "DEPENDENCY_UNAVAILABLE"
+                );
+                assert_eq!(next.0, 429, "{next:?}");
+                assert_eq!(next.1["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+            } else {
+                assert_memory_not_found(&first.1);
+                assert_eq!(
+                    next.0, 200,
+                    "confirmed release must leave the slot available: {next:?}"
+                );
+                assert!(
+                    !delayed,
+                    "a confirmed release must not need a second database receipt"
+                );
+                assert_memory_response(&next.1, memory, 5);
+                let charge: (Uuid, Uuid, i32) = handle.admin.query_one(
+                    "SELECT request_id,lease_id,slot FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='CONSUMED'",
+                    &[&handle.tenant_id],
+                ).map(|r| (r.get(0),r.get(1),r.get(2))).unwrap();
+                assert_eq!((charge.1, charge.2), (released.lease, released.slot));
+                assert_memory_get_charge(handle, Some(charge.0), "CONSUMED", Some("OK"), 0);
             }
         });
     }
