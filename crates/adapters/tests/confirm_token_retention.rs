@@ -298,15 +298,44 @@ fn the_maintenance_role_cannot_delete_a_confirm_token_directly() {
 
 #[test]
 fn issue_13_rehearsal_seed_and_counts() {
-    run_db_fixture::<ConfirmTokenFixture, _>("issue-13 disposable rehearsal", |mut handle| {
-        let version: i32 = handle
-            .admin
-            .query_one("SELECT current_setting('server_version_num')::int", &[])
-            .expect("PG19 version")
-            .get(0);
-        assert_eq!(version / 10000, 19);
-        let script = include_str!("../../../docs/ops/rehearse.sh");
-        let seed = script
+    const SCRIPT: &str = include_str!("../../../docs/ops/rehearse.sh");
+
+    fn quoted(name: &str) -> &str {
+        SCRIPT
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(&format!("{name}=")))
+            .and_then(|assignment| {
+                let content = assignment.split_once('"')?.1;
+                content.split_once('"').map(|(value, _)| value)
+            })
+            .unwrap_or_else(|| panic!("missing quoted assignment {name}"))
+    }
+
+    fn counts_for(cell: Uuid, name: &str) -> String {
+        let cell = cell.to_string();
+        let tenants = quoted("MD_TENANTS_SQL").replace("$CELL_ID", &cell);
+        let counts = SCRIPT
+            .split_once("MD_COUNTS_SQL=\"")
+            .expect("count query start")
+            .1
+            .split_once('"')
+            .expect("count query end")
+            .0
+            .replace("$MD_TENANTS_SQL", &tenants)
+            .replace("$CELL_ID", &cell);
+        let key = match name {
+            "MD_SEEDED" | "MD_REMAINING" => quoted("MD_COUNT_ROW_SQL"),
+            other => quoted(other),
+        };
+        if matches!(name, "MD_SEEDED" | "MD_REMAINING") {
+            assert_eq!(quoted(name), "$MD_COUNT_ROW_SQL");
+        }
+        key.replace("$MD_COUNTS_SQL", &counts)
+            .replace("$MD_TENANTS_SQL", &tenants)
+    }
+
+    fn seed(db: &mut Client, cell: Uuid) {
+        let seed = SCRIPT
             .split_once("<<'MDSQL'\n")
             .expect("rehearsal seed start")
             .1
@@ -315,8 +344,8 @@ fn issue_13_rehearsal_seed_and_counts() {
             .0;
         let seed = seed
             .replace(":'k'", "'6'")
-            .replace(":'run_id'", "'1bafce20-9604-4b60-aa9e-3442a34b5ed0'");
-        let mut transaction = handle.admin.transaction().expect("disposable transaction");
+            .replace(":'run_id'", &format!("'{cell}'"));
+        let mut transaction = db.transaction().expect("disposable transaction");
         if let Err(error) = transaction.batch_execute(&seed) {
             let error = error.as_db_error().expect("SQL error");
             panic!(
@@ -327,6 +356,91 @@ fn issue_13_rehearsal_seed_and_counts() {
             );
         }
         transaction.commit().expect("rehearsal seed");
-        println!("issue-13 seed passed on PG{version}");
+    }
+
+    fn tenants(db: &mut Client, cell: Uuid) -> Vec<Uuid> {
+        let ids: Vec<_> = db
+            .query(&counts_for(cell, "MD_TENANTS_SQL"), &[])
+            .expect("fixture tenants")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(ids.len(), 8);
+        ids
+    }
+
+    fn purge(db: &mut Client, tenant: Uuid) -> [i64; 3] {
+        let mut transaction = db.transaction().expect("disposable purge transaction");
+        transaction
+            .batch_execute("SET LOCAL ROLE role_maintenance")
+            .expect("maintenance role");
+        transaction
+            .query_one(
+                "SELECT set_config('humaux.tenant_id', $1, true)",
+                &[&tenant.to_string()],
+            )
+            .expect("maintenance tenant");
+        let row = transaction
+            .query_one(
+                "SELECT control.sweep_confirm_tokens('0'::interval,2),
+                ops.purge_expired_selection_snapshots(2),
+                ops.purge_terminal_jobs('0'::interval,'0'::interval,'1 minute'::interval,2)",
+                &[],
+            )
+            .expect("real maintenance doors");
+        transaction.commit().expect("maintenance receipts");
+        [row.get(0), row.get(1), row.get(2)]
+    }
+
+    fn text(db: &mut Client, cell: Uuid, name: &str) -> String {
+        db.query_one(&counts_for(cell, name), &[])
+            .expect(name)
+            .get(0)
+    }
+
+    fn number(db: &mut Client, cell: Uuid, name: &str) -> i64 {
+        db.query_one(&counts_for(cell, name), &[])
+            .expect(name)
+            .get(0)
+    }
+
+    run_db_fixture::<ConfirmTokenFixture, _>("issue-13 disposable rehearsal", |mut handle| {
+        let db = &mut handle.admin;
+        let version: i32 = db
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .expect("PG19 version")
+            .get(0);
+        assert_eq!(version / 10000, 19);
+        let cell = Uuid::new_v4();
+        let bystander = Uuid::new_v4();
+        seed(db, cell);
+        seed(db, bystander);
+        let target_tenants = tenants(db, cell);
+        let bystander_tenants = tenants(db, bystander);
+        assert_eq!(purge(db, bystander_tenants[0]), [2; 3]);
+        assert_eq!(number(db, cell, "MD_K9_RECEIPTS"), 0);
+        let initial = text(db, cell, "MD_SEEDED");
+        assert_eq!(initial, "48 48 48");
+        assert_eq!(number(db, cell, "MD_LEFT_SQL"), 144);
+        assert_eq!(purge(db, target_tenants[0]), [2; 3]);
+        let interrupted = number(db, cell, "MD_LEFT_SQL");
+        assert_eq!(interrupted, 138);
+        assert_eq!(number(db, cell, "MD_K9_RECEIPTS"), 3);
+        for tenant in target_tenants {
+            for _ in 0..3 {
+                purge(db, tenant);
+            }
+        }
+        let remaining = text(db, cell, "MD_REMAINING");
+        assert_eq!(remaining, "0 0 0");
+        assert_eq!(number(db, cell, "MD_LEFT_SQL"), 0);
+        let receipts = text(db, cell, "MD_RECEIPTS");
+        assert_eq!(receipts, "48 48 48");
+        let untouched = text(db, bystander, "MD_REMAINING");
+        assert_eq!(untouched, "46 46 46");
+        assert_eq!(text(db, bystander, "MD_RECEIPTS"), "2 2 2");
+        println!(
+            "issue-13 PG{version}: seeded={initial}; interrupted={interrupted}; remaining={remaining}; receipts={receipts}; other fixture={untouched}"
+        );
     });
 }
