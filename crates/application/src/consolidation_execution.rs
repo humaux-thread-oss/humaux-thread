@@ -57,10 +57,12 @@ pub enum PublishOutcome {
     LostLease,
 }
 
-/// The scheduled worker's route lookup and BYOK budget check.
+/// The scheduled worker's route and owner policy check.
 pub enum ConsolidationDispatchRoute {
     /// No current binding for the reasoning domain.
     Missing,
+    /// The owner disabled scheduled consolidation.
+    SkipDisabled,
     /// A binding exists but the owner's BYOK budget is unset or non-positive.
     SkipBudget,
     /// The binding can enter the existing private inference path.
@@ -69,6 +71,7 @@ pub enum ConsolidationDispatchRoute {
 
 enum ClaimedRunOutcome {
     Run(PublishOutcome),
+    SkipDisabled,
     SkipBudget,
 }
 
@@ -498,6 +501,13 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
                 report.no_output += 1;
                 continue;
             }
+            Ok(ClaimedRunOutcome::SkipDisabled) => {
+                eprintln!(
+                    "humaux-consolidation-worker: job {} (tenant {}) outcome=SKIP_DISABLED",
+                    job.job_id, job.tenant_id
+                );
+                JobOutcome::Done
+            }
             Ok(ClaimedRunOutcome::SkipBudget) => {
                 eprintln!(
                     "humaux-consolidation-worker: job {} (tenant {}) outcome=SKIP_BUDGET",
@@ -630,6 +640,7 @@ async fn run_claimed_job<P: PrivateReasoningPort, S: ConsolidationJobPort + Roll
         .await?
     {
         ConsolidationDispatchRoute::Bound(id, version) => (id, version),
+        ConsolidationDispatchRoute::SkipDisabled => return Ok(ClaimedRunOutcome::SkipDisabled),
         ConsolidationDispatchRoute::SkipBudget => return Ok(ClaimedRunOutcome::SkipBudget),
         ConsolidationDispatchRoute::Missing => {
             return Err(RunOnceError::NotReady(

@@ -118,12 +118,28 @@ async fn set_tenant_local(
     Ok(())
 }
 
-/// §11.5.1 checks the policy under the verified reasoning-domain owner's RLS identity.
+struct OwnerAutomationPolicy {
+    consolidation_enabled: bool,
+    has_budget: bool,
+}
+
+/// Distill has its own enable switch. Only the budget predicate is shared.
 pub(crate) async fn owner_has_byok_budget(
     txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: Uuid,
     owner_user_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
+    Ok(owner_automation_policy(txn, tenant_id, owner_user_id)
+        .await?
+        .is_some_and(|policy| policy.has_budget))
+}
+
+/// §11.5.1 reads the switch and budget together under the verified domain owner's RLS identity.
+async fn owner_automation_policy(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    owner_user_id: Uuid,
+) -> Result<Option<OwnerAutomationPolicy>, sqlx::Error> {
     sqlx::query(
         "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
     )
@@ -131,13 +147,19 @@ pub(crate) async fn owner_has_byok_budget(
     .bind(owner_user_id.to_string())
     .execute(&mut **txn)
     .await?;
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM control.memory_automation_policies \
-         WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0)",
+    sqlx::query(
+        "SELECT auto_consolidate_enabled, COALESCE(max_byok_tokens_per_period > 0, false) AS has_budget \
+         FROM control.memory_automation_policies WHERE tenant_id = $1 AND user_id = $2",
     )
     .bind(tenant_id)
     .bind(owner_user_id)
-    .fetch_one(&mut **txn)
+    .try_map(|row: sqlx::postgres::PgRow| {
+        Ok(OwnerAutomationPolicy {
+            consolidation_enabled: row.try_get("auto_consolidate_enabled")?,
+            has_budget: row.try_get("has_budget")?,
+        })
+    })
+    .fetch_optional(&mut **txn)
     .await
 }
 
@@ -168,17 +190,19 @@ pub async fn resolve_consolidate_binding(
     let owner =
         crate::consolidation_reasoner::domain_owner(&mut txn, tenant_id, reasoning_domain_id)
             .await?;
-    let has_budget = owner_has_byok_budget(&mut txn, tenant_id, owner)
+    let policy = owner_automation_policy(&mut txn, tenant_id, owner)
         .await
         .map_err(db)?;
     txn.commit().await.map_err(db)?;
-    if has_budget {
-        Ok(ConsolidationDispatchRoute::Bound(
+    match policy {
+        Some(policy) if !policy.consolidation_enabled => {
+            Ok(ConsolidationDispatchRoute::SkipDisabled)
+        }
+        Some(policy) if policy.has_budget => Ok(ConsolidationDispatchRoute::Bound(
             ReasoningRouteBindingId(row.try_get("binding_id").map_err(db)?),
             ReasoningRouteBindingVersion(row.try_get("binding_version").map_err(db)?),
-        ))
-    } else {
-        Ok(ConsolidationDispatchRoute::SkipBudget)
+        )),
+        _ => Ok(ConsolidationDispatchRoute::SkipBudget),
     }
 }
 

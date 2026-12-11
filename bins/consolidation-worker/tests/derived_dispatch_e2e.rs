@@ -42,7 +42,7 @@
 //! visible SKIP and return — same fixture shape as `tests/run_once_e2e.rs`.
 
 use humaux_adapters::consolidate_repo::PublishOutcome;
-use humaux_adapters::consolidate_repo::build_rollup;
+use humaux_adapters::consolidate_repo::{build_rollup, resolve_consolidate_binding};
 use humaux_adapters::jobs::{self, DerivedJobType};
 use humaux_adapters::postgres::ConsolidationDbPool;
 use humaux_application::consolidate::{
@@ -50,6 +50,7 @@ use humaux_application::consolidate::{
     ProviderTraceRef, ReasoningRouteBindingId, ReasoningRouteBindingVersion,
     SealedPrivateReasoningRequest,
 };
+use humaux_application::consolidation_execution::ConsolidationDispatchRoute;
 use humaux_consolidation_worker::{DispatchConfig, dispatch_pass, run_once_bound};
 use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::reaped::SpawnReaped;
@@ -605,6 +606,19 @@ fn assert_consolidation_skip(name: &str, disabled: bool) {
             (skipped.claimed, skipped.published, skipped.last_error),
             (1, 0, None)
         );
+        let decision = handle
+            .rt
+            .block_on(resolve_consolidate_binding(
+                &handle.consolidation,
+                tenant,
+                handle.tenants[0].reasoning_domain_id,
+            ))
+            .expect("resolve the same owner policy");
+        assert!(matches!(
+            (disabled, decision),
+            (true, ConsolidationDispatchRoute::SkipDisabled)
+                | (false, ConsolidationDispatchRoute::SkipBudget)
+        ));
 
         seed_memory(&mut handle, 1);
         let funded = handle
