@@ -2109,3 +2109,151 @@ fn mixed_receipt_writers_share_a_held_request_key() {
         });
     }
 }
+
+#[test]
+fn memory_get_slow_precheck_can_use_the_remaining_reservation_budget() {
+    run_db_fixture::<Fixture, _>("memory_get_slow_precheck", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        seed_receipt_lease_plan(&mut handle, 1);
+        let request_id = Uuid::new_v4();
+        let audit = get_reserved_audit(&handle, request_id, "memory.get");
+        let mut owner = handle
+            .owner_client()
+            .expect("isolated precheck lock holder");
+        let mut lock = owner.transaction().expect("fixture lock transaction");
+        let holder: i32 = lock
+            .query_one(
+                "SELECT pg_backend_pid(), pg_advisory_xact_lock(
+                    hashtextextended('quota-request:' || $1::uuid || ':' || $2::uuid, 0))",
+                &[&handle.tenant_id, &request_id],
+            )
+            .expect("hold exactly the precheck request lock")
+            .get(0);
+        let reader = format!("read-precheck-{}", request_id.simple());
+        let dsn = handle.gateway_application_dsn(&reader);
+        let auth = handle.auth.clone();
+        let budget = Duration::from_secs(2);
+        let contender = handle.rt.spawn(async move {
+            // dep: PostgreSQL(role_gateway) — a distinct gateway connection runs the precheck.
+            let pool = RuntimeDbPool::connect(&dsn).await.unwrap();
+            let store = PostgresReadQuota::new(&pool, true);
+            let fingerprint = "a".repeat(64);
+            let mut request = fixture_read_request("memory.get", &fingerprint);
+            request.timeout = budget;
+            let started = Instant::now();
+            let result = store.reserve_memory_get(&auth, &request, &audit).await;
+            (result.map(|hold| hold.is_some()), started.elapsed())
+        });
+        let blocked = wait_for_memory_get_blocker(&mut handle.admin, &reader, holder);
+        let delay = Duration::from_millis(200);
+        if blocked.as_deref() == Some("advisory") {
+            std::thread::sleep(delay);
+        }
+        lock.rollback().expect("release the isolated precheck lock");
+        let (result, elapsed) = handle.rt.block_on(contender).expect("precheck task");
+        println!(
+            "memory.get timed precheck: pg_wait={blocked:?} elapsed={elapsed:?} budget={budget:?} result={result:?}"
+        );
+        assert_eq!(blocked.as_deref(), Some("advisory"));
+        assert_eq!(result, Ok(true));
+        assert!(
+            elapsed >= delay && elapsed < budget,
+            "{elapsed:?} / {budget:?}"
+        );
+        assert_eq!(get_charge_rows(&mut handle, request_id), (0, 1, 0));
+    });
+}
+
+fn assert_memory_get_shared_commit_deadline(settle: bool) {
+    run_db_fixture::<Fixture, _>("memory_get_commit_deadline", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        seed_receipt_lease_plan(&mut handle, 1);
+        let store = PostgresReadQuota::new(&handle.runtime, true);
+        let request_id = Uuid::new_v4();
+        let reserved = get_reserved_audit(&handle, request_id, "memory.get");
+        let mut finished = get_reserved_audit(&handle, request_id, "memory.get");
+        finished.action = McpAuditAction::McpRequestFinished.as_str().into();
+        let fingerprint = "a".repeat(64);
+        let mut request = fixture_read_request("memory.get", &fingerprint);
+        let hold = settle.then(|| {
+            handle
+                .rt
+                .block_on(store.reserve(
+                    &handle.auth,
+                    fixture_read_request("memory.get", &fingerprint),
+                    &reserved,
+                ))
+                .expect("the reservation commits before testing settlement")
+        });
+        request.timeout = Duration::from_secs(1);
+        let (mutation, state) = if settle {
+            ("UPDATE", "CONSUMED")
+        } else {
+            ("INSERT", "HELD")
+        };
+        let trigger = format!("m04_deadline_{}", handle.tenant_id.simple());
+        let mut owner = handle
+            .owner_client()
+            .expect("isolated deferred fault connection");
+        owner.batch_execute(&format!(
+                "CREATE FUNCTION private.{trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN PERFORM pg_sleep(1.5); RETURN NULL; END $$;
+                 CREATE CONSTRAINT TRIGGER {trigger} AFTER {mutation} ON control.memory_get_lease_slots
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.tenant_id = '{}' AND NEW.state='{state}')
+                 EXECUTE FUNCTION private.{trigger}();",
+                handle.tenant_id,
+            )).expect("delay this synthetic tenant's COMMIT response, after the business transition");
+
+        let _delay = FixtureInsertFailureTrigger {
+            admin: owner,
+            trigger: trigger.clone(),
+            function: trigger,
+            table: "control.memory_get_lease_slots",
+        };
+        let started = Instant::now();
+        let result = if let Some(hold) = &hold {
+            handle.rt.block_on(store.settle(
+                &handle.auth,
+                Some(hold),
+                true,
+                &finished,
+                request.timeout,
+            ))
+        } else {
+            handle
+                .rt
+                .block_on(store.reserve_memory_get(&handle.auth, &request, &reserved))
+                .map(|hold| hold.is_some())
+        };
+        let elapsed = started.elapsed();
+        let durable = read_get_hold(&handle, request_id, 0);
+        println!(
+            "memory.get commit deadline: settle={settle} elapsed={elapsed:?} budget={:?} result={result:?} durable={durable:?}",
+            request.timeout
+        );
+        assert_eq!(result, Err(ErrorCode::DependencyUnavailable));
+        assert!(
+            elapsed >= request.timeout && elapsed < Duration::from_millis(1_450),
+            "{elapsed:?}"
+        );
+        let (actual, event, reusable) = durable.expect("the delayed COMMIT eventually persisted");
+        assert_eq!(
+            (actual.as_str(), event.is_some(), reusable),
+            (state, settle, false)
+        );
+        assert_eq!(
+            get_charge_rows(&mut handle, request_id),
+            (0, 1, i64::from(settle))
+        );
+    });
+}
+
+#[test]
+fn memory_get_reserve_commit_readback_uses_the_remaining_deadline() {
+    assert_memory_get_shared_commit_deadline(false);
+}
+
+#[test]
+fn memory_get_settle_commit_readback_uses_the_remaining_deadline() {
+    assert_memory_get_shared_commit_deadline(true);
+}
