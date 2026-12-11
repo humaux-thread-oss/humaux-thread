@@ -30203,3 +30203,189 @@ fn assert_note_charge_state(
     assert_eq!(row.get::<_, i64>(3), writes);
     assert_eq!(row.get::<_, i64>(4), writes);
 }
+
+#[test]
+fn memory_get_two_gateway_processes_share_the_last_quota_slot() {
+    run_db_fixture::<Fixture, _>("dual gateway memory.get quota", |mut handle| {
+        handle.seed_current_entitlement_and_window(1);
+        let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 1);
+        let memory = handle.seed_workspace_visible_context_record().memory_id;
+        provision_stream_pair_blocking(&handle, handle.workspace_id);
+        let credentials = [0, 1].map(|_| {
+            let prefix = format!("dual{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let wire = format!("{prefix}.{}", "e".repeat(32));
+            handle.seed_synthetic_service_credential(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &prefix,
+                &wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            )
+        });
+        let [left, right] = [0, 1].map(|_| {
+            GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+                &handle,
+                unused_loopback_address(),
+            ))
+            .expect("independent gateway process starts")
+        });
+        let pids = [
+            left.child.as_ref().expect("left child").id(),
+            right.child.as_ref().expect("right child").id(),
+        ];
+        assert_ne!(pids[0], pids[1]);
+        assert_ne!(left.address, right.address);
+        for address in [left.address, right.address] {
+            assert_eq!(supervision_probe(address, "/readyz"), 200);
+        }
+
+        let mut owner = handle.owner_client().expect("fixture window lock holder");
+        let mut barrier = owner.transaction().expect("fixture lock transaction");
+        let blocker: i32 = barrier.query_one(
+            "SELECT pg_backend_pid(), pg_advisory_xact_lock(
+                hashtextextended('quota-window:' || $1::uuid || ':mcp.billable_operations.per_period', 0))",
+            &[&handle.tenant_id],
+        ).expect("use the same window claim lock as migration 0350").get(0);
+        let get = |id| {
+            rpc(
+                id,
+                "tools/call",
+                call_params("memory", json!({"action":"get", "memory_id": memory})),
+            )
+        };
+        let headers = credentials
+            .each_ref()
+            .map(|credential| tool_call_headers("memory", &credential.bearer));
+        let bodies = [get(1), get(2)];
+        let (left_result, right_result, waiters) = handle.rt.block_on(async {
+            tokio::join!(
+                raw_request(left.address, &headers[0], &bodies[0]),
+                raw_request(right.address, &headers[1], &bodies[1]),
+                async {
+                    let waiters = observe_dual_gateway_quota_wait(&mut handle.admin, blocker).await;
+                    tokio::task::block_in_place(|| {
+                        barrier.rollback().expect("release fixture lock")
+                    });
+                    waiters
+                },
+            )
+        });
+        println!(
+            "dual gateway overlap: tenant={} processes={pids:?} claim_waiters={waiters:?} status={:?}",
+            handle.tenant_id,
+            [left_result.0, right_result.0]
+        );
+        assert_eq!(
+            waiters.len(),
+            2,
+            "both claims must have overlapped on the issued tenant window"
+        );
+        let (winner, allowed, refused) = match (left_result, right_result) {
+            ((200, allowed), (429, refused)) => (0, allowed, refused),
+            ((429, refused), (200, allowed)) => (1, allowed, refused),
+            (left, right) => {
+                panic!("expected exactly one success and one quota refusal: {left:?}, {right:?}")
+            }
+        };
+        assert_memory_response(&allowed, memory, 5);
+        assert_eq!(refused["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+        assert_dual_gateway_get_accounting(
+            &mut handle,
+            plan,
+            credentials.map(|credential| credential.api_key_id),
+            winner,
+        );
+    });
+}
+
+async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: i32) -> Vec<i32> {
+    let deadline = Instant::now() + Duration::from_millis(1_400);
+    loop {
+        let waiters = tokio::task::block_in_place(|| {
+            owner
+                .query(
+                    "SELECT a.pid FROM pg_locks held JOIN pg_locks waiting
+                    USING (locktype, database, classid, objid, objsubid)
+                 JOIN pg_stat_activity a ON a.pid=waiting.pid
+                 WHERE held.pid=$1 AND held.granted AND held.locktype='advisory'
+                   AND NOT waiting.granted AND a.usename='role_gateway'
+                   AND a.query LIKE '%control.claim_quota_lease%'
+                 ORDER BY a.pid",
+                    &[&blocker],
+                )
+                .expect("observe both PostgreSQL backends queued on this fixture window")
+                .into_iter()
+                .map(|r| r.get::<_, i32>(0))
+                .collect::<Vec<_>>()
+        });
+        if waiters.len() == 2 || Instant::now() >= deadline {
+            return waiters;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn assert_dual_gateway_get_accounting(
+    handle: &mut Handle,
+    plan: Uuid,
+    actors: [Uuid; 2],
+    winner: usize,
+) {
+    let audits: Vec<(Uuid, String, String, Uuid, String)> = handle
+        .admin
+        .query(
+            "SELECT actor_id::uuid,action,result,request_id::uuid,
+                COALESCE(metadata->>'plan','') FROM control.audit_events
+         WHERE tenant_id=$1 AND resource_id='memory.get' ORDER BY action",
+            &[&handle.tenant_id],
+        )
+        .expect("both actor and request identities in the immutable audits")
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect();
+    let [consumed, reserved, denied, finished] = audits.as_slice() else {
+        panic!("expected four quota and terminal audits: {audits:?}");
+    };
+    let winning_request = consumed.3;
+    assert_ne!(winning_request, denied.3);
+    for (entry, action) in [
+        (consumed, "MCP_QUOTA_CONSUMED"),
+        (reserved, "MCP_QUOTA_RESERVED"),
+        (finished, "MCP_REQUEST_FINISHED"),
+    ] {
+        assert_eq!(
+            (entry.0, entry.1.as_str(), entry.2.as_str(), entry.3),
+            (actors[winner], action, "OK", winning_request)
+        );
+    }
+    assert_eq!(
+        (denied.0, denied.1.as_str(), denied.2.as_str()),
+        (actors[1 - winner], "MCP_REQUEST_DENIED", "QUOTA_EXHAUSTED")
+    );
+    assert_eq!(consumed.4, plan.to_string());
+    assert_eq!(reserved.4, plan.to_string());
+    let charge =
+        assert_memory_get_charge(handle, Some(winning_request), "CONSUMED", Some("OK"), false);
+    assert_eq!(charge.slot, 0);
+    let row = handle.admin.query_one(
+        "SELECT q.hard_limit,q.reserved,q.consumed,l.lease_id,l.gateway_boot_id,
+                l.fence_generation,l.granted_slots,l.plan_version_id,
+                (SELECT count(*) FROM control.memory_get_lease_slots WHERE tenant_id=$1),
+                (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation='memory.get'),
+                (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND operation='memory.get')
+         FROM control.quota_windows q JOIN control.quota_leases l
+           USING (tenant_id,entitlement_key,window_start)
+         WHERE q.tenant_id=$1 AND q.entitlement_key='mcp.billable_operations.per_period'",
+        &[&handle.tenant_id],
+    ).expect("one issued window and one matching lease for both gateway processes");
+    let (limit, reserved_units, consumed_units): (i64, i64, i64) =
+        (row.get(0), row.get(1), row.get(2));
+    let lease: (Uuid, Uuid, i64, i32, Uuid) =
+        (row.get(3), row.get(4), row.get(5), row.get(6), row.get(7));
+    let (holds, journal, legacy): (i64, i64, i64) = (row.get(8), row.get(9), row.get(10));
+    assert_eq!((limit, reserved_units + consumed_units), (1, 1));
+    assert_eq!(lease, (charge.lease, charge.boot, charge.fence, 1, plan));
+    assert_eq!((holds, journal, legacy), (1, 1, 0));
+    println!(
+        "dual gateway ledger: winner={winner} window=({limit},{reserved_units},{consumed_units}) lease={lease:?} holds={holds} journal={journal} legacy={legacy} audits={audits:?}"
+    );
+}
