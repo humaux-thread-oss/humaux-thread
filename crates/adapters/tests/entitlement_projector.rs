@@ -5,8 +5,9 @@
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, tokio,
 //!   uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.bmo_forward_approvals, control.plans] w=[control.entitlement_grants,
 //!   control.entitlement_snapshots, control.plan_versions, control.quota_windows, control.tenants]
-//!   x=[control.approve_forward_bmo_plan, control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection,
+//!   x=[control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection,
 //!   control.onboard_tenant, control.write_entitlement_snapshot],
+//!   PostgreSQL(role_migration_owner) x=[control.approve_forward_bmo_plan],
 //!   PostgreSQL(role_maintenance) x=[control.consume_forward_bmo_plan],
 //!   PostgreSQL(role_gateway) w=[control.usage_reservations] x=[control.pin_lease_plan, control.route_pin_charge]];
 //!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres,
