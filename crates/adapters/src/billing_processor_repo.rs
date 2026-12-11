@@ -152,7 +152,8 @@ impl BillingEffects for PgBillingEffects<'_> {
     }
 
     async fn recompute_entitlements(&mut self, tenant: TenantId) -> Result<(), ErrorCode> {
-        entitlement_repo::recompute_in_txn(&mut self.0, tenant).await?;
+        entitlement_repo::recompute_in_txn_with_retryable(&mut self.0, tenant, retryable_sqlstate)
+            .await?;
         Ok(())
     }
 
@@ -173,10 +174,14 @@ impl BillingEffects for PgBillingEffects<'_> {
 
 /// §71.3: caller-owned processor transaction; database access remains in this adapter.
 pub type Txn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+fn retryable_sqlstate(code: &str) -> bool {
+    matches!(code, "55P03" | "57014" | "40P01" | "25P04")
+}
+
 fn db_error(error: sqlx::Error) -> ErrorCode {
     match error {
         sqlx::Error::Database(ref db) => match db.code().as_deref() {
-            Some("55P03" | "57014" | "40P01" | "25P04") => ErrorCode::DependencyUnavailable,
+            Some(code) if retryable_sqlstate(code) => ErrorCode::DependencyUnavailable,
             Some("42501") => ErrorCode::Forbidden,
             Some("23505") => ErrorCode::Conflict,
             Some("22023" | "22P02" | "23502" | "23514") => ErrorCode::InvalidInput,
@@ -393,8 +398,8 @@ pub async fn inbox_settle(
 }
 
 /// §71.3: caller must hold `lock_subscription` for this reference before the authoritative fetch.
-/// Applies one provider event once; `tenant` must match the transaction GUC. The caller next invokes
-/// `entitlement_repo::recompute_in_txn` before commit (§76 / M04 D13(h)); plan IDs come from configuration (§78.1).
+/// Applies one provider event once; `tenant` must match the transaction GUC. The caller recomputes
+/// entitlements before commit (§76 / M04 D13(h)); plan IDs come from configuration (§78.1).
 pub async fn apply_subscription_in_txn(
     txn: &mut Txn<'_>,
     tenant: TenantId,
