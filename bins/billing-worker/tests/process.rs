@@ -1,7 +1,7 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, tokio, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants], PostgreSQL(role_maintenance)]; env=[];
-//!   modules=[adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::tests::support::fixture_credential, domain::egress, domain::error, domain::ids, infra-egress::http, humaux-testkit]
+//!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::tests::support::fixture_credential, domain::egress, domain::error, domain::ids, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [real maintenance identity; complete snapshot and effect counts; no mock PostgreSQL]
 //! Spec: Baseline §71.3; §76; §79.2
@@ -11,12 +11,15 @@ mod fake_creem;
 mod fixture_credential;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
-use humaux_adapters::{entitlement_repo, postgres::MaintenanceDbPool};
+use humaux_adapters::{
+    billing_processor_repo, entitlement_repo,
+    postgres::{MaintenanceDbPool, load_pool_settings},
+};
 use humaux_billing_worker::{
     creem::CreemClient,
     creem_egress::CreemEgress,
     mode::BillingMode,
-    process::{ProcessorConfig, process_one},
+    process::{ProcessorBudget, ProcessorConfig, process_one},
 };
 use humaux_domain::{egress::ProcessorId, error::ErrorCode, ids::TenantId};
 use humaux_infra_egress::http::HttpEgressConfig;
@@ -71,6 +74,7 @@ impl DbIntegrationFixture for Fixture {
         let config = ProcessorConfig {
             plans: [("prod_fixture".into(), versions[0])].into(),
             free_plan_version: versions[1],
+            budget: ProcessorBudget::default(),
         };
         Ok(Handle {
             admin,
@@ -937,6 +941,199 @@ fn assert_received_without_effects(
     );
     assert_eq!(result, Err(ErrorCode::DependencyUnavailable));
     assert_eq!(&effects(h), before);
+}
+
+fn small_budget() -> ProcessorBudget {
+    ProcessorBudget {
+        invocation: Duration::from_secs(6),
+        acquire: Duration::from_millis(400),
+        provider: Duration::from_millis(500),
+        lock: Duration::from_millis(200),
+        statement: Duration::from_secs(2),
+        transaction: Duration::from_secs(5),
+    }
+}
+
+fn retry_transient(h: &mut Handle, before: &Value, result: Result<bool, ErrorCode>) {
+    assert_received_without_effects(h, result, before);
+    assert_eq!(payments(h), json!([]));
+    assert!(process(h, "active"));
+    assert_eq!(snapshot(h), paid());
+    let rows: i64 = h.admin.query_one(
+        "SELECT count(*) FROM control.billing_inbox WHERE event_id='transient' AND status='PROCESSED' AND error_class IS NULL", &[],
+    ).unwrap().get(0);
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn processor_http_timeout_rolls_back_and_retries() {
+    run_db_fixture::<Fixture, _>("processor_http_timeout_rolls_back_and_retries", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        let before = effects(&mut h);
+        let result = h.rt.block_on(async {
+            let (provider, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                process_one(&h.pool, &provider, &h.config),
+            )
+            .await;
+            order.release_first.notify_one();
+            server.abort();
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 1);
+            assert!(started.elapsed() >= h.config.budget.provider);
+            result.expect("provider cap must beat the overall deadline")
+        });
+        retry_transient(&mut h, &before, result);
+    });
+}
+
+fn one_connection(h: &Handle) -> MaintenanceDbPool {
+    let dsn = h._db.dsn();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    // dep: PostgreSQL(role_maintenance) — pool capacity is confined to this fixture.
+    h.rt.block_on(MaintenanceDbPool::connect_with(
+        &format!("{dsn}{sep}options=-c%20role%3Drole_maintenance"),
+        &load_pool_settings(Some("1")).unwrap(),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn processor_invalid_budgets_precede_pool_acquisition() {
+    run_db_fixture::<Fixture, _>(
+        "processor_invalid_budgets_precede_pool_acquisition",
+        |mut h| {
+            let tenant = h.tenant;
+            deliver(&mut h, "transient", "active", tenant);
+            h.pool = one_connection(&h);
+            let before = effects(&mut h);
+            let b = small_budget();
+            h.rt.block_on(async {
+                let busy = billing_processor_repo::begin_processor(&h.pool)
+                    .await
+                    .unwrap();
+                let (client, order, server) =
+                    controlled_fetch(tenant, "sub_fixture", "active").await;
+                for budget in [
+                    ProcessorBudget {
+                        provider: Duration::ZERO,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        lock: Duration::from_micros(1500),
+                        ..b
+                    },
+                    ProcessorBudget {
+                        invocation: Duration::MAX,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        provider: Duration::MAX,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        lock: b.statement,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        statement: b.transaction,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        invocation: b.transaction,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        provider: b.transaction / 5,
+                        ..b
+                    },
+                ] {
+                    h.config.budget = budget;
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(1),
+                        process_one(&h.pool, &client, &h.config),
+                    )
+                    .await;
+                    assert_eq!(
+                        result.unwrap(),
+                        Err(ErrorCode::InvalidInput),
+                        "invalid budget must fail before IO"
+                    );
+                }
+                assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+                server.abort();
+                busy.rollback().await.unwrap();
+            });
+            assert_eq!(effects(&mut h), before);
+            h.config.budget = b;
+            assert!(process(&h, "active"));
+        },
+    );
+}
+
+#[test]
+fn processor_saturated_pool_obeys_acquire_cap() {
+    run_db_fixture::<Fixture, _>("processor_saturated_pool_obeys_acquire_cap", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        h.pool = one_connection(&h);
+        let before = effects(&mut h);
+        let result = h.rt.block_on(async {
+            let busy = billing_processor_repo::begin_processor(&h.pool)
+                .await
+                .unwrap();
+            let (client, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                process_one(&h.pool, &client, &h.config),
+            )
+            .await;
+            assert!(started.elapsed() >= h.config.budget.acquire);
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+            server.abort();
+            busy.rollback().await.unwrap();
+            result.expect("pool saturation must stop at the acquire cap")
+        });
+        retry_transient(&mut h, &before, result);
+    });
+}
+
+#[test]
+fn processor_pg_lock_timeout_precedes_fetch() {
+    run_db_fixture::<Fixture, _>("processor_pg_lock_timeout_precedes_fetch", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        let before = effects(&mut h);
+        let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+        let mut blocker = h.admin.transaction().unwrap();
+        blocker
+            .query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&quota],
+            )
+            .unwrap();
+        let result = h.rt.block_on(async {
+            let (client, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                process_one(&h.pool, &client, &h.config),
+            )
+            .await;
+            assert!(started.elapsed() >= h.config.budget.lock);
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+            server.abort();
+            result.expect("configured lock timeout must precede statement timeout")
+        });
+        blocker.rollback().unwrap();
+        retry_transient(&mut h, &before, result);
+    });
 }
 
 /// §71.3 / §76: onboarding grants from any legacy plan version end on cancellation.
