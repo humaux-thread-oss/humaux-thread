@@ -861,7 +861,10 @@ impl Handle {
             .split_once('/')
             .map(|(_, db)| db)
             .ok_or_else(|| "validated gateway DSN lost its database".to_owned())?;
-        let proxied = format!("{credential}@127.0.0.1:{proxy_port}/{database}?sslmode=disable");
+        // The proxy observes SQL text even when a connection executes the same statement again.
+        let proxied = format!(
+            "{credential}@127.0.0.1:{proxy_port}/{database}?sslmode=disable&statement-cache-capacity=0"
+        );
         // dep: PostgreSQL(role_gateway) — test opens a direct PG connection for setup/verification
         RuntimeDbPool::connect(&proxied)
             .await

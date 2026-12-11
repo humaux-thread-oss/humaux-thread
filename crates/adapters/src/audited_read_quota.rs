@@ -61,6 +61,20 @@ impl<'a> PostgresReadQuota<'a> {
             return Err(ErrorCode::InvalidInput);
         }
         let deadline = Instant::now() + request.timeout;
+        let identity = OperationIdentity {
+            id,
+            name: request.operation,
+            fingerprint: request.fingerprint,
+            authorization_epoch: request.authorization_epoch,
+        };
+        // A retry for an existing hold must not take a slot released for another request.
+        if self
+            .read_back(auth, identity, None, request.timeout)
+            .await?
+            .is_some()
+        {
+            return Err(ErrorCode::Conflict);
+        }
         let binding = timeout_at(deadline, meter::read_slot(self.pool, auth, id, request.ttl))
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)??;
@@ -74,7 +88,9 @@ impl<'a> PostgresReadQuota<'a> {
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
         if !matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
-            let status = self.read_back(auth, &hold, request.timeout).await?;
+            let status = self
+                .read_back(auth, hold.identity(), Some(hold.binding), request.timeout)
+                .await?;
             if !matches!(status, Some(s) if s.state == MemoryGetLeaseState::Held) {
                 return Err(ErrorCode::DependencyUnavailable);
             }
@@ -118,11 +134,12 @@ impl<'a> PostgresReadQuota<'a> {
         ))
     }
 
-    /// Recheck durable state after a lost or timed-out COMMIT acknowledgement.
+    /// Read by trusted request identity and require the exact slot when reconciling a COMMIT.
     async fn read_back(
         &self,
         auth: &AuthorizationScope,
-        hold: &ReadLeaseHold,
+        identity: OperationIdentity<'_>,
+        expected: Option<BindingSlot>,
         duration: Duration,
     ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
         timeout(duration, async {
@@ -130,7 +147,7 @@ impl<'a> PostgresReadQuota<'a> {
             let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
             quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0))
                 .await?;
-            let status = read_slot_status(&mut txn, auth, hold.identity(), hold.binding).await?;
+            let status = read_slot_status(&mut txn, auth, identity, expected).await?;
             txn.commit().await.map_err(db_error)?;
             Ok(status)
         })
@@ -163,7 +180,9 @@ impl<'a> PostgresReadQuota<'a> {
         if consume && acknowledged {
             return Ok(true);
         }
-        let status = self.read_back(auth, hold, duration).await;
+        let status = self
+            .read_back(auth, hold.identity(), Some(hold.binding), duration)
+            .await;
         match status {
             Ok(Some(status))
                 if status.state == decision.state && status.event == decision.event =>
@@ -352,7 +371,7 @@ async fn read_slot_status(
     txn: &mut Transaction<'_, Postgres>,
     auth: &AuthorizationScope,
     identity: OperationIdentity<'_>,
-    expected: BindingSlot,
+    expected: Option<BindingSlot>,
 ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
     let row = sqlx::query(
         "SELECT state,event_id,reusable,lease_id,gateway_boot_id,fence_generation,window_start,slot
@@ -367,24 +386,26 @@ async fn read_slot_status(
     .await
     .map_err(quota_repo::db_error)?;
     let Some(row) = row else { return Ok(None) };
-    let slot = expected.read_identity();
-    let actual: (Uuid, Uuid, i64, OffsetDateTime, i32) = (
-        field(&row, "lease_id")?,
-        field(&row, "gateway_boot_id")?,
-        field(&row, "fence_generation")?,
-        field(&row, "window_start")?,
-        field(&row, "slot")?,
-    );
-    if actual
-        != (
-            slot.lease_id,
-            slot.boot_id,
-            slot.fence,
-            slot.window_start,
-            slot.index,
-        )
-    {
-        return Err(ErrorCode::Conflict);
+    if let Some(expected) = expected {
+        let slot = expected.read_identity();
+        let actual: (Uuid, Uuid, i64, OffsetDateTime, i32) = (
+            field(&row, "lease_id")?,
+            field(&row, "gateway_boot_id")?,
+            field(&row, "fence_generation")?,
+            field(&row, "window_start")?,
+            field(&row, "slot")?,
+        );
+        if actual
+            != (
+                slot.lease_id,
+                slot.boot_id,
+                slot.fence,
+                slot.window_start,
+                slot.index,
+            )
+        {
+            return Err(ErrorCode::Conflict);
+        }
     }
     Ok(Some(ReadSlotStatus {
         state: MemoryGetLeaseState::parse(&row)?,
