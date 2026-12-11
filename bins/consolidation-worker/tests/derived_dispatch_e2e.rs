@@ -635,6 +635,75 @@ fn assert_consolidation_skip(name: &str, disabled: bool) {
     });
 }
 
+#[test]
+fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
+    struct RejectedKey<'a>(&'a AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl PrivateReasoningPort for RejectedKey<'_> {
+        async fn infer(
+            &self,
+            _req: SealedPrivateReasoningRequest,
+        ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(PrivateReasoningError::classified("WAITING_KEY"))
+        }
+    }
+
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "g_m15_6_consolidation_waits_for_key_even_on_last_attempt",
+        |mut handle| {
+            seed_memory(&mut handle, 0);
+            let job = job_ids(&mut handle, 0)[0];
+            let calls = AtomicUsize::new(0);
+            let mut cfg = config("m15-key-rejected", 60.0);
+            cfg.max_attempts = 1;
+            let pass = || {
+                handle.rt.block_on(dispatch_pass(
+                    &handle.consolidation,
+                    |_tenant, _run| RejectedKey(&calls),
+                    &cfg,
+                ))
+            };
+            let report = pass().expect("dispatch with rejected key");
+            let next = pass().expect("dispatch again before key replacement");
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT status, attempt, lease_owner IS NULL AND lease_expires_at IS NULL \
+                 FROM ops.jobs WHERE job_id = $1 AND tenant_id = $2",
+                    &[&job, &handle.tenants[0].tenant_id],
+                )
+                .expect("read consolidation job");
+            let status: String = row.get(0);
+            let attempt: i32 = row.get(1);
+            let released: bool = row.get(2);
+            eprintln!(
+                "G-M15-6 rejected key: {status} attempt={attempt} released={released} {report:?}"
+            );
+            assert_eq!(status, "WAITING_KEY");
+            assert_eq!((attempt, released), (1, true));
+            assert_eq!(
+                (
+                    report.claimed,
+                    report.deferred,
+                    report.dead,
+                    report.lost_lease
+                ),
+                (1, 0, 0, 0)
+            );
+            assert_eq!(
+                report.last_error.map(|code| code.as_str()),
+                Some("WAITING_KEY")
+            );
+            assert_eq!(next.claimed, 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(rollup_count(&mut handle, 0), 0);
+        },
+    );
+}
+
 /// (1) One worker pass, no tenant id anywhere in its inputs, completes work written to BOTH
 /// tenants — the whole point of the card.
 #[test]
