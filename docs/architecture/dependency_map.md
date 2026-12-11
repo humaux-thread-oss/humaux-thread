@@ -24968,6 +24968,9 @@ default run:
 - `bins/gateway/src/bootstrap.rs:4816` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4821` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4826` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/tests/mcp_gateway.rs:1201` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1204` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1337` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
