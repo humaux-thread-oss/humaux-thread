@@ -1241,7 +1241,7 @@ struct CommitAckWitness {
     reply_dropped: AtomicBool,
     readback_sent: AtomicBool,
     readback_reply_dropped: AtomicBool,
-    release_commit_seen: AtomicBool,
+    release_commit_seen: std::sync::OnceLock<Instant>,
     release_readback_delayed: AtomicBool,
 }
 
@@ -1290,7 +1290,7 @@ async fn start_commit_ack_proxy(fault: CommitAckFault) -> Result<CommitAckProxy,
         reply_dropped: AtomicBool::new(false),
         readback_sent: AtomicBool::new(false),
         readback_reply_dropped: AtomicBool::new(false),
-        release_commit_seen: AtomicBool::new(false),
+        release_commit_seen: std::sync::OnceLock::new(),
         release_readback_delayed: AtomicBool::new(false),
     });
     let stopped = Arc::new(AtomicBool::new(false));
@@ -1381,7 +1381,7 @@ async fn forward_client_to_postgres(
             witness.statement_sent.store(true, Ordering::Release);
         }
         if (witness.reply_dropped.load(Ordering::Acquire)
-            || witness.release_commit_seen.load(Ordering::Acquire))
+            || witness.release_commit_seen.get().is_some())
             && tail.windows(READBACK.len()).any(|bytes| bytes == READBACK)
         {
             readback_sent.store(true, Ordering::Release);
@@ -1430,7 +1430,7 @@ async fn forward_postgres_to_client(
             && tag[0] == b'C'
             && payload == b"COMMIT\0"
             && statement_sent.load(Ordering::Acquire)
-            && !witness.release_commit_seen.swap(true, Ordering::AcqRel)
+            && witness.release_commit_seen.set(Instant::now()).is_ok()
         {
             tokio::time::sleep(Duration::from_secs(4)).await;
         }
@@ -16252,65 +16252,74 @@ fn read_quota_memory_get_releases_single_slot_near_settlement_deadline() {
             operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
             let memory = handle.seed_workspace_visible_context_record().memory_id;
             let budget = Duration::from_secs(8);
-            let (first, next, elapsed, committed, delayed, dropped) = handle.rt.block_on(async {
-                let proxy = start_commit_ack_proxy(CommitAckFault::LateRelease { lose_ack })
-                    .await
-                    .expect("isolated PG release proxy");
-                let pool = Arc::new(
-                    handle
-                        .runtime_via_loopback_proxy(proxy.port())
+            let (first, next, elapsed, since_commit, delayed, dropped) =
+                handle.rt.block_on(async {
+                    let proxy = start_commit_ack_proxy(CommitAckFault::LateRelease { lose_ack })
                         .await
-                        .expect("controlled Gateway runtime"),
-                );
-                let mut settings = guard_settings();
-                settings.finalize_timeout = budget;
-                let guard = Arc::new(
-                    build_gateway_guard(Arc::clone(&pool), settings)
-                        .expect("explicit settlement budget"),
-                );
-                let app = application_with_guard(
-                    handle,
-                    guard,
-                    pool,
-                    ContextBudget::new(2_048, 1_024).expect("trusted budget"),
-                );
-                let (address, server) = start(app).await;
-                let headers = tool_call_headers("memory", bearer);
-                let missing = rpc(
-                    1,
-                    "tools/call",
-                    call_params(
-                        "memory",
-                        json!({"action":"get", "memory_id":Uuid::now_v7()}),
-                    ),
-                );
-                let found = rpc(
-                    2,
-                    "tools/call",
-                    call_params("memory", json!({"action":"get", "memory_id":memory})),
-                );
-                let started = Instant::now();
-                let first = raw_request(address, &headers, &missing).await;
-                let elapsed = started.elapsed();
-                let committed = proxy.witness.release_commit_seen.load(Ordering::Acquire);
-                let delayed = proxy
-                    .witness
-                    .release_readback_delayed
-                    .load(Ordering::Acquire);
-                let dropped = proxy.witness.reply_dropped.load(Ordering::Acquire);
-                let next = raw_request(address, &headers, &found).await;
-                stop_server(server)
-                    .await
-                    .expect("stop release deadline fixture");
-                proxy.shutdown().await.expect("join release deadline proxy");
-                (first, next, elapsed, committed, delayed, dropped)
-            });
+                        .expect("isolated PG release proxy");
+                    let pool = Arc::new(
+                        handle
+                            .runtime_via_loopback_proxy(proxy.port())
+                            .await
+                            .expect("controlled Gateway runtime"),
+                    );
+                    let mut settings = guard_settings();
+                    settings.finalize_timeout = budget;
+                    let guard = Arc::new(
+                        build_gateway_guard(Arc::clone(&pool), settings)
+                            .expect("explicit settlement budget"),
+                    );
+                    let app = application_with_guard(
+                        handle,
+                        guard,
+                        pool,
+                        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+                    );
+                    let (address, server) = start(app).await;
+                    let headers = tool_call_headers("memory", bearer);
+                    let missing = rpc(
+                        1,
+                        "tools/call",
+                        call_params(
+                            "memory",
+                            json!({"action":"get", "memory_id":Uuid::now_v7()}),
+                        ),
+                    );
+                    let found = rpc(
+                        2,
+                        "tools/call",
+                        call_params("memory", json!({"action":"get", "memory_id":memory})),
+                    );
+                    let started = Instant::now();
+                    let first = raw_request(address, &headers, &missing).await;
+                    let elapsed = started.elapsed();
+                    let since_commit = proxy
+                        .witness
+                        .release_commit_seen
+                        .get()
+                        .expect("PostgreSQL acknowledged the release")
+                        .elapsed();
+                    let delayed = proxy
+                        .witness
+                        .release_readback_delayed
+                        .load(Ordering::Acquire);
+                    let dropped = proxy.witness.reply_dropped.load(Ordering::Acquire);
+                    let next = raw_request(address, &headers, &found).await;
+                    stop_server(server)
+                        .await
+                        .expect("stop release deadline fixture");
+                    proxy.shutdown().await.expect("join release deadline proxy");
+                    (first, next, elapsed, since_commit, delayed, dropped)
+                });
             println!(
-                "memory.get release deadline: lose_ack={lose_ack} committed={committed} delayed_readback={delayed} dropped_ack={dropped} elapsed={elapsed:?} budget={budget:?} first={first:?} next={next:?}"
+                "memory.get release deadline: lose_ack={lose_ack} since_db_commit={since_commit:?} delayed_readback={delayed} dropped_ack={dropped} elapsed={elapsed:?} budget={budget:?} first={first:?} next={next:?}"
             );
-            assert!(committed);
             assert_eq!(dropped, lose_ack);
-            assert!(elapsed < budget + Duration::from_secs(4), "{elapsed:?}");
+            // Start the stopwatch at PostgreSQL COMMIT so Gateway admission is outside the bound.
+            assert!(
+                since_commit < budget + Duration::from_secs(1),
+                "{since_commit:?}"
+            );
             assert_eq!(first.0, 200, "{first:?}");
             let release_id = handle.admin.query_one(
                 "SELECT request_id FROM control.memory_get_lease_slots WHERE tenant_id=$1 AND state='RELEASED'",
