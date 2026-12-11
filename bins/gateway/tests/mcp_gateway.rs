@@ -30308,9 +30308,9 @@ async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: 
                  JOIN pg_stat_activity a ON a.pid=waiting.pid
                  WHERE held.pid=$1 AND held.granted AND held.locktype='advisory'
                    AND NOT waiting.granted AND a.usename='role_gateway'
-                   AND a.query LIKE '%control.claim_quota_lease%'
+                   AND a.query LIKE $2
                  ORDER BY a.pid",
-                    &[&blocker],
+                    &[&blocker, &"%control.claim_quota_lease%"],
                 )
                 .expect("observe both PostgreSQL backends queued on this fixture window")
                 .into_iter()
