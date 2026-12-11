@@ -23,6 +23,27 @@ CREATE POLICY bmo_forward_approvals_owner_scope ON control.bmo_forward_approvals
   USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 
+ALTER TABLE control.entitlement_grants
+  ADD COLUMN bmo_forward_approval_id uuid REFERENCES control.bmo_forward_approvals (approval_id),
+  ADD CHECK (bmo_forward_approval_id IS NULL OR bmo_forward_approval_id = grant_id);
+ALTER TABLE control.entitlement_snapshots
+  ADD COLUMN bmo_forward_approval_id uuid REFERENCES control.bmo_forward_approvals (approval_id);
+
+CREATE FUNCTION control.project_forward_bmo_approval()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  SELECT g.bmo_forward_approval_id INTO NEW.bmo_forward_approval_id
+  FROM control.entitlement_grants g
+  WHERE g.tenant_id = NEW.tenant_id AND g.grant_id = ANY(NEW.source_grant_ids)
+    AND g.bmo_forward_approval_id IS NOT NULL AND g.bmo_plan_version_id = NEW.bmo_plan_version_id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER project_forward_bmo_approval
+BEFORE INSERT OR UPDATE OF source_grant_ids, bmo_plan_version_id ON control.entitlement_snapshots
+FOR EACH ROW EXECUTE FUNCTION control.project_forward_bmo_approval();
+
 CREATE FUNCTION control.assert_forward_bmo_window(
   p_tenant uuid, p_start timestamptz, p_end timestamptz, p_now timestamptz
 ) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -142,9 +163,10 @@ BEGIN
   END IF;
 
   INSERT INTO control.entitlement_grants
-    (grant_id, tenant_id, source, source_ref_id, feature, value, valid_from, valid_until, priority, bmo_plan_version_id)
+    (grant_id, tenant_id, source, source_ref_id, feature, value, valid_from, valid_until, priority,
+     bmo_plan_version_id, bmo_forward_approval_id)
   VALUES (p_approval, p_tenant, 'PLAN', p_approval, v_key, v_policy, v_now, v_approval.window_end,
-    v_priority, v_approval.plan_version_id);
+    v_priority, v_approval.plan_version_id, p_approval);
   UPDATE control.bmo_forward_approvals SET consumed_at = v_now WHERE approval_id = p_approval;
   RETURN true;
 END;
@@ -157,7 +179,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT FROM control.entitlement_snapshots s
     WHERE s.tenant_id = NEW.tenant_id AND s.bmo_plan_version_id = NEW.plan_version_id
-      AND NEW.approval_id = ANY(s.source_grant_ids)
+      AND s.bmo_forward_approval_id = NEW.approval_id AND NEW.approval_id = ANY(s.source_grant_ids)
       AND (s.effective -> 'mcp.billable_operations.per_period' ->> 'period_start')::timestamptz = NEW.window_start
       AND (s.effective -> 'mcp.billable_operations.per_period' ->> 'period_end')::timestamptz = NEW.window_end
   ) THEN
@@ -194,20 +216,23 @@ BEGIN
      WHERE s.tenant_id = p_tenant AND s.bmo_plan_version_id IS NOT NULL
        AND w.window_start <= v_now AND w.window_end > v_now
        -- 0245 can advance the quota window before the projector runs again.
-       AND NOT EXISTS (SELECT FROM control.bmo_forward_approvals a
-          WHERE a.tenant_id = s.tenant_id AND a.approval_id = ANY(s.source_grant_ids)
+       AND (s.bmo_forward_approval_id IS NULL OR EXISTS (SELECT FROM control.bmo_forward_approvals a
+          WHERE a.tenant_id = s.tenant_id AND a.approval_id = s.bmo_forward_approval_id
+            AND a.consumed_at IS NOT NULL
             AND (a.plan_version_id, a.window_start, a.window_end)
-                IS DISTINCT FROM (s.bmo_plan_version_id, w.window_start, w.window_end));
+                = (s.bmo_plan_version_id, w.window_start, w.window_end)));
 END;
 $$;
 
+ALTER FUNCTION control.project_forward_bmo_approval() OWNER TO role_migration_owner;
 ALTER FUNCTION control.assert_forward_bmo_window(uuid,timestamptz,timestamptz,timestamptz)
   OWNER TO role_migration_owner;
 ALTER FUNCTION control.approve_forward_bmo_plan(uuid,uuid,text,integer,timestamptz,timestamptz,text,text,text,text,text)
   OWNER TO role_migration_owner;
 ALTER FUNCTION control.consume_forward_bmo_plan(uuid,uuid) OWNER TO role_migration_owner;
 ALTER FUNCTION control.require_forward_bmo_projection() OWNER TO role_migration_owner;
-REVOKE ALL ON FUNCTION control.assert_forward_bmo_window(uuid,timestamptz,timestamptz,timestamptz),
+REVOKE ALL ON FUNCTION control.project_forward_bmo_approval(),
+  control.assert_forward_bmo_window(uuid,timestamptz,timestamptz,timestamptz),
   control.approve_forward_bmo_plan(uuid,uuid,text,integer,timestamptz,timestamptz,text,text,text,text,text),
   control.consume_forward_bmo_plan(uuid,uuid), control.require_forward_bmo_projection() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION control.consume_forward_bmo_plan(uuid,uuid) TO role_maintenance;

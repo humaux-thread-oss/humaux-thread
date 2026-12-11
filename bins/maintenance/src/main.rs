@@ -808,7 +808,7 @@ async fn issue_forward_bmo_plan(
     let approval = uuid_flag(args, "--approval")?;
     let pool = pool(connector).await?;
     let issued = pool
-        .issue_forward_bmo_plan(TenantId(tenant), approval, &admin.action())
+        .issue_forward_bmo_plan(tenant, approval, &admin.action())
         .await?;
     Ok(Output::ok(
         json!({ "tenant_id": tenant, "approval_id": approval, "issued": issued }),
