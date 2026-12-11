@@ -15563,6 +15563,10 @@ fn native_mcp_memory_get_authorization_and_lifecycle_matrix() {
 
 // §72.2.1: use a fresh tenant with one unit of capacity and the real HTTP read path.
 fn with_single_read_quota(name: &str, test: impl FnOnce(&mut Handle, &str)) {
+    with_read_quota(name, 1, test);
+}
+
+fn with_read_quota(name: &str, limit: i64, test: impl FnOnce(&mut Handle, &str)) {
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -15574,7 +15578,7 @@ fn with_single_read_quota(name: &str, test: impl FnOnce(&mut Handle, &str)) {
             &prefix,
             &wire,
             &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-            1,
+            limit,
         );
         test(&mut handle, &credential.bearer);
     });
@@ -15990,6 +15994,12 @@ struct MemoryGetRetryObservation {
 struct MemoryGetRetryApp {
     app: GatewayMcpApplication,
     observation: Arc<std::sync::Mutex<Option<MemoryGetRetryObservation>>>,
+    parallel: Option<ParallelMemoryGetGate>,
+}
+
+struct ParallelMemoryGetGate {
+    request: tokio::sync::mpsc::UnboundedSender<Uuid>,
+    open: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -16014,17 +16024,34 @@ impl McpApplication for MemoryGetRetryApp {
                 .expect("synthetic HTTP has raw arguments"),
         )
         .expect("validated HTTP arguments");
+        let first_args = McpToolArguments::from_local_json(arguments.decoded(), raw);
         let started = Instant::now();
-        let first = self
-            .app
-            .invoke(
-                context,
-                tool,
-                McpToolArguments::from_local_json(arguments.decoded(), raw),
-            )
-            .await;
-        let first_elapsed = started.elapsed();
-        let retry = self.app.invoke(context, tool, arguments).await.map(|_| ());
+        let first = async {
+            let result = self.app.invoke(context, tool, first_args).await;
+            (result, started.elapsed())
+        };
+        let retry = async { self.app.invoke(context, tool, arguments).await };
+        let (first, first_elapsed, retry) = if let Some(gate) = &self.parallel {
+            gate.request
+                .send(context.request_id())
+                .expect("send server request ID");
+            gate.open.notified().await;
+            let ((first, elapsed), retry) = tokio::join!(first, retry);
+            println!(
+                "parallel memory.get outcomes: request={} left={:?} right={:?}",
+                context.request_id(),
+                first.as_ref().map(|_| ()),
+                retry.as_ref().map(|_| ())
+            );
+            if first.is_err() && retry.is_ok() {
+                (retry, elapsed, first.map(|_| ()))
+            } else {
+                (first, elapsed, retry.map(|_| ()))
+            }
+        } else {
+            let (first, elapsed) = first.await;
+            (first, elapsed, retry.await.map(|_| ()))
+        };
         *self.observation.lock().expect("retry witness") = Some(MemoryGetRetryObservation {
             request: context.request_id(),
             first_elapsed,
@@ -16049,6 +16076,7 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
             let app = MemoryGetRetryApp {
                 app: application(handle, runtime),
                 observation: Arc::clone(&observation),
+                parallel: None,
             };
             let (status, response) = handle.rt.block_on(async {
                 let (address, server) = start_mcp(app, false).await;
@@ -16097,6 +16125,113 @@ fn read_quota_memory_get_same_internal_key_keeps_its_original_charge() {
             }
         });
     }
+}
+
+#[test]
+fn read_quota_memory_get_parallel_internal_key_charges_once() {
+    with_read_quota(
+        "memory.get concurrent same server key",
+        2,
+        |handle, bearer| {
+            operation_receipt_fixture::seed_receipt_lease_plan(handle, 2);
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let runtime = handle
+                .rt
+                .block_on(handle.fresh_runtime())
+                .expect("Gateway runtime");
+            let observation = Arc::new(std::sync::Mutex::new(None));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let open = Arc::new(tokio::sync::Notify::new());
+            let app = MemoryGetRetryApp {
+                app: application(handle, runtime),
+                observation: Arc::clone(&observation),
+                parallel: Some(ParallelMemoryGetGate {
+                    request: tx,
+                    open: Arc::clone(&open),
+                }),
+            };
+            let mut owner = handle.owner_client().expect("fixture request lock holder");
+            let tenant = handle.tenant_id;
+            let ((status, response), (request, blocker, waiters)) = handle.rt.block_on(async {
+                let (address, server) = start_mcp(app, false).await;
+                let headers = tool_call_headers("memory", bearer);
+                let body = rpc(
+                    1,
+                    "tools/call",
+                    call_params("memory", json!({"action":"get", "memory_id":memory})),
+                );
+                let result = tokio::join!(raw_request(address, &headers, &body), async {
+                    let request = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                        .await
+                        .expect("Gateway dispatched the request")
+                        .expect("server request ID");
+                    let (barrier, blocker) = tokio::task::block_in_place(|| {
+                        let mut barrier = owner.transaction().expect("request lock transaction");
+                        let blocker: i32 = barrier
+                            .query_one(
+                                "SELECT pg_backend_pid(), pg_advisory_xact_lock(
+                            hashtextextended('quota-request:' || $1::uuid || ':' || $2::uuid, 0))",
+                                &[&tenant, &request],
+                            )
+                            .expect("hold the 0357 request lock")
+                            .get(0);
+                        (barrier, blocker)
+                    });
+                    open.notify_one();
+                    let waiters = observe_gateway_quota_wait(
+                        &mut handle.admin,
+                        blocker,
+                        "read_memory_get_slot(",
+                    )
+                    .await;
+                    tokio::task::block_in_place(|| {
+                        barrier.rollback().expect("release fixture lock")
+                    });
+                    (request, blocker, waiters)
+                });
+                stop_server(server)
+                    .await
+                    .expect("stop concurrent retry server");
+                result
+            });
+            println!(
+                "parallel memory.get overlap: tenant={tenant} request={request} blocker={blocker} waiters={waiters:?} HTTP={status}"
+            );
+            assert_eq!(
+                waiters.len(),
+                2,
+                "both Gateway sessions must overlap on one request lock"
+            );
+            assert_eq!(status, 200, "{response}");
+            assert_memory_response(&response, memory, 5);
+            let observed = observation
+                .lock()
+                .expect("retry witness")
+                .take()
+                .expect("two outcomes");
+            assert_eq!(observed.request, request);
+            assert_eq!(observed.retry, Err(ErrorCode::Conflict));
+            assert_memory_get_charge(handle, Some(request), "CONSUMED", Some("OK"), 1);
+            assert_parallel_get_totals(handle, request);
+            assert_eq!(read_window_counts(handle), (2, 0));
+        },
+    );
+}
+
+fn assert_parallel_get_totals(handle: &mut Handle, request: Uuid) {
+    let row = handle.admin.query_one(
+        "SELECT
+          (SELECT result FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2
+            AND resource_id='memory.get' AND action='MCP_REQUEST_DENIED'),
+          (SELECT count(*) FROM control.memory_get_lease_slots WHERE tenant_id=$1),
+          (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation='memory.get'),
+          (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND operation='memory.get')",
+        &[&handle.tenant_id, &request.to_string()],
+    ).expect("read the same-key refusal and single-tenant quota totals");
+    assert_eq!(row.get::<_, &str>(0), "CONFLICT");
+    let totals = [row.get::<_, i64>(1), row.get(2), row.get(3)];
+    assert_eq!(totals, [1, 1, 0]);
+    println!("parallel memory.get totals: request={request} slots/journal/legacy={totals:?}");
 }
 
 fn expire_memory_get_lease(handle: &mut Handle, charge: &MemoryGetCharge) {
@@ -16190,6 +16325,7 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
                         ContextBudget::new(2_048, 1_024).expect("trusted budget"),
                     ),
                     observation: Arc::clone(&observation),
+                    parallel: None,
                 };
                 let (address, server) = start_mcp(app, false).await;
                 let body = rpc(
@@ -30611,7 +30747,12 @@ fn memory_get_two_gateway_processes_share_the_last_quota_slot() {
                 raw_request(left.address, &headers[0], &bodies[0]),
                 raw_request(right.address, &headers[1], &bodies[1]),
                 async {
-                    let waiters = observe_dual_gateway_quota_wait(&mut handle.admin, blocker).await;
+                    let waiters = observe_gateway_quota_wait(
+                        &mut handle.admin,
+                        blocker,
+                        "claim_quota_lease(",
+                    )
+                    .await;
                     tokio::task::block_in_place(|| {
                         barrier.rollback().expect("release fixture lock")
                     });
@@ -30827,7 +30968,11 @@ fn assert_cross_process_release_audits(
     [before, after, allowed]
 }
 
-async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: i32) -> Vec<i32> {
+async fn observe_gateway_quota_wait(
+    owner: &mut postgres::Client,
+    blocker: i32,
+    statement: &str,
+) -> Vec<i32> {
     let deadline = Instant::now() + Duration::from_millis(1_400);
     loop {
         let waiters = tokio::task::block_in_place(|| {
@@ -30838,12 +30983,11 @@ async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: 
                  JOIN pg_stat_activity a ON a.pid=waiting.pid
                  WHERE held.pid=$1 AND held.granted AND held.locktype='advisory'
                    AND NOT waiting.granted AND a.usename='role_gateway'
-                   AND a.query LIKE $2
+                   AND strpos(a.query,$2)>0
                  ORDER BY a.pid",
-                    // dep-map: allow table-undeclared — this parameter only matches pg_stat_activity text
-                    &[&blocker, &"%control.claim_quota_lease%"],
+                    &[&blocker, &statement],
                 )
-                .expect("observe both PostgreSQL backends queued on this fixture window")
+                .expect("observe both PostgreSQL backends queued on the fixture advisory lock")
                 .into_iter()
                 .map(|r| r.get::<_, i32>(0))
                 .collect::<Vec<_>>()
