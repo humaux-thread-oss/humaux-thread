@@ -3486,6 +3486,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
+- reads `private.memory_text_v`
 - reads `projection.card_profile_policies`
 - reads `projection.embedding_fingerprints`
 - reads `projection.memory_vectors`
@@ -5981,6 +5982,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
+- reads `private.memory_text_v`
 - reads `projection.card_profile_policies`
 - reads `projection.embedding_fingerprints`
 - reads `projection.memory_vectors`
@@ -12428,6 +12430,7 @@ read by:
 - (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::restore_erasure`
@@ -13889,6 +13892,7 @@ executed by:
 
 ### `private.memory_text_v`
 read by:
+- (no process): `adapters::tests::projection_worker`
 - process(cargo-xtask): `adapters::memory_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -13896,11 +13900,13 @@ read by:
 - process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::memory_repo`
+- process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::memory_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::memory_repo`
+- process(humaux-retrieval-worker): `adapters::projection_worker`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
@@ -14889,6 +14895,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14918,6 +14925,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:
@@ -15259,6 +15267,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::projection_worker`
 - process(cargo-xtask): `adapters::context_repo`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::context_repo`
@@ -16669,6 +16678,7 @@ executed by:
 - `adapters::tests::plan_catalog`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_lag`
+- `adapters::tests::projection_worker`
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
 - `adapters::tests::quota_leases`
@@ -19387,6 +19397,13 @@ why: sha256 digests for hashes, fingerprints and scope_hash
 
 modules naming it:
 - `contracts::config_registry`
+
+### humaux-contracts → `syn` (dev)
+why: inspect Rust duration expressions in the G-M13-5 literal guard
+
+modules naming it:
+- `contracts::tests::freshness`
+- `tests`
 
 ### humaux-domain → `uuid` (normal)
 why: UUID ids (v7) and parsing

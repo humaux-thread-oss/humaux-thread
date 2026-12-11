@@ -49,7 +49,11 @@ impl BillingWebhookInbox for PostgresBillingWebhookInbox {
         event_type: &str,
         payload: &Value,
     ) -> Result<(), ErrorCode> {
-        inbox_insert(&self.0, provider, event_id, event_type, None, None, payload).await?;
+        let object_id = payload["object"]["id"].as_str();
+        inbox_insert(
+            &self.0, provider, event_id, event_type, None, object_id, payload,
+        )
+        .await?;
         Ok(())
     }
 }
