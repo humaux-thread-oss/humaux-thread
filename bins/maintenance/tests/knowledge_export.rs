@@ -38,7 +38,41 @@ WITH tenants AS (
     INSERT INTO private.conversations(tenant_id) SELECT tenant_id FROM tenants RETURNING tenant_id, conversation_id
 )
 INSERT INTO private.messages(tenant_id, conversation_id) SELECT tenant_id, conversation_id FROM conversations;
+
+WITH domains AS (
+    INSERT INTO control.private_reasoning_domains(tenant_id, name)
+    SELECT tenant_id, 'issue-8' FROM control.tenants WHERE name IN ('synthetic-a', 'synthetic-b')
+    RETURNING tenant_id, reasoning_domain_id
+), sources AS (
+    INSERT INTO private.evidence_objects(tenant_id, evidence_kind, payload_sha256, data_class,
+        origin_class, visibility_class, reasoning_domain_id)
+    SELECT tenant_id, 'EVENT', sha256(tenant_id::text::bytea), 'INTERNAL',
+        'DirectUserInput', 'TENANT_SHARED', reasoning_domain_id
+    FROM domains RETURNING tenant_id, evidence_id, payload_sha256
+), runs AS (
+    INSERT INTO private.processing_runs(tenant_id, evidence_id, processor_kind,
+        processor_version, model_provider, model_id, model_revision, prompt_version, prompt_hash,
+        parser_version, evidence_payload_sha256, source_hash, context_snapshot_seq, output_digest)
+    SELECT tenant_id, evidence_id, 'distill', '1', 'synthetic', 'synthetic', '1', '1', 'issue-8',
+        '1', ARRAY[payload_sha256], sha256(evidence_id::text::bytea), 71,
+        sha256(('output-' || evidence_id::text)::bytea)
+    FROM sources RETURNING tenant_id, evidence_id, processing_run_id
+)
+INSERT INTO private.observations(tenant_id, evidence_id, processing_run_id, processor, model, content)
+SELECT tenant_id, evidence_id, processing_run_id, 'distill', 'synthetic', '{"fixture":"issue-8"}' FROM runs;
 SQL
+cat > "$root/issue8.sql" <<'SQL'
+SELECT t.name, o.observation_id, o.processing_run_id, o.evidence_id,
+       encode(p.source_hash, 'hex'), encode(p.output_digest, 'hex'),
+       p.context_snapshot_seq, encode(e.payload_sha256, 'hex'), o.content
+FROM private.observations o
+JOIN private.processing_runs p USING (processing_run_id, tenant_id, evidence_id)
+JOIN private.evidence_objects e USING (tenant_id, evidence_id)
+JOIN control.tenants t USING (tenant_id)
+WHERE o.content->>'fixture' = 'issue-8' ORDER BY t.name;
+SQL
+psql -XAtv ON_ERROR_STOP=1 -f "$root/issue8.sql" > "$root/issue8-source"
+test "$(wc -l < "$root/issue8-source")" -eq 2
 assert_no_current() {
     bash -ec 'test ! -e "$1"; test ! -L "$1"' bash "$root/output/current"
 }
@@ -91,8 +125,38 @@ printf '%s\n' original-marker > "$root/expected-marker"
 printf 'previous\0' > "$root/expected-pointer"
 cp "$root/expected-marker" "$root/output/previous/VERIFIED"
 ln -s previous "$root/output/current"
-/maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/current-result"
+real_restore=$(command -v pg_restore)
+mkdir "$root/issue8"
+cat > "$root/issue8/pg_restore" <<SH
+#!/bin/bash
+set -e
+"$real_restore" "\$@"
+case " \$* " in
+    *" --data-only "*)
+        test "\$PGDATABASE" = humaux_thread_ci_candidate
+        psql -XAtv ON_ERROR_STOP=1 -f "$root/issue8.sql" > "$root/issue8-scratch"
+        cmp -s "$root/issue8-source" "$root/issue8-scratch"
+        echo 'DR issue-8: 2 tenants, matching Evidence, run, observation and provenance' >&2
+        if [ "\${ISSUE_8_REMOVE_PARENT:-}" = 1 ]; then
+            psql -Xv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE private.processing_runs SET processing_run_id = 'dddddddd-0000-4000-8000-000000000002'
+WHERE processing_run_id = (SELECT processing_run_id FROM private.processing_runs ORDER BY processing_run_id LIMIT 1);
+COMMIT;
+SELECT 1 / (count(*) = 2)::int FROM private.processing_runs;
+SELECT 1 / (count(*) = 2)::int FROM private.observations;
+SQL
+            echo 'DR issue-8: original parent identity removed; table counts still 2 and 2' >&2
+        fi
+        ;;
+esac
+SH
+chmod +x "$root/issue8/pg_restore"
+PATH="$root/issue8:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/current-result"
 grep -q '"outcome":"SCRATCH_CHECKED"' "$root/current-result"
+test "$(wc -l < "$root/issue8-scratch")" -eq 2
+echo 'DR issue-8: SCRATCH_CHECKED after restoring both tenants and comparing provenance'
 manifests=$(find "$root/output" -name manifest.json | sort)
 test "$(find "$root/output" -name manifest.json | wc -l)" -eq 2
 assert_previous
@@ -189,6 +253,14 @@ fi
 cat "$root/orphan-out"
 grep -q 'scratch orphan violates messages_conversation_id_fkey' "$root/orphan-out"
 assert_previous
+if ISSUE_8_REMOVE_PARENT=1 PATH="$root/issue8:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/issue8-orphan-out" 2>&1; then
+    echo 'DR issue-8: missing processing_runs parent accepted' >&2
+    exit 1
+fi
+cat "$root/issue8-orphan-out"
+grep -q 'scratch orphan violates observations_processing_run_id_fkey' "$root/issue8-orphan-out"
+assert_previous
+echo 'DR issue-8: constraint refused missing parent; prior current and VERIFIED preserved'
 psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01a IS NULL"
 if /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/guard-out" 2>&1; then
     exit 1
@@ -1656,6 +1728,15 @@ fn exports_consistent_knowledge_without_publishing() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    for line in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| {
+            line.starts_with("DR issue-8:")
+                || line.contains("scratch orphan violates observations_processing_run_id_fkey")
+        })
+    {
+        println!("{line}");
+    }
 }
 
 const IDENTITY_CUTOVER: &str = r#"
