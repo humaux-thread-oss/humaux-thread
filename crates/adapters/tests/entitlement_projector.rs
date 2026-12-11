@@ -609,3 +609,27 @@ fn onboarding_grants_the_plan_and_the_projector_stores_its_terms() {
         },
     );
 }
+
+#[test]
+fn forward_bmo_approval_acl() {
+    run_db_fixture::<ProjectorFixture, _>("forward_bmo_approval_acl", |mut h| {
+        let approval = "control.approve_forward_bmo_plan(uuid,uuid,text,integer,timestamptz,timestamptz,text,text,text,text,text)";
+        let consumption = "control.consume_forward_bmo_plan(uuid,uuid)";
+        for (role, can_approve, can_consume) in [
+            ("role_migration_owner", true, true),
+            ("role_maintenance", false, true),
+            ("role_gateway", false, false),
+            ("role_admin", false, false),
+        ] {
+            let privileges = h
+                .admin
+                .query_one(
+                    "SELECT has_function_privilege($1, $2, 'EXECUTE'),                             has_function_privilege($1, $3, 'EXECUTE')",
+                    &[&role, &approval, &consumption],
+                )
+                .expect("owner approval and restricted consumption doors");
+            assert_eq!(privileges.get::<_, bool>(0), can_approve, "{role}");
+            assert_eq!(privileges.get::<_, bool>(1), can_consume, "{role}");
+        }
+    });
+}
