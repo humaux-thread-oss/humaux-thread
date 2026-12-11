@@ -13628,6 +13628,7 @@ grants (runtime roles):
 - role_migration_owner: TRUNCATE
 - role_migration_owner: UPDATE
 - role_private_worker: SELECT
+- role_retrieval_worker: SELECT(event_id,payload)
 
 foreign keys (outgoing):
 - fk: event_id -> private.evidence_objects (NOT NULL)
@@ -13636,6 +13637,7 @@ read by:
 - (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::restore_erasure`
@@ -15952,8 +15954,10 @@ grants (runtime roles):
 - role_migration_owner: TRUNCATE
 - role_migration_owner: UPDATE
 - role_private_worker: SELECT
+- role_retrieval_worker: SELECT
 
 read by:
+- (no process): `adapters::tests::projection_worker`
 - process(cargo-xtask): `adapters::memory_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -15961,11 +15965,13 @@ read by:
 - process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::memory_repo`
+- process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::memory_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::memory_repo`
+- process(humaux-retrieval-worker): `adapters::projection_worker`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
@@ -18166,6 +18172,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -18218,6 +18225,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:
@@ -18801,6 +18809,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::projection_worker`
 - process(cargo-xtask): `adapters::context_repo`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::context_repo`

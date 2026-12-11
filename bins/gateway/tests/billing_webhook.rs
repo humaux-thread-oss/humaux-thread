@@ -198,14 +198,15 @@ fn body(h: &Handle) -> String {
 #[test]
 fn g_m04_10_valid_and_replay() {
     run_db_fixture::<Fixture, _>("G-M04-10 valid/replay", |mut h| {
-        let body = body(&h);
+        let body = json!({"id":h.id,"eventType":"paid","object":{"id":"sub_first"}}).to_string();
         let header = format!("creem-signature: {}\r\n", signature(&body));
         assert_eq!(h.rt.block_on(http(h.address, "creem", &body, &header)), 200);
         assert_eq!(
             rows(&mut h),
             vec![serde_json::from_str::<Value>(&body).unwrap()]
         );
-        let replay = body.replace("paid", "refunded");
+        let replay =
+            json!({"id":h.id,"eventType":"refunded","object":{"id":"sub_second"}}).to_string();
         let header = format!("creem-signature: {}\r\n", signature(&replay));
         assert_eq!(
             h.rt.block_on(http(h.address, "creem", &replay, &header)),
@@ -215,6 +216,12 @@ fn g_m04_10_valid_and_replay() {
             rows(&mut h),
             vec![serde_json::from_str::<Value>(&body).unwrap()]
         );
+        let object_id: Option<String> = h
+            .admin
+            .query_one("SELECT object_id FROM control.billing_inbox", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(object_id.as_deref(), Some("sub_first"));
     });
 }
 
