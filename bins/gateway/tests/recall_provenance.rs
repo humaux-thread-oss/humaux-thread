@@ -691,7 +691,7 @@ fn m17_a5_tiny_uploads() {
                 )
                 .await;
                 assert_eq!(put_upload(address, bearer, &session, 0, &bytes).await, 204);
-                let digest = Sha256::digest(&bytes).into();
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
                 let (code, _) = commit_upload(address, bearer, &session, &digest).await;
                 assert_eq!(code, 200);
                 sessions.push((name, session, bytes, digest));
