@@ -185,6 +185,21 @@ impl Env {
     /// Returns `(stream_seq, evidence_id)`.
     fn ticket(&mut self, tenant: Uuid, scope: Uuid) -> (i64, Uuid) {
         let content = format!("card27 claim fixture {}", Uuid::new_v4());
+        self.ticket_with_payload(
+            tenant,
+            scope,
+            &content,
+            serde_json::json!({ "content": content }),
+        )
+    }
+
+    fn ticket_with_payload(
+        &mut self,
+        tenant: Uuid,
+        scope: Uuid,
+        content: &str,
+        event_payload: serde_json::Value,
+    ) -> (i64, Uuid) {
         let cmd = RememberCommand {
             tenant_id: tenant,
             authorization_user_id: None,
@@ -207,7 +222,7 @@ impl Env {
             reasoning_domain_id: self.domains[&tenant],
             occurred_at: None,
             event_kind: "MANUAL_NOTE".to_owned(),
-            event_payload: serde_json::json!({ "content": content }),
+            event_payload,
             subjects: humaux_domain::subject::SubjectDeclaration::default(),
             affects: Vec::new(),
             mood_half_life: None,
@@ -1611,8 +1626,8 @@ struct SealWatch {
 fn g79_ticket(env: &mut Env) -> (Uuid, Uuid, i64) {
     let t = env.tenant(true);
     let scope = Uuid::new_v4();
-    let (seq, evidence) = env.ticket(t, scope);
     let body = prose(NOTE_CHUNKS_V1_WINDOW + NOTE_CHUNKS_V1_STRIDE * (G79_CHUNKS - 1));
+    let (seq, evidence) = env.ticket_with_payload(t, scope, &body, serde_json::json!(body));
     assert_eq!(chunk_count(body.chars().count()), G79_CHUNKS);
     attach_note(env, t, evidence, "g79 note", &body);
     env.admin
