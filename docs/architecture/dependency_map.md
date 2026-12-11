@@ -14602,10 +14602,12 @@ executed by:
 read by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
 
 written by:
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
 
 executed by:
@@ -16447,6 +16449,7 @@ executed by:
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 - `testkit::tests::metrics::retrieval_completeness_total`
+- `worker::tests::sandbox`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::migration_rehearsal`
@@ -16617,6 +16620,7 @@ executed by:
 - `public-pool::tests::public_trust`
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::router_rls_integration`
+- `worker::tests::sandbox`
 
 ### `PostgreSQL(role_maintenance)`
 - `adapters::billing_processor_repo`
@@ -16936,6 +16940,9 @@ executed by:
 
 ### `fs(statvfs of the DR paths)`
 - `maintenance::serve`
+
+### `fs(upload fixture)`
+- `worker::tests::sandbox`
 
 ### `subprocess(bash)`
 - `xtask::tests::experiment_workflow`
@@ -22435,13 +22442,81 @@ modules naming it:
 why: Pinned Gitleaks report format
 
 modules naming it:
+- `tests`
 - `worker::scan`
+- `worker::tests::sandbox`
 
 ### humaux-worker → `sha2` (normal)
-why: Verify the opened Gitleaks executable against release.lock
+why: Verify the opened Gitleaks executable and the CI uploaded bytes
 
 modules naming it:
+- `tests`
 - `worker::scan`
+- `worker::tests::sandbox`
+
+### humaux-worker → `humaux-adapters` (dev)
+why: use the real temporary object and upload adapters in the native image test
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `humaux-application` (dev)
+why: construct the normal upload request
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `humaux-domain` (dev)
+why: shared role-bound upload fixture
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `humaux-testkit` (dev)
+why: shared disposable upload fixture
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `postgres` (dev)
+why: shared fixture and persisted upload readback in the native upload fixture and its test
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `sqlx` (dev)
+why: shared fixture and normal upload-port pool binding in the native upload fixture and its test
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `tokio` (dev)
+why: shared fixture runtime in the native upload fixture and its test
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
+
+### humaux-worker → `serde_json` (dev)
+why: shared fixture synthetic state in the native upload fixture and its test
+
+modules naming it:
+- `tests`
+- `worker::scan`
+- `worker::tests::sandbox`
+
+### humaux-worker → `tempfile` (dev)
+why: isolated temporary upload root
+
+modules naming it:
+- `tests`
+- `worker::tests::sandbox`
 
 ### xtask → `toml` (normal)
 why: parse migration manifests and dep-map header lists
@@ -23420,12 +23495,14 @@ default run:
 - subprocess
 
 ### `bins/worker/tests/sandbox.rs`
-db-bound (default run): no
+db-bound (default run): yes
 
 services (computed):
+- PostgreSQL
 - subprocess
 
 default run:
+- PostgreSQL
 - subprocess
 
 ### `bins/worker/tests/scan.rs`
