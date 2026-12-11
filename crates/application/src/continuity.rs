@@ -1065,7 +1065,6 @@ mod w2_tests {
 
     #[test]
     fn facet_completeness_mixed_names_missing_in_closed_set_order() {
-        let n = required_count();
         let slots = ContinuityFacetKind::ALL
             .into_iter()
             .rev()
@@ -1077,15 +1076,14 @@ mod w2_tests {
                 _ => Some((kind, ContinuityStatus::Current)),
             })
             .collect::<Slots>();
-        // Both inputs are reversed, and the missing Goal is required twice.
         let mut required: Vec<_> = ContinuityFacetKind::ALL.into_iter().rev().collect();
         required.push(ContinuityFacetKind::Goal);
         assert_eq!(
             facet_completeness(&slots, &required),
             FacetCompleteness {
                 class: CompletenessClass::CannotEstablish,
-                covered: n - 4,
-                required: n,
+                covered: required_count() - 4,
+                required: required_count(),
                 missing: vec![
                     ContinuityFacetKind::Goal,
                     ContinuityFacetKind::Decisions,
