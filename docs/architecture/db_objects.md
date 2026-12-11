@@ -367,6 +367,39 @@ written by:
 executed by:
 - (no process): `public-pool::policy`
 
+### `control.approve_forward_bmo_plan`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::entitlement_projector`
+
+### `control.assert_forward_bmo_window`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.assert_quota_lease_scope`
 - kind: function
 - owner: role_migration_owner
@@ -572,6 +605,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::candidates`
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
@@ -967,6 +1001,36 @@ executed by:
 - process(humaux-private-worker): `adapters::meter`
 - process(humaux-retrieval-worker): `adapters::meter`
 
+### `control.bmo_forward_approvals`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: plan_version_id -> control.plan_versions (NOT NULL)
+- fk: tenant_id -> control.tenants (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::entitlement_projector`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.bootstrap_contribution_deidentify_shadow`
 - kind: function
 - owner: role_migration_owner
@@ -1152,6 +1216,26 @@ written by:
 - process(humaux-retrieval-worker): `adapters::confirm_token_repo`
 
 executed by:
+
+### `control.consume_forward_bmo_plan`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::entitlement_projector`
+- process(cargo-xtask): `adapters::provisioning`
+- process(humaux-maintenance): `adapters::provisioning`
 
 ### `control.contribution_authorized`
 - kind: function (SECURITY DEFINER)
@@ -1970,6 +2054,7 @@ grants (runtime roles):
 - role_migration_owner: UPDATE
 
 foreign keys (outgoing):
+- fk: bmo_forward_approval_id -> control.bmo_forward_approvals (NULL)
 - fk: bmo_plan_version_id -> control.plan_versions (NULL)
 - fk: created_by -> control.users (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
@@ -2057,6 +2142,7 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
+- fk: bmo_forward_approval_id -> control.bmo_forward_approvals (NULL)
 - fk: bmo_plan_version_id -> control.plan_versions (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
 
@@ -3999,6 +4085,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::entitlement_projector`
 
 ### `control.plan_versions`
 - kind: table
@@ -4302,6 +4389,22 @@ written by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
 - process(cargo-xtask): `xtask::e2e_seed`
+
+executed by:
+
+### `control.project_forward_bmo_approval`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 
@@ -4745,6 +4848,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
@@ -5952,6 +6056,22 @@ written by:
 
 executed by:
 
+### `control.require_forward_bmo_projection`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0358_forward_bmo_plan_issuance
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `control.require_memory_get_lease_hold`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -6250,6 +6370,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::meter`
 - process(humaux-gateway): `adapters::meter`
 - process(humaux-maintenance): `adapters::meter`
@@ -7116,6 +7237,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`

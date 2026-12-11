@@ -378,6 +378,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.tenant_placements`
 - executes `control.audit_event_insert`
+- executes `control.consume_forward_bmo_plan`
 - executes `control.ensure_admission_tier`
 - executes `control.ensure_user`
 - executes `control.issue_api_key`
@@ -832,6 +833,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.billing_customers`
 - reads `control.billing_inbox`
 - reads `control.billing_payments`
+- reads `control.bmo_forward_approvals`
 - reads `control.confirm_tokens`
 - reads `control.contribution_confirmations`
 - reads `control.contribution_notice_events`
@@ -3514,6 +3516,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.tenant_placements`
 - executes `control.audit_event_insert`
+- executes `control.consume_forward_bmo_plan`
 - executes `control.ensure_admission_tier`
 - executes `control.ensure_user`
 - executes `control.issue_api_key`
@@ -4152,6 +4155,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.billing_customers`
 - reads `control.billing_inbox`
 - reads `control.billing_payments`
+- reads `control.bmo_forward_approvals`
 - reads `control.confirm_tokens`
 - reads `control.contribution_confirmations`
 - reads `control.contribution_notice_events`
@@ -6681,6 +6685,14 @@ written by:
 executed by:
 - (no process): `public-pool::policy`
 
+### `control.approve_forward_bmo_plan`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::entitlement_projector`
+
 ### `control.assert_reasoning_route_shadow_receipts`
 read by:
 
@@ -6764,6 +6776,7 @@ executed by:
 ### `control.audit_events`
 read by:
 - (no process): `adapters::tests::candidates`
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
@@ -6941,6 +6954,16 @@ executed by:
 - process(humaux-private-worker): `adapters::meter`
 - process(humaux-retrieval-worker): `adapters::meter`
 
+### `control.bmo_forward_approvals`
+read by:
+- (no process): `adapters::tests::entitlement_projector`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.bootstrap_contribution_deidentify_shadow`
 read by:
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
@@ -7030,6 +7053,16 @@ written by:
 - process(humaux-retrieval-worker): `adapters::confirm_token_repo`
 
 executed by:
+
+### `control.consume_forward_bmo_plan`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::entitlement_projector`
+- process(cargo-xtask): `adapters::provisioning`
+- process(humaux-maintenance): `adapters::provisioning`
 
 ### `control.contribution_authorized`
 read by:
@@ -8279,6 +8312,14 @@ written by:
 
 executed by:
 
+### `control.pin_lease_plan`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::entitlement_projector`
+
 ### `control.plan_versions`
 read by:
 - (no process): `adapters::tests::facet_contract`
@@ -8618,6 +8659,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
@@ -9130,6 +9172,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::meter`
 - process(humaux-gateway): `adapters::meter`
 - process(humaux-maintenance): `adapters::meter`
@@ -9578,6 +9621,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::entitlement_projector`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -16474,6 +16518,7 @@ executed by:
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
+- `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::evidence_sources`
 - `adapters::tests::evidence_sources_dedupe`
@@ -16667,6 +16712,7 @@ executed by:
 ### `PostgreSQL(role_migration_owner)`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
+- `adapters::tests::entitlement_projector`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::phase9_independence_attestation`
