@@ -646,7 +646,7 @@ fn approve_forward(
     window: &(String, String),
 ) -> Result<bool, postgres::Error> {
     let mut txn = db.transaction()?;
-    // dep: PostgreSQL(owner) — enter the owner-only approval door within the synthetic transaction
+    // dep: PostgreSQL(role_migration_owner) — enter the owner-only approval door within the synthetic transaction
     txn.batch_execute("SET LOCAL ROLE role_migration_owner")?;
     txn.execute(
         "SELECT set_config('humaux.tenant_id', $1, true)",
