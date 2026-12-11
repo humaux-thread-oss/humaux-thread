@@ -7407,6 +7407,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::billing_doors`
 - (no process): `adapters::tests::billing_slot_handover`
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
@@ -7811,6 +7812,7 @@ executed by:
 ### `control.memory_get_lease_slots`
 read by:
 - (no process): `adapters::tests::operation_receipts`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
