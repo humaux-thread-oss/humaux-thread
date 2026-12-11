@@ -14746,6 +14746,7 @@ executed by:
 ### `projection.memory_vectors`
 read by:
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::measure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
