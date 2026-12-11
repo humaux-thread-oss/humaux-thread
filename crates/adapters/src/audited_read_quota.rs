@@ -69,7 +69,7 @@ impl<'a> PostgresReadQuota<'a> {
         };
         // A retry for an existing hold must not take a slot released for another request.
         if self
-            .read_back(auth, identity, None, request.timeout)
+            .read_back(auth, identity, None, deadline)
             .await?
             .is_some()
         {
@@ -89,7 +89,7 @@ impl<'a> PostgresReadQuota<'a> {
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
         if !matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
             let status = self
-                .read_back(auth, hold.identity(), Some(hold.binding), request.timeout)
+                .read_back(auth, hold.identity(), Some(hold.binding), deadline)
                 .await?;
             if !matches!(status, Some(s) if s.state == MemoryGetLeaseState::Held) {
                 return Err(ErrorCode::DependencyUnavailable);
@@ -140,9 +140,12 @@ impl<'a> PostgresReadQuota<'a> {
         auth: &AuthorizationScope,
         identity: OperationIdentity<'_>,
         expected: Option<BindingSlot>,
-        duration: Duration,
+        deadline: Instant,
     ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
-        timeout(duration, async {
+        if Instant::now() >= deadline {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        timeout_at(deadline, async {
             // dep: PostgreSQL(role_gateway) — a fresh transaction waits for the original request decision.
             let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
             quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0))
@@ -181,7 +184,7 @@ impl<'a> PostgresReadQuota<'a> {
             return Ok(true);
         }
         let status = self
-            .read_back(auth, hold.identity(), Some(hold.binding), duration)
+            .read_back(auth, hold.identity(), Some(hold.binding), deadline)
             .await;
         match status {
             Ok(Some(status))
