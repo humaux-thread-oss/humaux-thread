@@ -173,31 +173,32 @@ impl<'a> PostgresReadQuota<'a> {
             return Err(ErrorCode::Conflict);
         }
         let deadline = Instant::now() + duration;
-        let (txn, decision) = timeout_at(
+        let (txn, decision, reusable_on_commit) = timeout_at(
             deadline,
             self.prepare_settlement(auth, hold, consume, audit, finish_now),
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
-        let acknowledged = matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(())));
-        if consume && acknowledged {
-            return Ok(true);
-        }
-        let status = self
-            .read_back(auth, hold.identity(), Some(hold.binding), deadline)
+        let reusable = if matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
+            reusable_on_commit
+        } else {
+            self.read_back(auth, hold.identity(), Some(hold.binding), deadline)
+                .await
+                .ok()
+                .flatten()
+                .filter(|status| status.state == decision.state && status.event == decision.event)
+                .ok_or(ErrorCode::DependencyUnavailable)?
+                .reusable
+        };
+        if !consume && reusable {
+            // Cache publication is best-effort once the database release is proven.
+            let _ = timeout_at(
+                deadline,
+                meter::return_read_slot(auth, hold.binding, &hold.returned),
+            )
             .await;
-        match status {
-            Ok(Some(status))
-                if status.state == decision.state && status.event == decision.event =>
-            {
-                if !consume && status.reusable {
-                    meter::return_read_slot(auth, hold.binding, &hold.returned).await;
-                }
-                Ok(consume)
-            }
-            _ if acknowledged => Ok(false),
-            _ => Err(ErrorCode::DependencyUnavailable),
         }
+        Ok(consume)
     }
 
     async fn prepare_settlement(
@@ -207,7 +208,7 @@ impl<'a> PostgresReadQuota<'a> {
         consume: bool,
         audit: &AuditEvent,
         finish_now: bool,
-    ) -> Result<(Transaction<'_, Postgres>, ReadSlotDecision), ErrorCode> {
+    ) -> Result<(Transaction<'_, Postgres>, ReadSlotDecision, bool), ErrorCode> {
         // dep: PostgreSQL(role_gateway) — settlement, journal and quota audit must share one commit.
         let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
         quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
@@ -245,7 +246,7 @@ impl<'a> PostgresReadQuota<'a> {
         if finish_now {
             audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), audit).await?;
         }
-        if consume {
+        let reusable_on_commit = if consume {
             let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *txn)
                 .await
@@ -253,8 +254,18 @@ impl<'a> PostgresReadQuota<'a> {
             if now >= hold.binding.expires_at() {
                 return Err(ErrorCode::Conflict);
             }
-        }
-        Ok((txn, decision))
+            false
+        } else {
+            // Read the release proof in its own transaction before a late COMMIT acknowledgement.
+            read_slot_status(&mut txn, auth, hold.identity(), Some(hold.binding))
+                .await?
+                .is_some_and(|status| {
+                    status.reusable
+                        && status.state == decision.state
+                        && status.event == decision.event
+                })
+        };
+        Ok((txn, decision, reusable_on_commit))
     }
 }
 
