@@ -4,47 +4,60 @@ version = 1
 
 [[memory_type]]
 name = "FACT"
-aging_after_days = 365
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "PREFERENCE"
-aging_after_days = 180
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "DECISION"
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "REJECTION"
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "STATE"
 aging_after_days = 7
-stale_after_days = 30
+stale_after_days = 7
 
 [[memory_type]]
 name = "ISSUE"
 aging_after_days = 7
-stale_after_days = 30
+stale_after_days = 7
 
 [[memory_type]]
 name = "LESSON"
-aging_after_days = 90
-stale_after_days = 365
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "CONSTRAINT"
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "PROCEDURE"
-aging_after_days = 90
-stale_after_days = 365
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "OUTCOME"
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "REFERENCE"
-aging_after_days = 365
+aging_after_days = 7
+stale_after_days = 7
 
 [[memory_type]]
 name = "NOTE"
+aging_after_days = 7
+stale_after_days = 7
