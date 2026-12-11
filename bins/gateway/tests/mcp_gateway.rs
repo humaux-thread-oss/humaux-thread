@@ -1198,8 +1198,10 @@ impl CommitAckFault {
     fn statement(self) -> &'static [u8] {
         match self {
             Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
+            // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
             Self::ReadHold => b"FROM control.hold_memory_get_slot(",
             Self::ReadSettlement | Self::RejectedReadSettlement => {
+                // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
                 b"FROM control.finish_memory_get_slot("
             }
         }
@@ -1332,6 +1334,7 @@ async fn forward_client_to_postgres(
     witness: Arc<CommitAckWitness>,
     fault: CommitAckFault,
 ) -> Result<(), String> {
+    // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
     const READBACK: &[u8] = b"FROM control.read_memory_get_slot(";
     let statement = fault.statement();
     let keep = statement.len().max(READBACK.len()) - 1;
