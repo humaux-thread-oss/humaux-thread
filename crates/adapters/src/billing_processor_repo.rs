@@ -453,7 +453,7 @@ fn db_error_transient_sqlstates() {
             sqlx::error::ErrorKind::Other
         }
     }
-    for code in ["55P03", "57014", "40P01"] {
+    for code in ["55P03", "57014", "40P01", "25P04"] {
         assert_eq!(
             db_error(sqlx::Error::Database(Box::new(SqlState(code)))),
             ErrorCode::DependencyUnavailable,
