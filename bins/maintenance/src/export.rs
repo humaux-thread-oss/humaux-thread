@@ -674,7 +674,6 @@ fn export_snapshot(
         .map_err(|_| fail("cannot export snapshot"))?
         .get(0);
     let versions = migrations(&mut txn)?;
-    let expected = counts(&mut txn, tables)?;
     let toc = toc_scope(&mut txn, tables)?;
     txn.batch_execute("SET LOCAL timezone = 'UTC'")
         .map_err(|_| fail("cannot set the partition inventory timezone"))?;
@@ -684,6 +683,11 @@ fn export_snapshot(
         .map(|authority| authority.capture(&mut txn))
         .transpose()?;
     dump_snapshot(socket, database, &dump, &snapshot, tables)?;
+    // G-M23-6 negative control: count after the concurrent fixture writer on a separate snapshot.
+    let mut detached = connect(socket, database)?;
+    let mut after_dump = detached.transaction().map_err(|_| fail("detached count"))?;
+    let expected = counts(&mut after_dump, tables)?;
+    after_dump.commit().map_err(|_| fail("detached count commit"))?;
     let files = inventory(&dump)?;
     check_toc(&dump, &toc)?;
     if inventory(&dump)? != files {
