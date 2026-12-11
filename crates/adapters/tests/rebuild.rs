@@ -1834,10 +1834,17 @@ fn equal_counts_do_not_prove_manifest_equality() {
             .expect("enable the chunk profile");
         assert_eq!(enabled, 1);
         let ws = h.workspace();
-        let evidence = h.evidence(ws, "c40d note");
-        let note = h.memory(evidence, "c40d note", TENANT_SHARED);
         let body: String = (0..300).map(|i| format!("w{i} ")).collect();
+        let evidence = h.evidence(ws, &body);
+        let note = h.memory(evidence, "c40d note", TENANT_SHARED);
         let mut txn = h.admin.transaction().expect("owner txn");
+        let changed = txn
+            .execute(
+                "UPDATE private.events SET payload = to_jsonb($2::text) WHERE event_id = $1",
+                &[&evidence, &body],
+            )
+            .expect("give the synthetic identity note its canonical Event body");
+        assert_eq!(changed, 1);
         txn.execute(
             "UPDATE private.memory_records SET content = $2 WHERE memory_id = $1",
             &[&note, &json!({ "title": "a long note", "key_claim": body })],
