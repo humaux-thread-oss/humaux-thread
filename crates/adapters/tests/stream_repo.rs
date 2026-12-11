@@ -473,11 +473,8 @@ fn advance_prefix_inconsistent_when_sum_identity_breaks() {
     );
 }
 
-/// Fault injection, identity side (b): `expected == max_stream_seq`. 101 rows exist and are
-/// all `DONE` (so side (a) holds: `done=101 == expected`), but one of them sits at seq 200
-/// instead of being contiguous — `MAX(stream_seq) = 200 != expected = 101`. Same "without the
-/// check this silently proceeds" logic as the sibling test above, isolating the other half of
-/// the identity.
+/// Keep the prefix at 99: with all rows DONE it would be 200, so the prefix bound
+/// would reject even if the adapter substituted the checkpoint for MAX(stream_seq).
 #[test]
 fn advance_prefix_inconsistent_when_max_seq_disagrees_with_expected() {
     run_db_fixture::<StreamFixture, _>(
@@ -485,21 +482,31 @@ fn advance_prefix_inconsistent_when_max_seq_disagrees_with_expected() {
         |mut handle| {
             let k = key(&handle);
             let now = SystemTime::now();
-            for seq in 1..=100i64 {
+            for seq in 1..=99i64 {
                 seed_log_row(&mut handle.admin, &k, seq, "DONE", now);
             }
+            seed_log_row(&mut handle.admin, &k, 100, "ISSUED", now);
             seed_log_row(&mut handle.admin, &k, 200, "DONE", now); // 101st row, out-of-range seq
             seed_checkpoint(&mut handle.admin, &k, 101);
 
-            let err = handle
-                .rt
-                .block_on(stream_repo::advance_prefix(
+            let other = key(&handle);
+            let advance = |stream: &StreamKey| {
+                handle.rt.block_on(stream_repo::advance_prefix(
                     &handle.retrieval,
-                    &k,
+                    stream,
                     ProcessorId(WORKER_A),
                 ))
+            };
+            // A second scope in the same tenant must see only its own ledger.
+            assert_eq!(advance(&other).expect("empty stream"), 0);
+            seed_checkpoint(&mut handle.admin, &other, 1);
+            seed_log_row(&mut handle.admin, &other, 1, "DONE", now);
+            assert_eq!(advance(&other).expect("dense stream"), 1);
+
+            let err = advance(&k)
                 .expect_err("done+gaps+pending==expected holds but max_stream_seq!=expected");
             assert!(matches!(err, AdvanceError::Inconsistent));
+            assert_eq!(attribution(&mut handle.admin, &k), None);
         },
     );
 }
