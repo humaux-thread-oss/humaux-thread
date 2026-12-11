@@ -142,13 +142,24 @@ fn summarize_freshness_worst_item_and_unknown_ordering() {
     for (items, expected) in [
         (vec![], Unknown),
         (vec![Fresh], Fresh),
+        (vec![Fresh, Unknown], Unknown),
+        (vec![Unknown, Fresh], Unknown),
         (vec![Fresh, Aging], Aging),
+        (vec![Aging, Fresh], Aging),
         (vec![Aging, Unknown], Unknown),
+        (vec![Unknown, Aging], Unknown),
         (vec![Unknown, Stale], Stale),
         (vec![Stale, Unknown], Stale),
         (vec![Fresh, Stale], Stale),
+        (vec![Stale, Fresh], Stale),
+        (vec![Aging, Stale], Stale),
+        (vec![Stale, Aging], Stale),
     ] {
-        assert_eq!(summarize_freshness(items), expected);
+        assert_eq!(
+            summarize_freshness(items.iter().copied()),
+            expected,
+            "{items:?}"
+        );
     }
 }
 
