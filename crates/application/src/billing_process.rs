@@ -9,7 +9,7 @@ use crate::billing::{
 };
 use async_trait::async_trait;
 use humaux_domain::{
-    billing::{BillingProviderId, InboxStatus, ObservedStatus, PaymentKind, SubscriptionState},
+    billing::{InboxStatus, ObservedStatus, PaymentKind, SubscriptionState},
     error::ErrorCode,
     ids::TenantId,
     plan::Currency,
@@ -171,7 +171,8 @@ pub trait BillingEffects: Send {
     /// Serialize authoritative observations until the claim commits.
     async fn lock_subscription(
         &mut self,
-        provider: BillingProviderId,
+        tenant: TenantId,
+        event: &VerifiedBillingEvent,
         reference: &str,
     ) -> Result<(), ErrorCode>;
     /// Append one verified payment movement, returning whether it is new.
@@ -252,7 +253,7 @@ async fn apply(
     effect.scope_tenant(tenant).await?;
     let reference = payload.subscription_ref(event)?;
     // §71.3: another event cannot fetch until this observation and its projection commit.
-    effect.lock_subscription(event.provider, reference).await?;
+    effect.lock_subscription(tenant, event, reference).await?;
     let fetched = provider
         .fetch_subscription(&ExternalSubscriptionRef(reference.into()))
         .await?;

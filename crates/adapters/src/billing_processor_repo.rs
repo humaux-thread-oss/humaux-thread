@@ -88,10 +88,12 @@ impl BillingEffects for PgBillingEffects<'_> {
 
     async fn lock_subscription(
         &mut self,
-        provider: BillingProviderId,
+        tenant: TenantId,
+        event: &VerifiedBillingEvent,
         reference: &str,
     ) -> Result<(), ErrorCode> {
-        lock_subscription(&mut self.0, provider, reference).await
+        acquire_billing_scope_in_txn(&mut self.0, tenant, event).await?;
+        lock_subscription(&mut self.0, event.provider, reference).await
     }
 
     async fn append_payment(
@@ -152,7 +154,7 @@ pub type Txn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 fn db_error(error: sqlx::Error) -> ErrorCode {
     match error {
         sqlx::Error::Database(ref db) => match db.code().as_deref() {
-            Some("55P03" | "57014" | "40P01") => ErrorCode::DependencyUnavailable,
+            Some("55P03" | "57014" | "40P01" | "25P04") => ErrorCode::DependencyUnavailable,
             Some("42501") => ErrorCode::Forbidden,
             Some("23505") => ErrorCode::Conflict,
             Some("22023" | "22P02" | "23502" | "23514") => ErrorCode::InvalidInput,
