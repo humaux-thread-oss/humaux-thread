@@ -1,10 +1,10 @@
 //! `worker::tests::sandbox` — A-7/A-8 controls through the real worker subcommand.
-//! Depends-on: crates=[ciborium, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, libc, png, postgres, serde_json, sha2, sqlx, tempfile, tokio];
+//! Depends-on: crates=[ciborium, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, libc, png, sha2, tempfile];
 //!   services=[fs(upload fixture), subprocess(docker), subprocess(humaux-worker), subprocess(sha256sum), subprocess(sudo),
 //!   PostgreSQL(owner) r=[private.upload_sessions] w=[private.upload_sessions], PostgreSQL(role_gateway)];
 //!   env=[CARGO_BIN_EXE_humaux-worker, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_REQUIRE_DOCKER, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, SANDBOX_SYNTHETIC];
 //!   modules=[adapters::document_repo, adapters::object_store, adapters::object_store::fs,
-//!   adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::document_upload, domain::identity]
+//!   adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::document_upload, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [all frames and environment values are synthetic]
 //! Spec: Baseline §4.3; ADR-0119 A-7/A-8
@@ -232,7 +232,8 @@ fn m17_uploaded_png_decodes_in_the_native_sandbox() {
             );
             assert_eq!([width, height], [2, 1]);
             println!(
-                "M17 PNG session={session} sha256={read_digest:x} decoded width={width} height={height}"
+                "M17 PNG session={session} sha256={:02x?} decoded width={width} height={height}",
+                read_digest.as_slice(),
             );
         },
     );
