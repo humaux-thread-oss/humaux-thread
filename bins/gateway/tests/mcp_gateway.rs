@@ -30310,6 +30310,7 @@ async fn observe_dual_gateway_quota_wait(owner: &mut postgres::Client, blocker: 
                    AND NOT waiting.granted AND a.usename='role_gateway'
                    AND a.query LIKE $2
                  ORDER BY a.pid",
+                    // dep-map: allow table-undeclared — this parameter only matches pg_stat_activity text
                     &[&blocker, &"%control.claim_quota_lease%"],
                 )
                 .expect("observe both PostgreSQL backends queued on this fixture window")
