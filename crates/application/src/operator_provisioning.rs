@@ -476,6 +476,16 @@ pub async fn onboard_tenant(
     port.onboard_tenant(request, mint, admin).await
 }
 
+/// Issues the Commercial owner-approved grant through the provisioning transaction.
+pub async fn issue_forward_bmo_plan(
+    port: &impl ProvisioningPort,
+    tenant: Uuid,
+    approval: Uuid,
+    admin: &AdminAction<'_>,
+) -> Result<bool> {
+    port.issue_forward_bmo_plan(tenant, approval, admin).await
+}
+
 /// Issues the key without passing its wire secret through persistence.
 pub async fn issue_api_key(
     port: &impl ProvisioningPort,
