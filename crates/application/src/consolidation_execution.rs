@@ -177,6 +177,8 @@ pub enum JobOutcome {
     Done,
     /// Release the job with backoff.
     Retry,
+    /// Block until the rejected credential has been replaced.
+    WaitingKey,
     /// Park an exhausted job.
     Dead,
 }
@@ -434,6 +436,8 @@ pub struct DispatchReport {
     /// spends the retry budget: a tenant onboarded before its binding is admitted must not lose
     /// its consolidation work to `DEAD` (ADR-0036 D5).
     pub not_ready: u32,
+    /// Jobs blocked on credential replacement, outside the automatic retry loop.
+    pub waiting_key: u32,
     /// Jobs parked DEAD after exhausting `max_attempts`.
     pub dead: u32,
     /// Jobs whose lease was already reclaimed by the time this worker tried to settle them —
@@ -537,11 +541,11 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
                 JobOutcome::Retry
             }
             Err(error) => {
-                let class = Some(match error {
+                let class = match error {
                     RunOnceError::Repo(error) => S::error_class(error),
                     RunOnceError::NotReady(_) => ErrorCode::DependencyUnavailable,
                     RunOnceError::Reasoning(error) => reasoning_class(error),
-                });
+                };
                 // The pass keeps going: one tenant's environmental failure must not stop the
                 // other tenants this cross-tenant pass claimed.
                 //
@@ -560,7 +564,13 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
                     job.tenant_id,
                     error_class_for_log(error)
                 );
-                retry_or_park(job.attempt >= config.max_attempts, &mut report, class)
+                if class == ErrorCode::WaitingKey {
+                    report.last_error.get_or_insert(class);
+                    report.waiting_key += 1;
+                    JobOutcome::WaitingKey
+                } else {
+                    retry_or_park(job.attempt >= config.max_attempts, &mut report, Some(class))
+                }
             }
         };
         if let Some(code) =

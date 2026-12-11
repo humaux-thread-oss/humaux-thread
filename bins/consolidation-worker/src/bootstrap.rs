@@ -303,7 +303,7 @@ async fn dispatch_mode(
         let report = dispatch_iteration(dispatch_pass(&pool, &bind_port, &config)).await;
         match report {
             Ok(report) => println!(
-                "humaux-consolidation-worker: dispatch pass claimed={} published={} no_output={} stale={} not_ready={} deferred={} dead={} lost_lease={}",
+                "humaux-consolidation-worker: dispatch pass claimed={} published={} no_output={} stale={} not_ready={} deferred={} dead={} lost_lease={} waiting_key={}",
                 report.claimed,
                 report.published,
                 report.no_output,
@@ -311,7 +311,8 @@ async fn dispatch_mode(
                 report.not_ready,
                 report.deferred,
                 report.dead,
-                report.lost_lease
+                report.lost_lease,
+                report.waiting_key
             ),
             // Resident mode: one failed pass (a DB blip) is logged and retried on the next poll;
             // `--run-once` surfaces it as the exit status.
