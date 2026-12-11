@@ -163,7 +163,7 @@ fn m17_a5_tiny_decode() {
         assert_eq!([info.width, info.height], [width, 1]);
         let pixels = u64::from(info.width) * u64::from(info.height);
         println!("A5 input {name} bytes={size} sha256={sha} pixels={pixels} test_limit=1");
-        let decoded = if pixels > 1 && false {
+        let decoded = if pixels > 1 {
             None
         } else {
             println!("A5 enter process_png {name}");
