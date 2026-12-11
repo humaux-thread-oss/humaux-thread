@@ -1261,6 +1261,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "sha2 0.11.0",
+ "syn 2.0.119",
  "toml",
 ]
 
