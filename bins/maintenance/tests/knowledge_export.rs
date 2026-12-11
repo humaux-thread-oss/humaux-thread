@@ -137,17 +137,20 @@ case " \$* " in
         psql -XAtv ON_ERROR_STOP=1 -f "$root/issue8.sql" > "$root/issue8-scratch"
         cmp -s "$root/issue8-source" "$root/issue8-scratch"
         echo 'DR issue-8: 2 tenants, matching Evidence, run, observation and provenance' >&2
-        if [ "\${ISSUE_8_REMOVE_PARENT:-}" = 1 ]; then
-            psql -Xv ON_ERROR_STOP=1 <<'SQL'
+        if [ -f "$root/issue8-replace-parent" ]; then
+            psql -XqAtv ON_ERROR_STOP=1 > "$root/issue8-mutation" <<'SQL'
 BEGIN;
 SET LOCAL session_replication_role = replica;
 UPDATE private.processing_runs SET processing_run_id = 'dddddddd-0000-4000-8000-000000000002'
 WHERE processing_run_id = (SELECT processing_run_id FROM private.processing_runs ORDER BY processing_run_id LIMIT 1);
 COMMIT;
-SELECT 1 / (count(*) = 2)::int FROM private.processing_runs;
-SELECT 1 / (count(*) = 2)::int FROM private.observations;
+SELECT (SELECT count(*) FROM private.processing_runs),
+       (SELECT count(*) FROM private.observations),
+       (SELECT count(*) FROM private.observations o
+        WHERE NOT EXISTS (SELECT FROM private.processing_runs p
+                          WHERE p.processing_run_id = o.processing_run_id));
 SQL
-            echo 'DR issue-8: original parent identity removed; table counts still 2 and 2' >&2
+            grep -qxF '2|2|1' "$root/issue8-mutation"
         fi
         ;;
 esac
@@ -253,11 +256,14 @@ fi
 cat "$root/orphan-out"
 grep -q 'scratch orphan violates messages_conversation_id_fkey' "$root/orphan-out"
 assert_previous
-if ISSUE_8_REMOVE_PARENT=1 PATH="$root/issue8:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/issue8-orphan-out" 2>&1; then
+touch "$root/issue8-replace-parent"
+if PATH="$root/issue8:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/issue8-orphan-out" 2>&1; then
     echo 'DR issue-8: missing processing_runs parent accepted' >&2
     exit 1
 fi
 cat "$root/issue8-orphan-out"
+grep -qxF '2|2|1' "$root/issue8-mutation"
+echo 'DR issue-8: parents=2 observations=2 orphans=1 before audit'
 grep -q 'scratch orphan violates observations_processing_run_id_fkey' "$root/issue8-orphan-out"
 assert_previous
 echo 'DR issue-8: constraint refused missing parent; prior current and VERIFIED preserved'
