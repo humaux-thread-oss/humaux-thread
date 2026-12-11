@@ -11,7 +11,7 @@
 //!   projection.tenant_placements]
 //!   x=[private.memory_subject_visibility_ok, projection.note_chunk_count],
 //!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger, projection.stream_point_ledger_scoped],
-//!   PostgreSQL(role_retrieval_worker), Qdrant(*),
+//!   PostgreSQL(role_retrieval_worker) r=[private.events, private.memory_text_v], Qdrant(*),
 //!   subprocess(gitleaks)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_URL]; modules=[adapters::affect_repo, adapters::memory_governance_repo, adapters::postgres,
 //!   adapters::private_projection_registry, adapters::projection_worker, adapters::qdrant, adapters::remember,
@@ -4171,7 +4171,7 @@ mod note_chunk_projection {
         let identity_ids = [allowed.as_slice(), &excluded[1..]].concat();
         let actual: BTreeMap<Uuid, String> = txn.query(
             "SELECT memory_id, body FROM private.memory_text_v WHERE memory_id = ANY($1) AND body IS NOT NULL",
-            &[&all],
+            &[&identity_ids],
         ).expect("worker view text").into_iter().map(|row| (row.get(0),row.get(1))).collect();
         assert_eq!(
             actual,
