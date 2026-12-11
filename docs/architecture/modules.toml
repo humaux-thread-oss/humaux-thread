@@ -869,6 +869,7 @@ owned_tables = [
   "control.billing_customers",
   "control.billing_inbox",
   "control.billing_payments",
+  "control.bmo_forward_approvals",
   "control.credit_ledger",
   "control.entitlement_grants",
   "control.entitlement_snapshots",

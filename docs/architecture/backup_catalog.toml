@@ -85,6 +85,12 @@ class = "KNOWLEDGE"
 owner = "M04"
 basis = "M04:62; ADR-0128 (M04 D13c, amends M23 D1 for the billing ledger)"
 
+["control.bmo_forward_approvals"]
+class = "EXCLUDED"
+owner = "M04"
+basis = "0358 forward BMO issuance; D1 principle"
+reason = "Scoped commercial approvals are restored with the operational billing state, outside knowledge export. Missing provenance preserves the metered and audited compatibility path."
+
 ["control.confirm_tokens"]
 class = "EXCLUDED"
 owner = "M07"
