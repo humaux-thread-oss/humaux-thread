@@ -1243,6 +1243,7 @@ struct CommitAckWitness {
     readback_reply_dropped: AtomicBool,
     release_commit_seen: std::sync::OnceLock<Instant>,
     release_readback_delayed: AtomicBool,
+    release_fault_armed: AtomicBool,
 }
 
 struct CommitAckProxy {
@@ -1292,6 +1293,7 @@ async fn start_commit_ack_proxy(fault: CommitAckFault) -> Result<CommitAckProxy,
         readback_reply_dropped: AtomicBool::new(false),
         release_commit_seen: std::sync::OnceLock::new(),
         release_readback_delayed: AtomicBool::new(false),
+        release_fault_armed: AtomicBool::new(true),
     });
     let stopped = Arc::new(AtomicBool::new(false));
     let task_witness = Arc::clone(&witness);
@@ -1435,6 +1437,7 @@ async fn forward_postgres_to_client(
             tokio::time::sleep(Duration::from_secs(4)).await;
         }
         if matches!(fault, CommitAckFault::LateRelease { .. })
+            && witness.release_fault_armed.load(Ordering::Acquire)
             && tag[0] == b'D'
             && readback_sent.load(Ordering::Acquire)
             && !witness
@@ -16304,6 +16307,10 @@ fn read_quota_memory_get_releases_single_slot_near_settlement_deadline() {
                         .release_readback_delayed
                         .load(Ordering::Acquire);
                     let dropped = proxy.witness.reply_dropped.load(Ordering::Acquire);
+                    proxy
+                        .witness
+                        .release_fault_armed
+                        .store(false, Ordering::Release);
                     let next = raw_request(address, &headers, &found).await;
                     stop_server(server)
                         .await
