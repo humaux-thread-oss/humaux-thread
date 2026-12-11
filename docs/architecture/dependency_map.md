@@ -6857,6 +6857,14 @@ written by:
 
 executed by:
 
+### `control.billing_fixture_delay`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
+
 ### `control.billing_handover_subscription`
 read by:
 
@@ -17156,6 +17164,7 @@ why: process-local bounded lease cache synchronization
 
 modules naming it:
 - `adapters::audited_read_quota`
+- `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`
@@ -18886,6 +18895,7 @@ why: async runtime driving pool-connect fixtures
 
 modules naming it:
 - `adapters::audited_read_quota`
+- `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::meter`
@@ -20509,6 +20519,17 @@ modules naming it:
 - `admin::tests::probes`
 - `tests`
 
+### humaux-billing-worker → `tokio` (normal)
+why: bound one processor attempt and direct provider waits (§71.3)
+
+modules naming it:
+- `billing-worker::fake_creem`
+- `billing-worker::process`
+- `billing-worker::tests::cancel`
+- `billing-worker::tests::fetch`
+- `billing-worker::tests::process`
+- `tests`
+
 ### humaux-billing-worker → `humaux-domain` (normal)
 why: existing billing vocabularies and closed error codes (§52, §78.2)
 
@@ -20667,6 +20688,7 @@ why: test HTTP double lifecycle (§79.4)
 
 modules naming it:
 - `billing-worker::fake_creem`
+- `billing-worker::process`
 - `billing-worker::tests::cancel`
 - `billing-worker::tests::fetch`
 - `billing-worker::tests::process`
