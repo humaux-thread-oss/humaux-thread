@@ -16202,9 +16202,11 @@ fn read_quota_memory_get_readback_failure_preserves_request_through_expiry() {
                 "memory.get readback response lost: {fault:?} request={request} HTTP={status} DEPENDENCY_UNAVAILABLE elapsed={first_elapsed:?}/{budget:?}; same-context retry CONFLICT"
             );
 
-            let charge = assert_memory_get_charge(handle, Some(request), state, None, denials);
+            // The ordinary read writes its finished audit inside the settlement transaction.
+            let finished = (consumed != 0).then_some("OK");
+            let charge = assert_memory_get_charge(handle, Some(request), state, finished, denials);
             reap_expired_memory_get_lease(handle, &charge, consumed);
-            let settled = assert_memory_get_charge(handle, Some(request), state, None, denials);
+            let settled = assert_memory_get_charge(handle, Some(request), state, finished, denials);
             assert_eq!(settled.event, charge.event);
             let (status, response) = quota_memory_get(handle, bearer, memory);
             if consumed == 0 {
