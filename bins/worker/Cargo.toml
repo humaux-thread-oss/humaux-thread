@@ -21,8 +21,28 @@ png = "0.18.1"
 serde = { version = "1", features = ["derive"] }
 # why: Pinned Gitleaks report format; used-by: [worker::scan]
 serde_json = "1"
-# why: Verify the opened Gitleaks executable against release.lock; used-by: [worker::scan]
+# why: Verify the opened Gitleaks executable and the CI uploaded bytes; used-by: [worker::scan, worker::tests::sandbox]
 sha2 = "0.11"
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dev-dependencies]
+# why: use the real temporary object and upload adapters in the native image test; used-by: [worker::tests::sandbox]
+humaux-adapters = { path = "../../crates/adapters" }
+# why: construct the normal upload request; used-by: [worker::tests::sandbox]
+humaux-application = { path = "../../crates/application" }
+# why: shared role-bound upload fixture; used-by: [worker::tests::sandbox]
+humaux-domain = { path = "../../crates/domain" }
+# why: shared disposable upload fixture; used-by: [worker::tests::sandbox]
+humaux-testkit = { path = "../../crates/testkit" }
+# why: shared fixture and persisted upload readback in the native upload fixture and its test; used-by: [worker::tests::sandbox]
+postgres = { version = "0.19", features = ["with-uuid-1", "with-serde_json-1"] }
+# why: shared fixture and normal upload-port pool binding in the native upload fixture and its test; used-by: [worker::tests::sandbox]
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "uuid"] }
+# why: shared fixture runtime in the native upload fixture and its test; used-by: [worker::tests::sandbox]
+tokio = { version = "1", features = ["rt-multi-thread"] }
+# why: shared fixture synthetic state in the native upload fixture and its test; used-by: [worker::tests::sandbox]
+serde_json = "1"
+# why: isolated temporary upload root; used-by: [worker::tests::sandbox]
+tempfile = "3"
 
 [lints]
 workspace = true
