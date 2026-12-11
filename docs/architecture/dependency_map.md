@@ -19388,6 +19388,13 @@ why: sha256 digests for hashes, fingerprints and scope_hash
 modules naming it:
 - `contracts::config_registry`
 
+### humaux-contracts → `syn` (dev)
+why: inspect Rust duration expressions in the G-M13-5 literal guard
+
+modules naming it:
+- `contracts::tests::freshness`
+- `tests`
+
 ### humaux-domain → `uuid` (normal)
 why: UUID ids (v7) and parsing
 
