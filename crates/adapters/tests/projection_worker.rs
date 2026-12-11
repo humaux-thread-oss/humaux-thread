@@ -6,11 +6,11 @@
 //!   control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships,
 //!   control.workspaces, ops.jobs, ops.outbox, private.events, private.evidence_objects,
 //!   private.identity_note_materializations, private.memory_affects, private.memory_evidence, private.memory_records,
-//!   private.memory_subjects, private.subjects, projection.card_profile_policies, projection.memory_vectors,
+//!   private.memory_subjects, private.memory_text_v, private.subjects, projection.card_profile_policies, projection.memory_vectors,
 //!   projection.private_memory_points, projection.stream_checkpoints, projection.stream_log,
 //!   projection.tenant_placements]
 //!   x=[private.memory_subject_visibility_ok, projection.note_chunk_count],
-//!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger],
+//!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger, projection.stream_point_ledger_scoped],
 //!   PostgreSQL(role_retrieval_worker), Qdrant(*),
 //!   subprocess(gitleaks)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_URL]; modules=[adapters::affect_repo, adapters::memory_governance_repo, adapters::postgres,
@@ -4018,6 +4018,11 @@ mod note_chunk_projection {
             None,
             Some(body),
         );
+        bind_note(handle, memory_id, title, body);
+        (seq, memory_id)
+    }
+
+    fn bind_note(handle: &mut Handle, memory_id: Uuid, title: &str, body: &str) {
         let body_sha256 = Sha256::digest(body.as_bytes()).to_vec();
         let mut txn = handle.admin.transaction().expect("owner transaction");
         txn.execute(
@@ -4038,7 +4043,249 @@ mod note_chunk_projection {
         )
         .expect("bind the identity contract");
         txn.commit().expect("commit the note");
-        (seq, memory_id)
+    }
+
+    fn seed_private_note(handle: &mut Handle, workspace: Uuid, member: Uuid) -> Uuid {
+        let body = "private canonical body";
+        let (_, memory) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "private note fixture",
+            "USER_PRIVATE",
+            Some(member),
+            None,
+            "USER_PRIVATE",
+            Some(member),
+            None,
+            Some(body),
+        );
+        bind_note(handle, memory, "Private note", body);
+        memory
+    }
+
+    fn seed_workspace_note(handle: &mut Handle, workspace: Uuid) -> Uuid {
+        let body = "workspace canonical body";
+        let (_, memory) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "workspace note fixture",
+            "WORKSPACE_SHARED",
+            None,
+            Some(workspace),
+            "WORKSPACE_SHARED",
+            None,
+            Some(workspace),
+            Some(body),
+        );
+        bind_note(handle, memory, "Workspace note", body);
+        memory
+    }
+
+    fn excluded_notes(handle: &mut Handle, workspace: Uuid) -> [Uuid; 5] {
+        let (_, unrelated) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "no note contract",
+            "TENANT_SHARED",
+            None,
+            None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some("unrelated shared event string"),
+        );
+        let (_, secret) = seed_note(handle, workspace, "Excluded", "synthetic excluded body");
+        handle.admin.execute(
+            "UPDATE private.evidence_objects SET data_class = 'SECRET_MATERIAL'
+             WHERE evidence_id = (SELECT evidence_id FROM private.memory_evidence WHERE memory_id = $1)",
+            &[&secret],
+        ).expect("classify the synthetic fixture");
+        let (_, revoked) = seed_note(handle, workspace, "Revoked", "revoked canonical body");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.memory_records SET status = 'revoked' WHERE memory_id = $1",
+                &[&revoked],
+            )
+            .expect("revoke the fixture note");
+        let (_, non_string) = seed_memory_with_visibility(
+            handle,
+            workspace,
+            "object event fixture",
+            "TENANT_SHARED",
+            None,
+            None,
+        );
+        bind_note(
+            handle,
+            non_string,
+            "Object event",
+            "a retained legacy value",
+        );
+        let (_, mismatched) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "mismatched event fixture",
+            "TENANT_SHARED",
+            None,
+            None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some("unbound text in the signed note"),
+        );
+        bind_note(
+            handle,
+            mismatched,
+            "Mismatched",
+            "text bound by the identity contract",
+        );
+        [unrelated, secret, revoked, non_string, mismatched]
+    }
+
+    fn worker_note_texts(handle: &mut Handle, allowed: [Uuid; 2], excluded: [Uuid; 5]) {
+        let all = [allowed.as_slice(), excluded.as_slice()].concat();
+        let events: BTreeMap<Uuid, (Uuid, String)> = handle
+            .admin
+            .query(
+                "SELECT l.memory_id, e.event_id, e.tableoid::regclass::text
+             FROM private.memory_evidence l JOIN private.events e ON e.event_id = l.evidence_id
+             WHERE l.memory_id = ANY($1)",
+                &[&all],
+            )
+            .expect("lookup fixture events")
+            .into_iter()
+            .map(|row| (row.get(0), (row.get(1), row.get(2))))
+            .collect();
+        assert_eq!(events.len(), all.len());
+        let event_ids: Vec<Uuid> = events.values().map(|entry| entry.0).collect();
+        let mut txn = handle.admin.transaction().expect("worker text transaction");
+        // dep: PostgreSQL(role_retrieval_worker) — the headless role has no acting user
+        txn.batch_execute(&format!(
+            "SET LOCAL ROLE role_retrieval_worker; SET LOCAL humaux.tenant_id = '{}';
+             SET LOCAL humaux.user_id = '{}';",
+            handle.tenant_id,
+            Uuid::nil(),
+        ))
+        .expect("worker scope");
+        let identity_ids = [allowed.as_slice(), &excluded[1..]].concat();
+        let actual: BTreeMap<Uuid, String> = txn.query(
+            "SELECT memory_id, body FROM private.memory_text_v WHERE memory_id = ANY($1) AND body IS NOT NULL",
+            &[&all],
+        ).expect("worker view text").into_iter().map(|row| (row.get(0),row.get(1))).collect();
+        assert_eq!(
+            actual,
+            BTreeMap::from([
+                (allowed[0], "private canonical body".to_owned()),
+                (allowed[1], "workspace canonical body".to_owned()),
+            ])
+        );
+        let direct: BTreeMap<Uuid, String> = txn
+            .query(
+                "SELECT event_id, payload #>> '{}' FROM private.events WHERE event_id = ANY($1)",
+                &[&event_ids],
+            )
+            .expect("direct worker text scope")
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(
+            direct,
+            actual
+                .into_iter()
+                .map(|(memory, body)| (events[&memory].0, body))
+                .collect()
+        );
+        let row = txn
+            .query_one(
+                "SELECT has_table_privilege(current_user, 'private.events', 'SELECT'),
+                    has_column_privilege(current_user, 'private.events', 'recorded_at', 'SELECT'),
+                    has_any_column_privilege(current_user, $1, 'SELECT')",
+                &[&events[&allowed[0]].1],
+            )
+            .expect("parent and leaf privileges");
+        for column in 0..3 {
+            assert!(
+                !row.get::<_, bool>(column),
+                "unexpected grant at column {column}"
+            );
+        }
+        txn.execute(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&Uuid::new_v4().to_string()],
+        )
+        .expect("unrelated tenant fixture");
+        assert!(
+            txn.query(
+                "SELECT event_id FROM private.events WHERE event_id = ANY($1)",
+                &[&event_ids]
+            )
+            .expect("other tenant event read")
+            .is_empty()
+        );
+        txn.rollback().expect("only reads");
+    }
+
+    #[test]
+    fn g_m07_3_worker_reads_only_current_projectable_event_text() {
+        run_db_fixture::<Fixture, _>(
+            "g_m07_3_worker_reads_only_current_projectable_event_text",
+            |mut handle| {
+                let workspace = seed_workspace(&mut handle);
+                let member = seed_member(&mut handle, workspace);
+                let private = seed_private_note(&mut handle, workspace, member);
+                let shared = seed_workspace_note(&mut handle, workspace);
+                let excluded = excluded_notes(&mut handle, workspace);
+                worker_note_texts(&mut handle, [private, shared], excluded);
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, member, &[private]),
+                    1
+                );
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, Uuid::new_v4(), &[private]),
+                    0
+                );
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, member, &[Uuid::new_v4()]),
+                    0
+                );
+            },
+        );
+    }
+
+    fn scoped_ledger_expected(
+        handle: &mut Handle,
+        workspace: Uuid,
+        user: Uuid,
+        allowed: &[Uuid],
+    ) -> i64 {
+        let (tenant_id, scope, id, domain, kind, version) = key(handle, workspace);
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("scoped ledger transaction");
+        // dep: PostgreSQL(role_gateway) — the authorized selector carries the real caller
+        txn.batch_execute(&format!(
+            "SET LOCAL ROLE role_gateway; SET LOCAL humaux.tenant_id = '{tenant_id}';
+             SET LOCAL humaux.user_id = '{user}';",
+        ))
+        .expect("gateway scope");
+        txn.query_one(
+            "SELECT points_expected FROM projection.stream_point_ledger_scoped(
+               $1,$2,$3,$4,$5,$6,'SECRET_MATERIAL',$7,NULL,$8)",
+            &[
+                &tenant_id,
+                &scope,
+                &id,
+                &domain,
+                &kind,
+                &version,
+                &vec![workspace],
+                &allowed,
+            ],
+        )
+        .expect("scoped ledger")
+        .get(0)
     }
 
     /// The `CardInput` fields the worker's `card_input` reads for a note (`title`, `key_claim`, no excerpt, INTERNAL
