@@ -1,7 +1,7 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay], PostgreSQL(role_maintenance)]; env=[];
-//!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::tests::support::fixture_credential, domain::egress, domain::error, domain::ids, infra-egress::http, humaux-testkit]
+//!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, application::billing, application::billing_process, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::normalize, billing-worker::tests::support::fixture_credential, domain::billing, domain::egress, domain::error, domain::ids, domain::plan, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [real maintenance identity; complete snapshot and effect counts; no mock PostgreSQL]
 //! Spec: Baseline §71.3; §76; §79.2
@@ -19,7 +19,8 @@ use humaux_billing_worker::{
     creem::CreemClient,
     creem_egress::CreemEgress,
     mode::BillingMode,
-    process::{ProcessorBudget, ProcessorConfig, process_one},
+    normalize,
+    process::{ProcessorBudget, ProcessorConfig, process_one, processor_inbox},
 };
 use humaux_domain::{egress::ProcessorId, error::ErrorCode, ids::TenantId};
 use humaux_infra_egress::http::HttpEgressConfig;
@@ -1355,9 +1356,6 @@ fn legacy_paid_grants(upgrade: bool) {
     });
 }
 
-#[path = "../src/normalize.rs"]
-mod deadline_envelope;
-
 #[test]
 fn processor_precommit_deadline_rolls_back_and_retries() {
     use humaux_application::{
@@ -1384,12 +1382,7 @@ fn processor_precommit_deadline_rolls_back_and_retries() {
                 let budget = h.config.budget;
                 let started = Instant::now();
                 let deadline = started + budget.acquire;
-                let inbox = billing_processor_repo::processor_inbox(
-                    &h.pool,
-                    deadline_envelope::StoredEnvelope,
-                    budget,
-                    deadline,
-                );
+                let inbox = processor_inbox(&h.pool, budget, deadline).unwrap();
                 let (mut claim, event, envelope) = inbox.claim().await.unwrap().unwrap();
                 assert_eq!(event.event_id, event_id);
                 let tenant = envelope.tenant(&event).unwrap();
@@ -1400,7 +1393,7 @@ fn processor_precommit_deadline_rolls_back_and_retries() {
                     reference: ExternalSubscriptionRef(reference.into()),
                     customer: ExternalCustomerRef("cust_fixture".into()),
                     product: "prod_fixture".into(),
-                    status: deadline_envelope::status("active").unwrap(),
+                    status: normalize::status("active").unwrap(),
                     current_period_start: period[0],
                     current_period_end: period[1],
                 };

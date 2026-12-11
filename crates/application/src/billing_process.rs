@@ -1,6 +1,6 @@
 //! `application::billing_process` — process one verified billing inbox event (§71.3).
 //! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[]; env=[]; modules=[application::billing, domain::billing, domain::error, domain::ids, domain::plan]
-//! Called-by: [adapters::billing_processor_repo, billing-worker::normalize, billing-worker::process]
+//! Called-by: [adapters::billing_processor_repo, billing-worker::normalize, billing-worker::process, tests]
 //! Invariants: [claim through settlement is atomic; fetched state wins; dependency failure leaves RECEIVED]
 //! Spec: Baseline §71.3; §76; ADR-0130 D2
 

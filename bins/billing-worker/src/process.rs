@@ -24,6 +24,21 @@ fn provider_deadline(
     Ok(deadline.min(now + budget.provider))
 }
 
+/// Bind the private envelope decoder to a validated claim budget and its absolute deadline.
+pub fn processor_inbox(
+    pool: &MaintenanceDbPool,
+    budget: ProcessorBudget,
+    deadline: Instant,
+) -> Result<impl billing_process::BillingInbox + '_, ErrorCode> {
+    budget.validate()?;
+    Ok(billing_processor_repo::processor_inbox(
+        pool,
+        StoredEnvelope,
+        budget,
+        deadline,
+    ))
+}
+
 /// §71.3: assemble the inbox adapter and process one verified event.
 pub async fn process_one(
     pool: &MaintenanceDbPool,
@@ -31,11 +46,10 @@ pub async fn process_one(
     config: &ProcessorConfig,
 ) -> Result<bool, ErrorCode> {
     let budget = config.budget;
-    budget.validate()?;
     let deadline = Instant::now()
         .checked_add(budget.invocation)
         .ok_or(ErrorCode::InvalidInput)?;
-    let inbox = billing_processor_repo::processor_inbox(pool, StoredEnvelope, budget, deadline);
+    let inbox = processor_inbox(pool, budget, deadline)?;
     let attempt = billing_process::process_one(
         &inbox,
         async |reference| {
