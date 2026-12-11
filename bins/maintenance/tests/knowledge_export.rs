@@ -69,7 +69,7 @@ cat > "$root/bin/pg_dump" <<SH
 case " \$* " in
   *" --snapshot="*) psql -v ON_ERROR_STOP=1 -c "INSERT INTO control.tenants(name) VALUES ('concurrent-writer')" >&2 ;;
 esac
-exec "$real_dump" "\$@"
+exec "$real_dump" --table=control.credit_ledger "\$@"
 SH
 chmod +x "$root/bin/pg_dump"
 PATH="$root/bin:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/result"
