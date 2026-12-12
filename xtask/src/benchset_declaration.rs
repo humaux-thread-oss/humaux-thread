@@ -724,6 +724,57 @@ mod tests {
         fs::read_to_string(path).expect("spec must be readable in test env")
     }
 
+    #[test]
+    fn g80_8_ratio_witness_distinguishes_margins() {
+        let spec = real_spec_md();
+        let phase = parse_phase_arg(&[]);
+        let root = repo_root();
+        let evaluate_fixture =
+            |md: &str| evaluate(md, &parse_declaration_table(md), phase, Some(&root));
+        let anchor = "denominator:  198 = state 178 + fact 20";
+        assert_eq!(spec.matches(anchor).count(), 1);
+        let with_reading = |measured: &str| {
+            spec.replacen(
+                anchor,
+                &format!("阈值 0.95、实测 {measured}、分母 178+20、自报分辨率 4 题\n{anchor}"),
+                1,
+            )
+        };
+        let original = evaluate_fixture(&spec);
+        let below = evaluate_fixture(&with_reading("0.951"));
+        let above = evaluate_fixture(&with_reading("0.98"));
+
+        let verdict = "`NOT_DECLARED`（缺：state 层";
+        assert_eq!(spec.matches(verdict).count(), 1);
+        let legacy = spec.replacen(verdict, &format!("{LEGACY_MARKER} {verdict}"), 1);
+        let shape_control = evaluate_fixture(&legacy);
+        assert!(
+            shape_control.violations.iter().any(|v| {
+                v.0.starts_with("continuation_198_v2:") && v.0.contains(LEGACY_MARKER)
+            })
+        );
+        assert!(
+            original.violations.iter().any(|v| {
+                v.0.starts_with("continuation_198_v2:") && v.0.contains("NOT_DECLARED")
+            })
+        );
+        println!(
+            "G80_8_WITNESS phase={phase} original={} below={} above={} shape_control={} \
+             below_matches_original={} above_matches_original={} na_matches={}",
+            original.violations.len(),
+            below.violations.len(),
+            above.violations.len(),
+            shape_control.violations.len(),
+            below.violations == original.violations,
+            above.violations == original.violations,
+            below.na_list == original.na_list && above.na_list == original.na_list,
+        );
+        assert_ne!(
+            below.violations, above.violations,
+            "G80-8 original 198-item case: margin 0.198 must be distinguished from 5.94 at resolution 4"
+        );
+    }
+
     /// tempdir fixture 副本：真实仓库文件全程不被触碰（硬规则③）。
     fn fixture_copy(content: &str) -> String {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
