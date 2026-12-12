@@ -440,8 +440,7 @@ pub struct DispatchReport {
     pub waiting_key: u32,
     /// Jobs parked DEAD after exhausting `max_attempts`.
     pub dead: u32,
-    /// Jobs whose lease was already reclaimed by the time this worker tried to settle them —
-    /// nothing of theirs was committed by this process.
+    /// Jobs that failed a lease check, including expired attempts to enter WAITING_KEY.
     pub lost_lease: u32,
 }
 
@@ -566,7 +565,6 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
                 );
                 if class == ErrorCode::WaitingKey {
                     report.last_error.get_or_insert(class);
-                    report.waiting_key += 1;
                     JobOutcome::WaitingKey
                 } else {
                     retry_or_park(job.attempt >= config.max_attempts, &mut report, Some(class))
@@ -578,6 +576,8 @@ pub async fn dispatch_pass<P: PrivateReasoningPort, S: ConsolidationJobPort + Ro
         {
             report.lost_lease += 1;
             report.last_error.get_or_insert(code);
+        } else if settle == JobOutcome::WaitingKey {
+            report.waiting_key += 1;
         }
     }
     Ok(report)
