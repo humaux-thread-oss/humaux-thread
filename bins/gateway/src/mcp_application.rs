@@ -3196,7 +3196,7 @@ impl GatewayMcpApplication {
                 operation,
                 Some(workspace),
                 raw_arguments,
-                |request| async move {
+                |request, _| async move {
                     let runtime = self
                         .semantic_recall
                         .as_ref()
@@ -3333,15 +3333,20 @@ impl GatewayMcpApplication {
                 operation,
                 requested_workspace,
                 raw_arguments,
-                move |request| async move {
-                    recall::search(
+                move |request, deadline| async move {
+                    recall::search_with_reference(
                         reads,
                         runtime,
                         catalog,
                         request.authorization().clone(),
                         request.request_id(),
                         bootstrap,
-                        (input, project_context),
+                        recall::RecallReadRequest {
+                            input,
+                            project_context,
+                            startup: None,
+                            execution_deadline: Some(deadline),
+                        },
                     )
                     .await
                 },
