@@ -100,7 +100,7 @@ measured with the pinned 3.15.0 (W6): an assertion failure and a rule-load error
   `--web.listen-address=127.0.0.1:<port> --storage.tsdb.retention.time=30d`.
 - `alertmanager.yml`: replace `__HUMAUX_ALERTMANAGER_LOG_SINK_URL_FILE__` and
   `__HUMAUX_ALERTMANAGER_WATCHDOG_URL_FILE__` with paths of URL files kept outside the repo; start it with
-  `--web.listen-address=127.0.0.1:<port> --cluster.listen-address=` (empty: no gossip listener).
+  `--web.listen-address=127.0.0.1:<port> --data.retention=192h --cluster.listen-address=` (empty: no gossip listener).
 - `prod.yml` needs `HUMAUX_OBSERVABILITY_RENDERED_DIR` (render.sh's output) and
   `HUMAUX_ALERTMANAGER_URL_DIR` (the URL files); both are required interpolations with no default (node.env).
 - §42.1 injection "stop Alertmanager 5 min ⇒ the external endpoint reports the missing ping" is a
