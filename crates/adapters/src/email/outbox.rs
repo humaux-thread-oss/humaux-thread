@@ -166,7 +166,10 @@ pub async fn enqueue_in_txn(
         "INSERT INTO ops.email_outbox \
          (user_id, to_email, from_email, stream, template_id, subject, payload, state, last_error, \
           priority, idempotency_key) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+         VALUES ($1, $2, $3, $4, $5, $6, \
+                 CASE WHEN $8 = 'SUPPRESSED' AND jsonb_typeof($7::jsonb) = 'object' \
+                      THEN $7 - 'code' ELSE $7 END, \
+                 $8, $9, $10, $11) \
          ON CONFLICT DO NOTHING",
     )
     .bind(req.user_id)
