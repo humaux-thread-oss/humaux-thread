@@ -493,28 +493,81 @@ fn g_t04a_5_terminal_close_bumps_authorization_epoch() {
     );
 }
 
-/// How many backends PostgreSQL reports as waiting on a lock held by backend `pid`.
-fn blocked_by(admin: &mut Client, pid: i32) -> i64 {
-    admin
-        .query_one(
-            "SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
-            &[&pid],
-        )
-        .expect("pg_blocking_pids")
-        .get(0)
-}
-
-/// Returns once some backend is blocked on a lock held by backend `pid`. The wait is on PostgreSQL's own report, so no
-/// sleep length is tuned to CI speed; the 60 s bound only turns a hang into a failure.
-fn wait_blocked_by(admin: &mut Client, pid: i32) {
-    let give_up = Instant::now() + Duration::from_secs(60);
-    while blocked_by(admin, pid) == 0 {
+/// Include indirect waiters: a second claimant can queue behind the first claimant's tuple lock.
+fn wait_blocked_by(admin: &mut Client, pid: i32, minimum: i64, timeout: Duration) {
+    let give_up = Instant::now() + timeout;
+    loop {
+        let count: i64 = admin
+            .query_one(
+                "WITH RECURSIVE waiters(pid) AS (SELECT $1::int UNION \
+                 SELECT a.pid FROM pg_stat_activity a JOIN waiters w \
+                 ON w.pid = ANY(pg_blocking_pids(a.pid))) SELECT count(*) - 1 FROM waiters",
+                &[&pid],
+            )
+            .expect("pg_blocking_pids")
+            .get(0);
+        if count >= minimum {
+            return;
+        }
         assert!(
             Instant::now() < give_up,
-            "no backend became blocked on pid {pid}"
+            "expected at least {minimum} backends blocked on pid {pid}, saw {count}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn g04_concurrent_claim_grants_one_fence() {
+    run_db_fixture::<CoordFixture, _>("g04_concurrent_claim_grants_one_fence", |mut h| {
+        let a = scope(&h);
+        let b = scope(&h);
+        let task = submit(&h, &a);
+        let (rt, raw, gateway) = (&h.rt, &h.raw, &h.gateway);
+        let (first, second) = std::thread::scope(|s| {
+            let mut gate = rt.block_on(begin_scoped(raw, &a));
+            let pid: i32 = rt
+                .block_on(
+                    sqlx::query_scalar(
+                        "SELECT pg_backend_pid() FROM coord.tasks WHERE task_id = $1 FOR UPDATE",
+                    )
+                    .bind(task.0)
+                    .fetch_one(&mut *gate),
+                )
+                .expect("hold the submitted task");
+            let first = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &a, task, TTL)));
+            let second = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &b, task, TTL)));
+            wait_blocked_by(&mut h.admin, pid, 2, Duration::from_secs(15));
+            rt.block_on(gate.rollback())
+                .expect("release both claimants");
+            (
+                first.join().expect("first claimant"),
+                second.join().expect("second claimant"),
+            )
+        });
+        let (winner, run) = match (first, second) {
+            (Ok(run), Err(ErrorCode::Conflict)) => (a, run),
+            (Err(ErrorCode::Conflict), Ok(run)) => (b, run),
+            results => panic!("expected one grant and one Conflict, got {results:?}"),
+        };
+        assert_eq!(run.fencing_token, FencingToken(1), "one initial fence");
+        let rows = h
+            .admin
+            .query(
+                "SELECT task_run_id, lease_owner, fencing_token, \
+             finished_at IS NULL AND lease_expires_at > clock_timestamp() AS live \
+             FROM coord.task_runs WHERE task_id = $1",
+                &[&task.0],
+            )
+            .expect("task runs");
+        assert_eq!(rows.len(), 1, "exactly one run persisted");
+        let row = &rows[0];
+        assert_eq!(row.get::<_, Uuid>("task_run_id"), run.task_run_id.0);
+        assert_eq!(row.get::<_, Uuid>("lease_owner"), winner.principal().0);
+        assert_eq!(row.get::<_, i64>("fencing_token"), run.fencing_token.0);
+        assert!(row.get::<_, bool>("live"));
+        verify(&h, &winner, run.task_run_id, run.fencing_token).expect("current task fence");
+    });
 }
 
 /// A's side of `coord_repo::close`, left uncommitted: its task row FOR UPDATE, the run finished and the task moved to
@@ -573,7 +626,7 @@ fn g_t04a_6_verify_waiting_for_a_close_sees_the_close() {
                     let verifier = s.spawn(|| {
                         rt.block_on(verify_once(raw, &a, run.task_run_id, run.fencing_token))
                     });
-                    wait_blocked_by(admin, closer_pid);
+                    wait_blocked_by(admin, closer_pid, 1, Duration::from_secs(60));
                     closer.batch_execute("COMMIT").expect("commit the close");
                     verifier.join().expect("verifier thread")
                 });
@@ -635,7 +688,7 @@ fn g_t04a_7_close_waits_for_a_held_verification() {
                         }
                     })
                 });
-                wait_blocked_by(admin, verifier_pid);
+                wait_blocked_by(admin, verifier_pid, 1, Duration::from_secs(60));
                 let finished: bool = admin
                     .query_one(
                         "SELECT finished_at IS NOT NULL FROM coord.task_runs WHERE task_run_id = $1",
