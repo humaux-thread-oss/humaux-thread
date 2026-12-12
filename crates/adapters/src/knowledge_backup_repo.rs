@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use crate::postgres::MaintenanceDbPool;
 
-/// Appends one receipt (`backup_type` is always `full` in card 37, D-V); returns its id. A VERIFIED claim the table
+/// Appends one receipt and returns its id. A VERIFIED claim the table
 /// refuses comes back as the database error (23514 / 23503), never as a quietly FAILED row.
 pub(crate) async fn insert_backup_receipt(
     pool: &MaintenanceDbPool,
@@ -32,7 +32,7 @@ pub(crate) async fn insert_backup_receipt(
         "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
            manifest_sha256, verify_exit, verified_manifest_sha256, outcome, failure, repo_bytes, repo_free_bytes, \
            set_repo_bytes, repo_max_bytes, min_free_bytes, estimate_bytes) \
-         VALUES ($1, 'full', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
+         VALUES ($1, $15, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
     )
     .bind(&receipt.backup_label)
     .bind(receipt.backup_started_at)
@@ -48,6 +48,7 @@ pub(crate) async fn insert_backup_receipt(
     .bind(receipt.repo_max_bytes)
     .bind(receipt.min_free_bytes)
     .bind(receipt.estimate_bytes)
+    .bind(receipt.kind.as_str())
     .fetch_one(pool.pool())
     .await
 }
@@ -86,9 +87,10 @@ pub async fn read_and_latch_dr_evidence(
     let row = sqlx::query(
         "WITH latest AS ( \
            SELECT DISTINCT ON (backup_label) outcome, backup_stopped_at FROM ops.backup_receipts \
-           WHERE backup_label IS NOT NULL ORDER BY backup_label, recorded_at DESC), \
+           WHERE backup_type IN ('full', 'diff', 'incr') AND backup_label IS NOT NULL \
+           ORDER BY backup_label, recorded_at DESC), \
          v AS (SELECT coalesce(max(backup_started_at), '-infinity'::timestamptz) AS v \
-               FROM ops.backup_receipts WHERE outcome = 'VERIFIED'), \
+               FROM ops.backup_receipts WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED'), \
          a AS (SELECT coalesce($1::timestamptz, last_failed_time) AS last_failed_time, \
                       coalesce($2::timestamptz, last_archived_time) AS last_archived_time FROM pg_stat_archiver), \
          ins AS (INSERT INTO ops.wal_archive_failures (observed_at) \
@@ -97,12 +99,14 @@ pub async fn read_and_latch_dr_evidence(
                    AND NOT EXISTS (SELECT 1 FROM ops.wal_archive_failures f WHERE f.observed_at > v.v) \
                  RETURNING observed_at), \
          measured AS (SELECT repo_bytes, repo_max_bytes, min_free_bytes, estimate_bytes FROM ops.backup_receipts \
-                      WHERE repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1) \
+                      WHERE backup_type IN ('full', 'diff', 'incr') AND repo_bytes IS NOT NULL \
+                      ORDER BY recorded_at DESC LIMIT 1) \
          SELECT (SELECT extract(epoch FROM max(backup_stopped_at))::float8 FROM latest WHERE outcome = 'VERIFIED'), \
                 (SELECT extract(epoch FROM max(finished_at))::float8 FROM ops.restore_drills WHERE succeeded), \
                 m.repo_bytes, m.repo_max_bytes, m.min_free_bytes, m.estimate_bytes, \
                 (SELECT set_repo_bytes FROM ops.backup_receipts \
-                  WHERE outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1), \
+                  WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL \
+                  ORDER BY recorded_at DESC LIMIT 1), \
                 EXISTS (SELECT 1 FROM ins) \
                 OR EXISTS (SELECT 1 FROM ops.wal_archive_failures, v WHERE observed_at > v.v) \
                 OR coalesce((SELECT a.last_failed_time > coalesce(a.last_archived_time, '-infinity'::timestamptz) \

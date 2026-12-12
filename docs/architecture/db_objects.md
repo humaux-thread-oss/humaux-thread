@@ -8542,6 +8542,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `maintenance::tests::backup`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::serve`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
@@ -8578,6 +8579,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `maintenance::tests::backup`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
@@ -11764,6 +11766,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::backup`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
 
 executed by:
