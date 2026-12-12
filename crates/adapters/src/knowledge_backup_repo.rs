@@ -32,7 +32,7 @@ pub(crate) async fn insert_backup_receipt(
         "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
            manifest_sha256, verify_exit, verified_manifest_sha256, outcome, failure, repo_bytes, repo_free_bytes, \
            set_repo_bytes, repo_max_bytes, min_free_bytes, estimate_bytes) \
-         VALUES ($1, 'full', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
+         VALUES ($1, 'knowledge', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
     )
     .bind(&receipt.backup_label)
     .bind(receipt.backup_started_at)
