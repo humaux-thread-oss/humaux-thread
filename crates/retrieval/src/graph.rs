@@ -27,7 +27,7 @@ pub trait GraphExpansionPort: Send + Sync {
 }
 
 /// A completed call can yield an empty leg, a partial leg, or a complete leg.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum GraphExpansion<Path> {
     Expanded(GraphLeg<Path>),
     /// Admission skipped the traversal, such as when all global slots were occupied.
