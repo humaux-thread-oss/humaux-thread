@@ -1342,36 +1342,55 @@ fn rule_exprs(yaml: &str) -> Vec<String> {
     out
 }
 
-/// Read block-style rule entries so similarly named annotation fields cannot declare a series.
+// shortcut: scans inline block-sequence entries; use a YAML parser if rule files adopt flow style,
+// aliases or standalone sequence dashes (#286).
 fn rule_record_names(yaml: &str) -> impl Iterator<Item = &str> {
-    let mut rules = None;
-    yaml.lines().filter_map(move |line| {
-        let content = line.trim_start();
-        let indent = line.len() - content.len();
-        let key = content.split('#').next()?.trim_end();
-        if key.is_empty() {
-            return None;
-        }
-        let Some((rules_indent, item_indent)) = &mut rules else {
-            rules = (key == "rules:").then_some((indent, None));
-            return None;
+    let mut lines = yaml
+        .lines()
+        .filter_map(|line| {
+            let key = line.split('#').next()?.trim_end();
+            let content = key.trim_start();
+            (!content.is_empty()).then_some((key.len() - content.len(), content))
+        })
+        .peekable();
+    let mut names = Vec::new();
+    while let Some((rules_indent, _)) = lines.find(|&(_, key)| key == "rules:") {
+        let Some(&(item_indent, _)) = lines.peek() else {
+            break;
         };
-        if indent <= *rules_indent {
-            rules = (key == "rules:").then_some((indent, None));
-            return None;
+        if item_indent < rules_indent {
+            continue;
         }
-        let field = match indent.checked_sub(*item_indent.get_or_insert(indent))? {
-            0 => key.strip_prefix("- ")?.trim_start(),
-            2 => key,
-            _ => return None,
-        };
-        let value = field.strip_prefix("record:")?.trim();
-        let name = ['\'', '"']
-            .iter()
-            .find_map(|q| value.strip_prefix(*q).and_then(|s| s.strip_suffix(*q)))
-            .unwrap_or(value);
-        (!name.is_empty()).then_some(name)
-    })
+        while let Some((_, item)) =
+            lines.next_if(|&(indent, key)| indent == item_indent && key.starts_with("- "))
+        {
+            let first = item[2..].trim_start();
+            let field_indent = item_indent + item.len() - first.len();
+            let fields = std::iter::once(first).chain(
+                std::iter::from_fn(|| lines.next_if(|&(indent, _)| indent > item_indent))
+                    .filter_map(|(indent, key)| (indent == field_indent).then_some(key)),
+            );
+            let mut record = None;
+            let mut alert = false;
+            for (key, value) in fields.filter_map(|field| field.split_once(':')) {
+                match key.trim_end() {
+                    "record" => record = Some(value.trim()),
+                    "alert" => alert = true,
+                    _ => {}
+                }
+            }
+            if let Some(value) = record.filter(|_| !alert) {
+                let name = ['\'', '"']
+                    .iter()
+                    .find_map(|q| value.strip_prefix(*q).and_then(|s| s.strip_suffix(*q)))
+                    .unwrap_or(value);
+                if !name.is_empty() {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names.into_iter()
 }
 
 /// Index one past the quote that closes the string opening at `i`.
@@ -2612,7 +2631,9 @@ pub fn gateway_respond() {
         assert_eq!(result.status, GateStatus::Fail, "{}", result.detail);
         for name in ["capacity:alert_first", "capacity:record_first"] {
             assert!(
-                result.detail.contains(&format!("`{name}` is not a §41.2 family")),
+                result
+                    .detail
+                    .contains(&format!("`{name}` is not a §41.2 family")),
                 "{}",
                 result.detail
             );
@@ -2636,7 +2657,9 @@ pub fn gateway_respond() {
         let result = check_d8(&registry, &rules, &exported);
         assert_eq!(result.status, GateStatus::Fail, "{}", result.detail);
         assert!(
-            result.detail.contains("t.rules.yml: `capacity:undeclared_cross_file` is not a §41.2 family"),
+            result
+                .detail
+                .contains("t.rules.yml: `capacity:undeclared_cross_file` is not a §41.2 family"),
             "{}",
             result.detail
         );
