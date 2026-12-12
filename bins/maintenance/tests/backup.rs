@@ -28,6 +28,10 @@ use std::process::Output;
 use std::time::Duration;
 
 use containers::{Source, both, random_hex, root};
+use humaux_adapters::postgres::MaintenanceDbPool;
+use humaux_application::knowledge_backup::{
+    BackupEvidencePort, BackupReceipt, BackupReceiptKind, record_receipt,
+};
 use serde_json::Value;
 
 const RECEIPTS: &str = "c37_bk";
@@ -340,9 +344,6 @@ fn backup_run_records_a_verified_local_receipt() {
 /// D-V selects the latest VERIFIED receipt with a known size, even after a later failed or size-less receipt.
 #[test]
 fn backup_estimate_uses_the_latest_verified_receipt_with_bytes() {
-    use humaux_adapters::postgres::MaintenanceDbPool;
-    use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
-
     let Some(db) = throwaway::db_through(
         "backup_estimate_uses_the_latest_verified_receipt_with_bytes",
         RECEIPTS,
@@ -389,24 +390,7 @@ fn backup_estimate_uses_the_latest_verified_receipt_with_bytes() {
         });
 }
 
-#[test]
-fn backup_receipt_kind_matches_postgres_contract() {
-    use humaux_adapters::maintenance_repo::{dr_evidence, newest_verified_set};
-    use humaux_adapters::postgres::MaintenanceDbPool;
-    use humaux_application::knowledge_backup::{
-        BackupEvidencePort, BackupReceipt, BackupReceiptKind, record_receipt,
-    };
-    use humaux_testkit::disposable::require_disposable;
-    use time::OffsetDateTime;
-
-    let Some(mut db) = throwaway::db_through(
-        "backup_receipt_kind_matches_postgres_contract",
-        "ci_m23_dr04",
-        Some("0359"),
-    ) else {
-        return;
-    };
-    require_disposable(db.client()).expect("synthetic receipt database");
+fn migrate_receipt_fixture(db: &mut throwaway::Db) {
     let version: i32 = db
         .client()
         .query_one("SELECT current_setting('server_version_num')::int", &[])
@@ -438,12 +422,12 @@ fn backup_receipt_kind_matches_postgres_contract() {
             .map(|row| row.get::<_, String>(0))
             .collect::<Vec<_>>()
     };
-    let before = legacy_rows(&mut db);
+    let before = legacy_rows(db);
     assert_eq!(before.len(), 3);
     db.sql(include_str!(
         "../../../migrations/0360_knowledge_backup_receipts.sql"
     ));
-    assert_eq!(legacy_rows(&mut db), before, "0360 changed existing rows");
+    assert_eq!(legacy_rows(db), before, "0360 changed existing rows");
     let check: String = db
         .client()
         .query_one(
@@ -474,6 +458,100 @@ fn backup_receipt_kind_matches_postgres_contract() {
         Some("backup_receipts_backup_type_check")
     );
     db.sql("RESET ROLE");
+}
+
+async fn write_receipt_type_cases(port: &MaintenanceDbPool, stopped: time::OffsetDateTime) {
+    assert_eq!(BackupReceipt::default().kind, BackupReceiptKind::Full);
+    let digest = vec![2; 32];
+    for kind in [
+        BackupReceiptKind::Full,
+        BackupReceiptKind::Diff,
+        BackupReceiptKind::Incr,
+    ] {
+        record_receipt(
+            port,
+            &BackupReceipt {
+                kind,
+                failure: Some("synthetic".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let mut candidate = BackupReceipt {
+        kind: BackupReceiptKind::Knowledge,
+        backup_label: Some("synthetic-knowledge".into()),
+        backup_started_at: Some(stopped),
+        backup_stopped_at: Some(stopped),
+        manifest_sha256: Some(digest.clone()),
+        verify_exit: Some(0),
+        verified_manifest_sha256: Some(digest.clone()),
+        repo_bytes: Some(800),
+        set_repo_bytes: Some(800),
+        ..Default::default()
+    };
+    assert_eq!(candidate.clone(), candidate);
+    let assert_rejected =
+        |error: <MaintenanceDbPool as BackupEvidencePort>::Error, code, constraint| {
+            let pg = error.as_database_error().expect("PostgreSQL rejection");
+            assert_eq!(pg.code().as_deref(), Some(code));
+            assert_eq!(pg.constraint(), Some(constraint));
+        };
+    assert_rejected(
+        record_receipt(port, &candidate).await.unwrap_err(),
+        "23503",
+        "backup_receipts_verified_set_fk",
+    );
+    port.bind_backup_set("synthetic-knowledge", &digest)
+        .await
+        .unwrap();
+    candidate.backup_stopped_at = None;
+    assert_rejected(
+        record_receipt(port, &candidate).await.unwrap_err(),
+        "23514",
+        "backup_receipts_shape",
+    );
+    candidate.backup_stopped_at = Some(stopped);
+    candidate.verify_exit = Some(1);
+    assert_rejected(
+        record_receipt(port, &candidate).await.unwrap_err(),
+        "23514",
+        "backup_receipts_verified_derived",
+    );
+    candidate.verify_exit = Some(0);
+    record_receipt(port, &candidate)
+        .await
+        .expect("G-M23-19 knowledge VERIFIED");
+
+    record_receipt(
+        port,
+        &BackupReceipt {
+            kind: BackupReceiptKind::Knowledge,
+            backup_label: Some("legacy-incr".into()),
+            failure: Some("synthetic collision".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[test]
+fn backup_receipt_kind_matches_postgres_contract() {
+    use humaux_adapters::maintenance_repo::{dr_evidence, newest_verified_set};
+    use humaux_testkit::disposable::require_disposable;
+    use time::OffsetDateTime;
+
+    let Some(mut db) = throwaway::db_through(
+        "backup_receipt_kind_matches_postgres_contract",
+        "ci_m23_dr04",
+        Some("0359"),
+    ) else {
+        return;
+    };
+    require_disposable(db.client()).expect("synthetic receipt database");
+    migrate_receipt_fixture(&mut db);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -485,80 +563,7 @@ fn backup_receipt_kind_matches_postgres_contract() {
         .unwrap();
     let stopped = OffsetDateTime::from_unix_timestamp(1_700_000_005).unwrap();
     let failure = OffsetDateTime::from_unix_timestamp(1_700_000_004).unwrap();
-    let digest = vec![2; 32];
-    runtime.block_on(async {
-        for kind in [
-            BackupReceiptKind::Full,
-            BackupReceiptKind::Diff,
-            BackupReceiptKind::Incr,
-        ] {
-            record_receipt(
-                &port,
-                &BackupReceipt {
-                    kind,
-                    failure: Some("synthetic".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        }
-        let mut candidate = BackupReceipt {
-            kind: BackupReceiptKind::Knowledge,
-            backup_label: Some("synthetic-knowledge".into()),
-            backup_started_at: Some(stopped),
-            backup_stopped_at: Some(stopped),
-            manifest_sha256: Some(digest.clone()),
-            verify_exit: Some(0),
-            verified_manifest_sha256: Some(digest.clone()),
-            repo_bytes: Some(800),
-            set_repo_bytes: Some(800),
-            ..Default::default()
-        };
-        let assert_rejected =
-            |error: <MaintenanceDbPool as BackupEvidencePort>::Error, code, constraint| {
-                let pg = error.as_database_error().expect("PostgreSQL rejection");
-                assert_eq!(pg.code().as_deref(), Some(code));
-                assert_eq!(pg.constraint(), Some(constraint));
-            };
-        assert_rejected(
-            record_receipt(&port, &candidate).await.unwrap_err(),
-            "23503",
-            "backup_receipts_verified_set_fk",
-        );
-        port.bind_backup_set("synthetic-knowledge", &digest)
-            .await
-            .unwrap();
-        candidate.backup_stopped_at = None;
-        assert_rejected(
-            record_receipt(&port, &candidate).await.unwrap_err(),
-            "23514",
-            "backup_receipts_shape",
-        );
-        candidate.backup_stopped_at = Some(stopped);
-        candidate.verify_exit = Some(1);
-        assert_rejected(
-            record_receipt(&port, &candidate).await.unwrap_err(),
-            "23514",
-            "backup_receipts_verified_derived",
-        );
-        candidate.verify_exit = Some(0);
-        record_receipt(&port, &candidate)
-            .await
-            .expect("G-M23-19 knowledge VERIFIED");
-
-        record_receipt(
-            &port,
-            &BackupReceipt {
-                kind: BackupReceiptKind::Knowledge,
-                backup_label: Some("legacy-incr".into()),
-                failure: Some("synthetic collision".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    });
+    runtime.block_on(write_receipt_type_cases(&port, stopped));
     let stored: Vec<(String, String)> = db.client().query(
         "SELECT backup_type, outcome FROM ops.backup_receipts WHERE recorded_at >= to_timestamp(1700000005) \
          ORDER BY backup_type, outcome", &[],
@@ -594,9 +599,6 @@ fn backup_receipt_kind_matches_postgres_contract() {
 
 #[test]
 fn verified_receipt_requires_the_first_manifest_binding() {
-    use humaux_adapters::postgres::MaintenanceDbPool;
-    use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
-
     let Some(mut db) = throwaway::db_through(
         "verified_receipt_requires_the_first_manifest_binding",
         RECEIPTS,

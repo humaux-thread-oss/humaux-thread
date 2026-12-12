@@ -61,9 +61,8 @@ pub struct DrEvidence {
     pub wal_archive_failing: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupReceiptKind {
-    #[default]
     Full,
     Diff,
     Incr,
@@ -86,7 +85,7 @@ impl BackupReceiptKind {
 /// One `ops.backup_receipts` row as a backup arm writes it. The arm CLAIMS `VERIFIED` by leaving `failure` empty;
 /// the table refuses the claim unless verify exited 0 and the verified manifest is the label's first-verified one
 /// (`backup_receipts_verified_derived`, FK to `ops.backup_sets`) and the row is shaped (`backup_receipts_shape`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BackupReceipt {
     pub kind: BackupReceiptKind,
     /// pgBackRest's set label; `None` for a refusal before any write (10.11 A).
@@ -115,6 +114,48 @@ pub struct BackupReceipt {
     pub min_free_bytes: Option<i64>,
     /// The D-V estimate the budget precheck used.
     pub estimate_bytes: Option<i64>,
+}
+
+impl Default for BackupReceipt {
+    fn default() -> Self {
+        Self {
+            kind: BackupReceiptKind::Full,
+            backup_label: None,
+            backup_started_at: None,
+            backup_stopped_at: None,
+            manifest_sha256: None,
+            verify_exit: None,
+            verified_manifest_sha256: None,
+            failure: None,
+            repo_bytes: None,
+            repo_free_bytes: None,
+            set_repo_bytes: None,
+            repo_max_bytes: None,
+            min_free_bytes: None,
+            estimate_bytes: None,
+        }
+    }
+}
+
+impl Clone for BackupReceipt {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            backup_label: self.backup_label.clone(),
+            backup_started_at: self.backup_started_at,
+            backup_stopped_at: self.backup_stopped_at,
+            manifest_sha256: self.manifest_sha256.clone(),
+            verify_exit: self.verify_exit,
+            verified_manifest_sha256: self.verified_manifest_sha256.clone(),
+            failure: self.failure.clone(),
+            repo_bytes: self.repo_bytes,
+            repo_free_bytes: self.repo_free_bytes,
+            set_repo_bytes: self.set_repo_bytes,
+            repo_max_bytes: self.repo_max_bytes,
+            min_free_bytes: self.min_free_bytes,
+            estimate_bytes: self.estimate_bytes,
+        }
+    }
 }
 
 /// The latest verification verdict of one backup set (the newest receipt under its label).
