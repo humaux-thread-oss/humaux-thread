@@ -1291,21 +1291,7 @@ fn handover_ledger(h: &mut Handle) -> Value {
         .get(0)
 }
 
-fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
-    let (a, b) = seed_handover(&mut h, "atomic rollback", "past_due");
-    let before = handover_readback(&mut h);
-    let before_rows = effects(&mut h);
-    let before_ledger = handover_ledger(&mut h);
-    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
-    let remote = Arc::new(Mutex::new(HandoverProvider {
-        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
-        requests: Vec::new(),
-        scenario: HandoverScenario::Standard,
-        final_b: None,
-        order: None,
-    }));
-    let (provider, server) = handover_server(&h, remote.clone());
-    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+fn install_handover_recompute_fault(h: &mut Handle, retryable: bool) {
     let sqlstate = if retryable { "57014" } else { "XX000" };
     // Sequence increments survive rollback in the throwaway DB (§71.3).
     h.admin.batch_execute(&format!(
@@ -1342,6 +1328,24 @@ fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
          EXECUTE FUNCTION control.reject_handover_snapshot()",
         tenant=h.tenant,
     )).unwrap();
+}
+
+fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
+    let (a, b) = seed_handover(&mut h, "atomic rollback", "past_due");
+    let before = handover_readback(&mut h);
+    let before_rows = effects(&mut h);
+    let before_ledger = handover_ledger(&mut h);
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::Standard,
+        final_b: None,
+        order: None,
+    }));
+    let (provider, server) = handover_server(&h, remote.clone());
+    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    install_handover_recompute_fault(&mut h, retryable);
 
     let first = run(&h);
     let hit = h
