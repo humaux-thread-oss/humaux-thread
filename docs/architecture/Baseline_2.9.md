@@ -6891,6 +6891,11 @@ ProjectConstraint 必须出现在 Context
 
 # 26. Memory Graph
 
+拟议修订（Proposed，M28-1）：[ADR-0144](../adr/0144-knowledge-graph-storage.md) 记录 PostgreSQL 存储与 §26 替代方案，
+[ADR-0145](../adr/0145-graph-identity-and-temporal-relations.md) 记录身份与时态关系，
+[ADR-0146](../adr/0146-online-graph-expansion.md) 记录在线扩展，
+[ADR-0147](../adr/0147-offline-graph-analysis.md) 记录离线分析。现行条款与启用门禁继续有效。
+
 Memory/Evidence 是事实 authority；Memory Graph 是存放在 PostgreSQL 的**可重建 Association Projection**，不是第二套事实真源。
 
 ```text
