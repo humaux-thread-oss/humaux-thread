@@ -274,7 +274,7 @@ impl EmailMode {
         smtp: Option<SmtpConfig>,
     ) -> Result<Self, EmailError> {
         let Some(name) = explicit else {
-            return Ok(Self::Sink(sink_dir));
+            return Ok(smtp.map(Self::Smtp).unwrap_or(Self::Sink(sink_dir)));
         };
         let kind = EmailModeKind::ALL
             .into_iter()
