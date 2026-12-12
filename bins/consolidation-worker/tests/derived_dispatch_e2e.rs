@@ -6,7 +6,7 @@
 //!   control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings,
 //!   control.reasoning_route_candidates, control.reasoning_route_policies, control.tenants, control.users, ops.jobs,
 //!   private.events, private.evidence_objects, private.memory_evidence,
-//!   private.memory_records] x=[ops.claim_derived_work], UDS(serve),
+//!   private.memory_records] x=[ops.claim_derived_work], HTTP(loopback), UDS(serve),
 //!   subprocess(humaux-consolidation-worker), subprocess(kill)]; env=[CARGO_BIN_EXE_humaux-consolidation-worker,
 //!   CONSOLIDATION_WORKER_PG_DSN, HUMAUX_CONSOLIDATION_WORKER_BATCH, HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS,
 //!   HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS, HUMAUX_CONSOLIDATION_WORKER_LEASE_SECS,
@@ -1418,16 +1418,7 @@ fn d07_run_once_defers_unresolved_grounding_without_completing_it() {
         "d07_run_once_defers_unresolved_grounding_without_completing_it",
         |mut handle| {
             let tenant_id = handle.tenants[0].tenant_id;
-            let key = format!("grounding-recheck:v1:{tenant_id}:{}", Uuid::now_v7());
-            let job: Uuid = handle
-                .admin
-                .query_one(
-                    "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key)
-                 VALUES ($1, 'GROUNDING_RECHECK', $2) RETURNING job_id",
-                    &[&tenant_id, &key],
-                )
-                .expect("seed a legacy census job with NULL next_retry_at")
-                .get(0);
+            let job = seed_d07_job(&mut handle);
             let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
             for _ in 0..2 {
                 let pass = serve_command(&dsn, "/nonexistent/humaux-d07-no-inference.sock")
@@ -1458,6 +1449,97 @@ fn d07_run_once_defers_unresolved_grounding_without_completing_it() {
             }
         },
     );
+}
+
+fn seed_d07_job(handle: &mut Handle) -> Uuid {
+    let tenant_id = handle.tenants[0].tenant_id;
+    let key = format!("grounding-recheck:v1:{tenant_id}:{}", Uuid::now_v7());
+    handle
+        .admin
+        .query_one(
+            "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key)
+             VALUES ($1, 'GROUNDING_RECHECK', $2) RETURNING job_id",
+            &[&tenant_id, &key],
+        )
+        .expect("seed a legacy census job with NULL next_retry_at")
+        .get(0)
+}
+
+#[test]
+fn d07_stage_reports_empty_and_deferred_resident_passes() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "d07_stage_reports_empty_and_deferred_resident_passes",
+        |mut handle| {
+            warm_binary();
+            for visited in [0.0, 1.0] {
+                if visited > 0.0 {
+                    seed_d07_job(&mut handle);
+                }
+                let metrics = grounding_pass_metrics(&handle);
+                let sample = |family| sample_stage(&metrics, family, "grounding_recheck").unwrap();
+                assert!(sample("stage_last_run_timestamp_seconds") > 0.0);
+                assert!(sample("stage_last_success_timestamp_seconds") > 0.0);
+                assert_eq!(sample("stage_state"), 2.0);
+                assert_eq!(sample("stage_last_error_class"), 0.0);
+                assert_eq!(sample("stage_processed_count"), visited);
+                assert_eq!(sample("stage_output_count"), 0.0);
+                assert_eq!(sample("stage_last_output_timestamp_seconds"), 0.0);
+            }
+        },
+    );
+}
+
+fn sample_stage(body: &str, family: &str, stage: &str) -> Option<f64> {
+    let label = format!("{family}{{stage=\"{stage}\"}} ");
+    body.lines()
+        .find_map(|line| line.strip_prefix(&label))
+        .map(|value| value.parse().expect("numeric stage sample"))
+}
+
+fn grounding_pass_metrics(handle: &Handle) -> String {
+    use std::time::{Duration, Instant};
+    let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
+    let mut cmd = serve_command(&dsn, "/nonexistent/humaux-d07-no-inference.sock");
+    let (_, addr) = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR")
+        .expect("serve listener configured");
+    let addr = addr.unwrap().to_str().unwrap().parse().unwrap();
+    let mut child = cmd
+        .env("HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS", "300")
+        .arg("--serve")
+        .spawn_reaped("spawn resident D07 worker");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(body) = scrape_ops_metrics(addr)
+            && sample_stage(&body, "stage_state", "consolidation_dispatch") == Some(2.0)
+        {
+            let state = sample_stage(&body, "stage_state", "grounding_recheck")
+                .expect("resident /metrics must export the grounding_recheck stage");
+            if state > 0.0 {
+                return scrape_ops_metrics(addr).expect("scrape the completed first pass");
+            }
+        }
+        assert!(
+            child.try_wait().expect("poll resident worker").is_none() && Instant::now() < deadline,
+            "resident D07 pass did not complete"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn scrape_ops_metrics(addr: std::net::SocketAddr) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    // dep: HTTP(loopback) — read the resident worker's ops listener.
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    write!(stream, "GET /metrics HTTP/1.1\r\nHost: {addr}\r\n\r\n").ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    Some(response.split_once("\r\n\r\n")?.1.to_owned())
 }
 
 // ---------------------------------------------------------------------------

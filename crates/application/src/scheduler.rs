@@ -37,19 +37,36 @@ pub trait GroundingRecheckQueue: Sync {
     async fn defer_unresolved_recheck(&self, lease: &Self::Lease<'_>) -> Result<bool, Self::Error>;
 }
 
+#[derive(Debug)]
+pub struct GroundingRecheckFailure<E> {
+    pub error: E,
+    pub processed: usize,
+}
+
 /// §11.10 retains the debt until an authoritative source can be resolved.
 pub async fn dispatch_grounding_rechecks<Q: GroundingRecheckQueue>(
     queue: &Q,
     lease_owner: &str,
     lease_seconds: f64,
     limit: i64,
-) -> Result<(usize, usize), Q::Error> {
+) -> Result<(usize, usize), GroundingRecheckFailure<Q::Error>> {
     let leases = queue
         .claim_grounding_rechecks(lease_owner, lease_seconds, limit)
-        .await?;
+        .await
+        .map_err(|error| GroundingRecheckFailure {
+            error,
+            processed: 0,
+        })?;
     let mut deferred = 0;
-    for lease in &leases {
-        if queue.defer_unresolved_recheck(lease).await? {
+    for (index, lease) in leases.iter().enumerate() {
+        let released = queue
+            .defer_unresolved_recheck(lease)
+            .await
+            .map_err(|error| GroundingRecheckFailure {
+                error,
+                processed: index + 1,
+            })?;
+        if released {
             deferred += 1;
         }
     }
