@@ -2,13 +2,13 @@
 //!   `coord_task_repo::set_task_project_in_txn` writes `coord.tasks.project_id` and, in the same transaction, closes the
 //!   old Project CONTAINS Task revision and opens the new one at one DB-clock instant; no other caller can write a
 //!   CONTAINS revision.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
+//! Depends-on: crates=[humaux-application, humaux-projection, humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
 //!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
 //!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subject_roles, private.subjects]
 //!   x=[coord.change_task_customer_binding], PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding],
 //!   PostgreSQL(role_migration_owner)];
-//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
+//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::brief_read, adapters::continuity_repo, application::brief, projection::serving, adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
 //!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
 //! Called-by: [cargo-test]

@@ -1,5 +1,5 @@
 //! `application::brief` — Read a project or user brief from one closed snapshot.
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde_json]; services=[]; env=[]; modules=[application::continuity, domain::context, domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::brief]
+//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde_json]; services=[]; env=[]; modules=[retrieval::envelope, application::continuity, domain::context, domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::brief]
 //! Called-by: [adapters::brief_read, tests]
 //! Invariants: [prefix carries no clock, score or map; order is fixed by retrieval::brief]
 //! Spec: §25.3; §25.4; ADR-0093

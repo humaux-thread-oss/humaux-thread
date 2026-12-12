@@ -1,6 +1,6 @@
 //! `adapters::continuity_read` — Project Continuity W2 PostgreSQL reader.
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-retrieval, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_log] x=[private.read_continuity_project_storage_v1]]; env=[]; modules=[adapters::applicability_repo, adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::read_materialize, application::continuity, domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::handoff]
-//! Called-by: [adapters::continuity_authorization, gateway::bootstrap, tests]
+//! Called-by: [adapters::brief_read, adapters::continuity_authorization, gateway::bootstrap, tests]
 //! Invariants: [the whole read is one REPEATABLE READ READ ONLY gateway transaction; only an authorized parent
 //!   installs the workspace; an incomplete read is CannotEstablishCompleteness, an unauthorized one NotFound]
 //! Spec: none

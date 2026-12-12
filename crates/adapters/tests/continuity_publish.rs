@@ -1,10 +1,10 @@
 //! `adapters::tests::continuity_publish` — CAS, merge and G-289 source-closure gates against real PostgreSQL.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio,
+//! Depends-on: crates=[humaux-projection, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio,
 //!   uuid]; services=[PostgreSQL(owner) r=[ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_evidence_links, private.memory_records] w=[control.memberships, control.users, control.workspace_memberships, control.private_reasoning_domains,
 //!   control.tenants, control.workspaces, ops.outbox, projection.stream_log, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records], PostgreSQL(role_gateway)
 //!   r=[private.continuity_facet_slots, private.continuity_facet_versions] x=[private.publish_continuity_facet]];
-//!   env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[contracts::config_registry, adapters::continuity_repo, adapters::postgres,
+//!   env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::brief_read, application::brief, projection::serving, contracts::config_registry, adapters::continuity_repo, adapters::postgres,
 //!   adapters::continuity_read, application::continuity, domain::context, domain::continuity, domain::error, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [G-M14-1: two overlapping publishes of one scalar slot leave exactly one version, one winner and one
