@@ -525,6 +525,9 @@ async fn confirm_predecessor(
         },
         Err(error) => Some(error),
     };
+    if cancel_error == Some(ErrorCode::DependencyUnavailable) {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
     let permanent = cancel_error.filter(|error| {
         matches!(
             error,
