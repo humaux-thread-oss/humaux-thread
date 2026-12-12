@@ -17,7 +17,7 @@ use humaux_application::continuity::{
     W2_FORCED_UNAVAILABLE,
 };
 use humaux_domain::{
-    context::ContextBudget,
+    context::{ContextBudget, FrozenReads},
     continuity::{ContinuityFacetKind, ProjectId},
     error::ErrorCode,
     grounding::{
@@ -517,82 +517,9 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         budget: ContextBudget,
     ) -> Result<ClosedContinuitySnapshot, ErrorCode> {
         let mut tx = begin_read(&self.pool, authorization).await?;
-        let raw = read_raw_slots(&mut tx, authorization, project_id, requested_workspace).await?;
-        if raw.is_empty() {
-            return Err(ErrorCode::NotFound);
-        }
-        if raw.len() != ContinuityFacetKind::ALL.len() {
-            return Err(ErrorCode::CannotEstablishCompleteness);
-        }
-        let first = raw.first().ok_or(ErrorCode::CannotEstablishCompleteness)?;
-        let storage_snapshot_seq = first
-            .storage_snapshot_seq
-            .filter(|value| *value >= 0)
-            .ok_or(ErrorCode::CannotEstablishCompleteness)?;
-        let storage_snapshot_token = first
-            .storage_snapshot_token
-            .clone()
-            .filter(|value| !value.is_empty())
-            .ok_or(ErrorCode::CannotEstablishCompleteness)?;
-        let workspace = WorkspaceId(
-            first
-                .workspace_id
-                .filter(|value| !value.is_nil())
-                .ok_or(ErrorCode::CannotEstablishCompleteness)?,
-        );
-        if first.project_id != Some(project_id.0)
-            || first.tenant_id != Some(authorization.tenant_id().0)
-            || requested_workspace.is_some_and(|requested| requested != workspace)
-            || raw.iter().any(|row| {
-                row.project_id != first.project_id
-                    || row.tenant_id != first.tenant_id
-                    || row.workspace_id != first.workspace_id
-                    || row.storage_snapshot_seq != first.storage_snapshot_seq
-                    || row.storage_snapshot_token != first.storage_snapshot_token
-            })
-        {
-            return Err(ErrorCode::CannotEstablishCompleteness);
-        }
-        let narrowed = authorization
-            .narrow(workspace)
-            .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
-        install_workspace_context(&mut tx, workspace).await?;
-        let mut facets = HashMap::with_capacity(ContinuityFacetKind::ALL.len());
-        for row in raw {
-            let facet = close_slot(&mut tx, &narrowed, row).await?;
-            if facets.insert(facet.kind, facet).is_some() {
-                return Err(ErrorCode::CannotEstablishCompleteness);
-            }
-        }
-        let facets: Vec<SourceFacetInput> = ContinuityFacetKind::ALL
-            .into_iter()
-            .map(|kind| {
-                facets
-                    .remove(&kind)
-                    .ok_or(ErrorCode::CannotEstablishCompleteness)
-            })
-            .collect::<Result<_, _>>()?;
-        let facets: [SourceFacetInput; 15] = facets
-            .try_into()
-            .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
-        let scope = Scope {
-            tenant_id: narrowed.tenant_id(),
-            user_id: narrowed.user_id(),
-            workspace_id: Some(workspace),
-            repository_id: None,
-            task_id: None,
-            run_id: None,
-            agent_id: None,
-        };
-        let frozen = fetch_frozen_in_txn(&mut tx, &narrowed, &scope).await?;
+        let (facets, frozen) =
+            project_inputs_in_txn(&mut tx, authorization, project_id, requested_workspace).await?;
         let handoff = assemble(ClosedFrozenReads(frozen), budget);
-        let storage_token_sha256: [u8; 32] =
-            Sha256::digest(storage_snapshot_token.as_bytes()).into();
-        if handoff.context_snapshot_seq != storage_snapshot_seq
-            || handoff.snapshot_token_sha256 != hex::encode(storage_token_sha256)
-        {
-            return Err(ErrorCode::CannotEstablishCompleteness);
-        }
         tx.commit()
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -624,7 +551,92 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
     }
 }
 
-async fn begin_read<'a>(
+/// Closes all authoritative facet sources and the selector snapshot before returning either.
+pub(crate) async fn project_inputs_in_txn(
+    tx: &mut Txn<'_>,
+    authorization: &impl ContinuityReadAuthorization,
+    project_id: ProjectId,
+    requested_workspace: Option<WorkspaceId>,
+) -> Result<([SourceFacetInput; 15], FrozenReads), ErrorCode> {
+    let raw = read_raw_slots(tx, authorization, project_id, requested_workspace).await?;
+    if raw.is_empty() {
+        return Err(ErrorCode::NotFound);
+    }
+    if raw.len() != ContinuityFacetKind::ALL.len() {
+        return Err(ErrorCode::CannotEstablishCompleteness);
+    }
+    let first = raw.first().ok_or(ErrorCode::CannotEstablishCompleteness)?;
+    let storage_snapshot_seq = first
+        .storage_snapshot_seq
+        .filter(|value| *value >= 0)
+        .ok_or(ErrorCode::CannotEstablishCompleteness)?;
+    let storage_snapshot_token = first
+        .storage_snapshot_token
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or(ErrorCode::CannotEstablishCompleteness)?;
+    let workspace = WorkspaceId(
+        first
+            .workspace_id
+            .filter(|value| !value.is_nil())
+            .ok_or(ErrorCode::CannotEstablishCompleteness)?,
+    );
+    if first.project_id != Some(project_id.0)
+        || first.tenant_id != Some(authorization.tenant_id().0)
+        || requested_workspace.is_some_and(|requested| requested != workspace)
+        || raw.iter().any(|row| {
+            row.project_id != first.project_id
+                || row.tenant_id != first.tenant_id
+                || row.workspace_id != first.workspace_id
+                || row.storage_snapshot_seq != first.storage_snapshot_seq
+                || row.storage_snapshot_token != first.storage_snapshot_token
+        })
+    {
+        return Err(ErrorCode::CannotEstablishCompleteness);
+    }
+    let narrowed = authorization
+        .narrow(workspace)
+        .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
+    install_workspace_context(tx, workspace).await?;
+    let mut facets = HashMap::with_capacity(ContinuityFacetKind::ALL.len());
+    for row in raw {
+        let facet = close_slot(tx, &narrowed, row).await?;
+        if facets.insert(facet.kind, facet).is_some() {
+            return Err(ErrorCode::CannotEstablishCompleteness);
+        }
+    }
+    let facets: Vec<SourceFacetInput> = ContinuityFacetKind::ALL
+        .into_iter()
+        .map(|kind| {
+            facets
+                .remove(&kind)
+                .ok_or(ErrorCode::CannotEstablishCompleteness)
+        })
+        .collect::<Result<_, _>>()?;
+    let facets: [SourceFacetInput; 15] = facets
+        .try_into()
+        .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
+    let scope = Scope {
+        tenant_id: narrowed.tenant_id(),
+        user_id: narrowed.user_id(),
+        workspace_id: Some(workspace),
+        repository_id: None,
+        task_id: None,
+        run_id: None,
+        agent_id: None,
+    };
+    let frozen = fetch_frozen_in_txn(tx, &narrowed, &scope).await?;
+
+    let storage_token_sha256: [u8; 32] = Sha256::digest(storage_snapshot_token.as_bytes()).into();
+    if frozen.context_snapshot_seq != storage_snapshot_seq
+        || frozen.snapshot_token_sha256 != hex::encode(storage_token_sha256)
+    {
+        return Err(ErrorCode::CannotEstablishCompleteness);
+    }
+    Ok((facets, frozen))
+}
+
+pub(crate) async fn begin_read<'a>(
     pool: &'a RuntimeDbPool,
     authorization: &impl ContinuityReadAuthorization,
 ) -> Result<Txn<'a>, ErrorCode> {

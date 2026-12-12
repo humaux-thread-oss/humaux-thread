@@ -1382,3 +1382,90 @@ fn g_289_removal_retains_basis_and_conflicting_hash_cannot_replace_it() {
         assert_merge_links(&fixture, result.facet_version_id.0, true);
     });
 }
+
+/// G-M14-3 reads the real publish door's version and body, then repeats the read after
+/// a NEXT_ACTIONS-only commit. A GOAL change controls that the prefix is not a constant.
+#[test]
+fn g_m14_3_brief_prefix_survives_next_actions_publish() {
+    use humaux_application::brief::{BriefRequest, read_brief};
+    use humaux_domain::context::BriefBudget;
+    use humaux_projection::serving::StreamFamily;
+    let name = "g_m14_3_brief_prefix_survives_next_actions_publish";
+    run_db_fixture::<Fixture, _>(name, |handle| {
+        let rt = runtime();
+        let port = humaux_adapters::brief_read::PostgresBriefReader(Arc::new(gateway_pool(
+            &rt,
+            &handle.gateway_dsn,
+        )));
+        let writes = gateway_raw(&rt, &handle.gateway_dsn);
+        let scope = handle.scope();
+        let family = StreamFamily::new(
+            scope.tenant_id(),
+            "workspace",
+            handle.workspace,
+            "knowledge",
+            "brief",
+        );
+        let key = family.with_version("v1");
+        let read = |project| {
+            rt.block_on(read_brief(
+                &port,
+                BriefRequest {
+                    authorization: &scope,
+                    workspace: WorkspaceId(handle.workspace),
+                    project,
+                    run: None,
+                    family: &family,
+                    key: &key,
+                },
+                BriefBudget::new(16_384, 60, 0, 0).unwrap(),
+            ))
+        };
+        let project = Some(ProjectId(handle.project));
+        let publish = |kind, body: &Value| {
+            let sources = handle.memory_source();
+            let cmd = command(handle.workspace, handle.project, kind, body, &sources, &[]);
+            let (PublishFacetOutcome::Published(result), _) =
+                one_publish(&rt, &writes, &scope, &cmd).unwrap()
+            else {
+                panic!("publish")
+            };
+            result.facet_version_id.0
+        };
+        assert_eq!(read(None).unwrap().project, None);
+        assert!(matches!(
+            read(Some(ProjectId::new())),
+            Err(ErrorCode::InvalidInput)
+        ));
+        let empty = read(project).unwrap().brief.unwrap();
+        let goal_id = publish(ContinuityFacetKind::Goal, &json!({"goal":"stable"}));
+        let result = read(project).unwrap();
+        assert_eq!(result.project, project);
+        let first = result.brief.unwrap();
+        let goal = serde_json::to_value(&first.prefix).unwrap();
+        let item = &goal["sections"][2]["content"]["Items"][0];
+        assert_eq!(item["facet_version_id"], goal_id.to_string());
+        assert_eq!(
+            serde_json::from_value::<String>(item["body"].clone()).unwrap(),
+            r#"{"goal":"stable"}"#
+        );
+        assert_ne!(empty.prefix_sha256, first.prefix_sha256);
+        let repeat = read(project).unwrap().brief.unwrap();
+        assert_eq!(first, repeat);
+        let next_id = publish(
+            ContinuityFacetKind::NextActions,
+            &json!({"items":[{"source_id":"next","text":"new tail"}]}),
+        );
+        let after = read(project).unwrap().brief.unwrap();
+        assert_eq!(
+            first.prefix_canonical_bytes(),
+            after.prefix_canonical_bytes(),
+            "G-M14-3 NEXT_ACTIONS changed prefix bytes"
+        );
+        assert_eq!(first.prefix_sha256, after.prefix_sha256);
+        let tail = serde_json::to_value(&after.tail).unwrap();
+        let next = &tail[1]["content"]["Items"][0];
+        assert_eq!(next["facet_version_id"], next_id.to_string());
+        assert_ne!(first.tail, after.tail);
+    });
+}

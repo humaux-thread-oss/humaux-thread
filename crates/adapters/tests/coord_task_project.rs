@@ -1631,3 +1631,78 @@ fn adr0141_rebind_and_revoke_serialize() {
         }
     });
 }
+
+#[test]
+fn g_m14_3_brief_resolves_visible_explicit_then_current_contains_then_user() {
+    use humaux_adapters::{
+        brief_read::PostgresBriefReader,
+        continuity_repo::{RegisterContinuityProject, register_project},
+    };
+    use humaux_application::brief::{BriefReadPort, BriefRequest};
+    use humaux_projection::serving::StreamFamily;
+    use std::sync::Arc;
+    run_db_fixture::<Fixture, _>("g_m14_3_brief_project_resolution", |mut handle| {
+        let first = ProjectId::new();
+        let second = ProjectId::new();
+        let workspace = WorkspaceId(handle.workspace_id);
+        for project in [first, second] {
+            handle
+                .rt
+                .block_on(register_project(
+                    &handle.runtime,
+                    &handle.auth,
+                    &RegisterContinuityProject {
+                        workspace_id: workspace,
+                        project_id: project,
+                        title: "brief fixture",
+                    },
+                ))
+                .unwrap();
+        }
+        let port = PostgresBriefReader(Arc::new(
+            handle.rt.block_on(handle.fresh_runtime()).unwrap(),
+        ));
+        let family = StreamFamily::new(
+            handle.auth.tenant_id(),
+            "workspace",
+            workspace.0,
+            "knowledge",
+            "brief",
+        );
+        let key = family.with_version("v1");
+        let authz = authorization_evidence(&mut handle);
+        let task = submit(&handle);
+        let run = claim(&handle, task);
+        let read = |explicit, fence| {
+            handle
+                .rt
+                .block_on(port.read_snapshot(BriefRequest {
+                    authorization: &handle.auth,
+                    workspace,
+                    project: explicit,
+                    run: Some((run.task_run_id, fence)),
+                    family: &family,
+                    key: &key,
+                }))
+                .map(|snap| snap.project)
+        };
+        assert_eq!(read(None, run.fencing_token), Ok(None));
+        move_task(&handle, authz, task, first.0).unwrap();
+        assert_eq!(read(None, run.fencing_token), Ok(Some(first)));
+        assert_eq!(read(Some(second), run.fencing_token), Ok(Some(second)));
+        assert_eq!(
+            read(Some(ProjectId::new()), run.fencing_token),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            read(
+                None,
+                humaux_domain::coordination::FencingToken(run.fencing_token.0 + 1)
+            ),
+            Ok(None)
+        );
+        move_task(&handle, authz, task, second.0).unwrap();
+        assert_eq!(read(None, run.fencing_token), Ok(Some(second)));
+        purge_relations(&mut handle);
+    });
+}

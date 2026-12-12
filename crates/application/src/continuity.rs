@@ -211,6 +211,16 @@ pub struct VerifiedCurrentFacet {
 }
 
 impl VerifiedCurrentFacet {
+    /// Source identities retained for the brief's customer-closure check in the same transaction.
+    pub fn source_ids(&self) -> (&[Uuid], &[Uuid]) {
+        (&self.memory_source_ids, &self.evidence_source_ids)
+    }
+
+    /// The selected immutable version and its verified body in the same snapshot.
+    pub(crate) fn version_and_body(&self) -> (Uuid, &Value) {
+        (self.facet_version_id, &self.body)
+    }
+
     /// Constructs a current facet only after binding the exact PostgreSQL `jsonb::text` bytes
     /// to the stored database digest. Parsing happens after that check, so no caller can pair an
     /// arbitrary [`Value`] with an unrelated hash or redefine the database canonical bytes.
