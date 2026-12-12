@@ -943,6 +943,15 @@ tests:
         exp_samples:
           - labels: 'capacity:additional_users{}'
             value: 15.999999999999996
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CapacityHeadroomReport
+        exp_alerts:
+          - exp_labels:
+              severity: info
+            exp_annotations:
+              additional_users: "16.00"
+              limiting_resource: cpu_busy
 
   # D4 min is over both budgeted resources: with CPU busy 0.50 (term 16) and PSI 0.15 (term 13.333333333333337), the
   # PSI term is the limiting one and must appear. The production {job,mode,instance} labels are what dropped it before
@@ -961,6 +970,15 @@ tests:
         exp_samples:
           - labels: 'capacity:additional_users{}'
             value: 13.333333333333337
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CapacityHeadroomReport
+        exp_alerts:
+          - exp_labels:
+              severity: info
+            exp_annotations:
+              additional_users: "13.33"
+              limiting_resource: cpu_psi
 
   # D4 zero-denominator guard, idle host: busy 0 and PSI 0 with 40 tenants would be +Inf; the rule emits no sample
   # (an idle host has no finite additional-user count), never Inf/NaN.
@@ -976,6 +994,10 @@ tests:
       - expr: capacity:additional_users
         eval_time: 5m
         exp_samples: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CapacityHeadroomReport
+        exp_alerts: []
 
   # D4 zero-denominator guard, zero weekly tenants: busy 0.50 and PSI 0.10 would be Inf/NaN; no sample.
   - interval: 1m
@@ -990,6 +1012,10 @@ tests:
       - expr: capacity:additional_users
         eval_time: 5m
         exp_samples: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CapacityHeadroomReport
+        exp_alerts: []
 
   # capacity CPU warning (M22-3 D3): 0.75 busy crosses 0.70; pending at 14 m, firing exactly when the 15 m `for:`
   # elapses at 15 m (a 14 m hold would already fire at 14 m; a 16 m hold would still be pending at 15 m).
