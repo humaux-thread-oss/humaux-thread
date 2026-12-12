@@ -12,6 +12,8 @@ edition = "cloud"
 workspace = true
 
 [dependencies]
+# why: bound one processor attempt and direct provider waits (§71.3); used-by: [billing-worker::process]
+tokio = { version = "1", features = ["time"] }
 # why: existing billing vocabularies and closed error codes (§52, §78.2); used-by: [billing-worker::normalize, billing-worker::signature, tests]
 humaux-domain = { path = "../../crates/domain" }
 # why: webhook envelope parsing (§71.3); used-by: [billing-worker::normalize, tests]

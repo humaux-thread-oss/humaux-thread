@@ -29903,6 +29903,14 @@ fn native_mcp_memory_grep_counts_pages_and_excludes() {
         "native_mcp_memory_grep_counts_pages_and_excludes",
         |mut handle| {
             let credential = enumeration_credential(&mut handle, "grep");
+            let note_prefix = format!("grepput{}", Uuid::new_v4().simple());
+            let note_wire = format!("{note_prefix}.{}", "n".repeat(32));
+            let note_credential = handle.seed_synthetic_service_credential(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &note_prefix,
+                &note_wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &note_wire),
+            );
             handle.seed_current_entitlement_and_window(40);
             let two = handle.seed_workspace_visible_context_record();
             set_memory_content(
@@ -29924,6 +29932,13 @@ fn native_mcp_memory_grep_counts_pages_and_excludes() {
             );
             let bang = handle.seed_workspace_visible_context_record();
             set_memory_content(&mut handle, bang.memory_id, &json!({"title": "wow! done"}));
+            let legacy = handle.seed_workspace_visible_context_record();
+            let parity_body = "Canonical context\r\nCanonical grep \"quoted\" \\ tail";
+            set_memory_content(
+                &mut handle,
+                legacy.memory_id,
+                &json!({"title": "Canonical context", "key_claim": parity_body, "evidence_excerpt": "Evidence excerpt"}),
+            );
             let peer_user = handle.seed_peer_user();
             let private = handle.seed_workspace_visible_context_record();
             set_memory_content(
@@ -30140,6 +30155,49 @@ fn native_mcp_memory_grep_counts_pages_and_excludes() {
                 assert_eq!(rescoped["error"]["data"]["code"], "INVALID_INPUT", "{rescoped}");
                 let (_, multiline) = grep(json!({"action":"grep","pattern":"a\nb","workspace_id":workspace})).await;
                 assert_eq!(multiline["error"]["data"]["code"], "INVALID_INPUT", "{multiline}");
+
+                let (status, stored) = enumerate_call(
+                    address,
+                    &note_credential.bearer,
+                    json!({"action":"note_put","content":parity_body,"note_kind":"note",
+                           "idempotency_key":format!("grep-parity-{}", Uuid::now_v7()),"workspace_id":workspace}),
+                ).await;
+                assert_eq!(status, 200, "{stored}");
+                let note = assert_tool_response(&stored, ToolName::Memory);
+                assert_eq!(note["status"], "stored", "{stored}");
+                let event_only = Uuid::parse_str(note["memory_id"].as_str().expect("note memory id")).unwrap();
+                tokio::task::block_in_place(|| {
+                    let changed = handle.admin.execute(
+                        "UPDATE private.memory_records
+                         SET content = (content - 'key_claim') || '{\"evidence_excerpt\":\"Evidence excerpt\"}'::jsonb
+                         WHERE tenant_id = $1 AND memory_id = $2 AND content ? 'key_claim'",
+                        &[&handle.tenant_id, &event_only],
+                    ).expect("strip the synthetic note's duplicate body");
+                    assert_eq!(changed, 1);
+                });
+
+                let pattern = "canonical grep";
+                let (status, first) = grep(json!({"action":"grep","pattern":pattern,"limit":1,"workspace_id":workspace})).await;
+                assert_eq!(status, 200, "{first}");
+                let page = &first["result"]["structuredContent"];
+                assert_eq!(page["total_memories"], 2, "Event-only and legacy bodies must both match: {first}");
+                let cursor = page["next_cursor"].as_str().expect("parity cursor");
+                let (status, second) = grep(json!({"action":"grep","pattern":pattern,"limit":1,"workspace_id":workspace,"cursor":cursor})).await;
+                assert_eq!(status, 200, "{second}");
+                let mut expected = [event_only, legacy.memory_id];
+                expected.sort_unstable();
+                for (response, (id, more)) in [first, second].iter().zip(expected.into_iter().zip([true, false])) {
+                    let page = &response["result"]["structuredContent"];
+                    assert_eq!(page["total_memories"], 2, "{response}");
+                    assert_eq!(page["total_matching_lines"], 2, "{response}");
+                    assert_eq!(page["has_more"], more, "{response}");
+                    assert_eq!(grep_keys(response), vec![(id.to_string(), 3)]);
+                    let item = &page["items"][0];
+                    assert_eq!(item["line"], "Canonical grep \"quoted\" \\ tail");
+                    assert_eq!(item["before"], "Canonical context\r");
+                    assert_eq!(item["after"], "Evidence excerpt");
+                    assert_eq!(item["memory_matching_lines"], 1);
+                }
                 server.abort();
             });
 

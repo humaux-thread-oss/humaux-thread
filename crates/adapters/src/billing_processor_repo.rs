@@ -1,5 +1,5 @@
 //! `adapters::billing_processor_repo` — maintenance-only 0300 doors (§71.3).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time, uuid]; services=[PostgreSQL(role_maintenance) r=[control.tenants] x=[control.billing_inbox_claim, control.billing_inbox_settle, control.billing_apply_subscription, control.billing_append_payment, control.billing_slot_observe, control.billing_handover_subscription]]; env=[];
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(role_maintenance) r=[control.tenants] x=[control.billing_inbox_claim, control.billing_inbox_settle, control.billing_apply_subscription, control.billing_append_payment, control.billing_slot_observe, control.billing_handover_subscription]]; env=[];
 //!   modules=[adapters::entitlement_repo, adapters::postgres, application::billing, application::billing_process, domain::billing, domain::error, domain::ids]
 //! Called-by: [billing-worker::process, tests]
 //! Invariants: [no gateway caller; 0300/0301/0305/0307 owner doors; C2 alone writes snapshots]
@@ -9,7 +9,7 @@ use humaux_application::billing::{
     ExternalSubscriptionRef, ProviderSubscription, VerifiedBillingEvent,
 };
 use humaux_application::billing_process::{
-    BillingClaim, BillingEffects, BillingEventPayload, BillingInbox,
+    BillingClaim, BillingEffects, BillingEventPayload, BillingInbox, ProcessorBudget,
 };
 use humaux_domain::{
     billing::{BillingProviderId, InboxStatus, SubscriptionState},
@@ -19,22 +19,32 @@ use humaux_domain::{
 use serde_json::Value;
 use sqlx::{Acquire, Row};
 use time::OffsetDateTime;
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 /// Attach the maintenance pool and provider envelope decoder to the billing inbox port.
 pub fn processor_inbox<P: BillingEventPayload + 'static>(
     pool: &MaintenanceDbPool,
     payload: fn(Value) -> P,
+    budget: ProcessorBudget,
+    deadline: Instant,
 ) -> impl BillingInbox<Payload = P> + '_ {
-    PgBillingInbox { pool, payload }
+    PgBillingInbox {
+        pool,
+        payload,
+        budget,
+        deadline,
+    }
 }
 
 struct PgBillingInbox<'a, P> {
     pool: &'a MaintenanceDbPool,
     payload: fn(Value) -> P,
+    budget: ProcessorBudget,
+    deadline: Instant,
 }
 
-struct PgBillingClaim<'a>(Txn<'a>);
+struct PgBillingClaim<'a>(Txn<'a>, Instant);
 struct PgBillingEffects<'a>(Txn<'a>);
 
 #[async_trait::async_trait]
@@ -46,12 +56,19 @@ impl<P: BillingEventPayload + 'static> BillingInbox for PgBillingInbox<'_, P> {
     type Payload = P;
 
     async fn claim(&self) -> Result<Option<(Self::Claim<'_>, VerifiedBillingEvent, P)>, ErrorCode> {
-        let mut txn = begin_processor(self.pool).await?;
+        let acquire_by = self.deadline.min(Instant::now() + self.budget.acquire);
+        let mut txn = timeout_at(acquire_by, begin_processor(self.pool))
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        configure_processor_timeouts(&mut txn, self.budget).await?;
         let rows = inbox_claim(&mut txn, 1).await?;
-        Ok(rows
-            .into_iter()
-            .next()
-            .map(|(event, payload)| (PgBillingClaim(txn), event, (self.payload)(payload))))
+        Ok(rows.into_iter().next().map(|(event, payload)| {
+            (
+                PgBillingClaim(txn, self.deadline),
+                event,
+                (self.payload)(payload),
+            )
+        }))
     }
 }
 
@@ -73,6 +90,11 @@ impl BillingClaim for PgBillingClaim<'_> {
         error: Option<ErrorCode>,
     ) -> Result<(), ErrorCode> {
         inbox_settle(&mut self.0, event, status, error).await?;
+        // timeout_at may poll a ready future after its limit. Never start a late commit.
+        if Instant::now() >= self.1 {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        // After sending COMMIT, a missing acknowledgement requires durable inbox readback.
         self.0
             .commit()
             .await
@@ -88,10 +110,12 @@ impl BillingEffects for PgBillingEffects<'_> {
 
     async fn lock_subscription(
         &mut self,
-        provider: BillingProviderId,
+        tenant: TenantId,
+        event: &VerifiedBillingEvent,
         reference: &str,
     ) -> Result<(), ErrorCode> {
-        lock_subscription(&mut self.0, provider, reference).await
+        acquire_billing_scope_in_txn(&mut self.0, tenant, event).await?;
+        lock_subscription(&mut self.0, event.provider, reference).await
     }
 
     async fn append_payment(
@@ -128,7 +152,8 @@ impl BillingEffects for PgBillingEffects<'_> {
     }
 
     async fn recompute_entitlements(&mut self, tenant: TenantId) -> Result<(), ErrorCode> {
-        entitlement_repo::recompute_in_txn(&mut self.0, tenant).await?;
+        entitlement_repo::recompute_in_txn_with_retryable(&mut self.0, tenant, retryable_sqlstate)
+            .await?;
         Ok(())
     }
 
@@ -149,10 +174,14 @@ impl BillingEffects for PgBillingEffects<'_> {
 
 /// §71.3: caller-owned processor transaction; database access remains in this adapter.
 pub type Txn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+fn retryable_sqlstate(code: &str) -> bool {
+    matches!(code, "55P03" | "57014" | "40P01" | "25P04")
+}
+
 fn db_error(error: sqlx::Error) -> ErrorCode {
     match error {
         sqlx::Error::Database(ref db) => match db.code().as_deref() {
-            Some("55P03" | "57014" | "40P01") => ErrorCode::DependencyUnavailable,
+            Some(code) if retryable_sqlstate(code) => ErrorCode::DependencyUnavailable,
             Some("42501") => ErrorCode::Forbidden,
             Some("23505") => ErrorCode::Conflict,
             Some("22023" | "22P02" | "23502" | "23514") => ErrorCode::InvalidInput,
@@ -166,6 +195,21 @@ fn db_error(error: sqlx::Error) -> ErrorCode {
 pub async fn begin_processor(pool: &MaintenanceDbPool) -> Result<Txn<'_>, ErrorCode> {
     // dep: PostgreSQL(role_maintenance) — caller owns claim/apply/recompute/settle atomicity
     pool.pool().begin().await.map_err(db_error)
+}
+
+async fn configure_processor_timeouts(
+    txn: &mut Txn<'_>,
+    budget: ProcessorBudget,
+) -> Result<(), ErrorCode> {
+    // dep: PostgreSQL(role_maintenance) — local to this claim, including its settlement.
+    sqlx::query("SELECT set_config('lock_timeout',$1,true), set_config('statement_timeout',$2,true), set_config('transaction_timeout',$3,true)")
+        .bind(format!("{}ms", budget.lock.as_millis()))
+        .bind(format!("{}ms", budget.statement.as_millis()))
+        .bind(format!("{}ms", budget.transaction.as_millis()))
+        .execute(&mut **txn)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }
 
 /// §71.3: failed effects roll back to this savepoint while the outer inbox claim stays locked.
@@ -354,8 +398,8 @@ pub async fn inbox_settle(
 }
 
 /// §71.3: caller must hold `lock_subscription` for this reference before the authoritative fetch.
-/// Applies one provider event once; `tenant` must match the transaction GUC. The caller next invokes
-/// `entitlement_repo::recompute_in_txn` before commit (§76 / M04 D13(h)); plan IDs come from configuration (§78.1).
+/// Applies one provider event once; `tenant` must match the transaction GUC. The caller recomputes
+/// entitlements before commit (§76 / M04 D13(h)); plan IDs come from configuration (§78.1).
 pub async fn apply_subscription_in_txn(
     txn: &mut Txn<'_>,
     tenant: TenantId,
@@ -453,7 +497,7 @@ fn db_error_transient_sqlstates() {
             sqlx::error::ErrorKind::Other
         }
     }
-    for code in ["55P03", "57014", "40P01"] {
+    for code in ["55P03", "57014", "40P01", "25P04"] {
         assert_eq!(
             db_error(sqlx::Error::Database(Box::new(SqlState(code)))),
             ErrorCode::DependencyUnavailable,
