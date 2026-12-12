@@ -409,6 +409,12 @@ async fn apply(
                     SubscriptionState::PastDue | SubscriptionState::CancelAtPeriodEnd
                 )
             {
+                if old.provider == event.provider && old.state == SubscriptionState::Active {
+                    effect
+                        .lock_subscription(tenant, event, &old.reference.0)
+                        .await?;
+                    let _ = cancel(&old.reference).await;
+                }
                 return Err(ErrorCode::Conflict);
             }
             if fetched.customer.0.is_empty()
