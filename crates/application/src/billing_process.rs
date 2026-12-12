@@ -544,7 +544,7 @@ async fn confirm_predecessor(
         if permanent.is_none() {
             match observed.status {
                 Active => return Err(ErrorCode::Conflict),
-                ScheduledCancel => return Ok(()),
+                ScheduledCancel | PastDue => return Ok(()),
                 _ => {}
             }
         }
