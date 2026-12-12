@@ -17158,6 +17158,9 @@ executed by:
 ### `subprocess(rustc)`
 - `xtask::architecture_check`
 
+### `subprocess(semantic_recall_wiring)`
+- `gateway::tests::semantic_recall_wiring`
+
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
 - `maintenance::tests::spike`

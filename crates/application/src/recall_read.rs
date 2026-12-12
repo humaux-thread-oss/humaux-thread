@@ -2153,6 +2153,17 @@ pub trait RecallAsyncSupport: Send + Sync {
         call: BoxFuture<'_, RerankAnswer>,
     ) -> Option<RerankAnswer>;
 
+    /// Bound the call by both the local wait and the absolute rerank cutoff.
+    /// Runtimes without deadline support leave this optional call unpolled.
+    async fn timeout_rerank_until(
+        &self,
+        _wait: Duration,
+        _deadline: Instant,
+        _call: BoxFuture<'_, RerankAnswer>,
+    ) -> Option<RerankAnswer> {
+        None
+    }
+
     fn spawn_query_log(
         &self,
         request_id: Uuid,
@@ -3240,7 +3251,7 @@ struct RerankStageInput<'a> {
 
 struct RerankReport {
     reranked_count: u32,
-    model: ProvenanceValue,
+    rerank_model_id: ProvenanceValue,
     failure: Option<RerankFailure>,
 }
 
@@ -3287,7 +3298,7 @@ async fn rerank_stage(
     let visible = memory_ids(items);
     let report = |settlement: Settlement<Uuid>| RerankReport {
         reranked_count: settlement.reranked_count,
-        model: settlement.rerank_model_id,
+        rerank_model_id: settlement.rerank_model_id,
         failure: settlement.failure,
     };
     if !input.selected || visible.is_empty() {
@@ -3324,29 +3335,32 @@ async fn rerank_stage(
         });
         return report(unavailable(&visible));
     };
-    let wait = input.wait_until.map_or(input.wait, |deadline| {
-        input
-            .wait
-            .min(deadline.saturating_duration_since(Instant::now()))
-    });
-    if wait.is_zero() {
+    let wait = input.wait;
+    if wait.is_zero()
+        || input
+            .wait_until
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    {
         async_support.record_diagnostic(RecallDiagnostic::RerankFailedClass {
             call_id: input.call_id,
             class: "no_budget",
         });
         return report(settle(&visible, &sent, lane.pin(), Executor::Unavailable));
     }
-    let answered = async_support
-        .timeout_rerank(
-            wait,
-            Box::pin(lane.port().rerank(RerankCall {
-                call_id: input.call_id,
-                query: input.query,
-                documents: &documents,
-                max_len: input.max_len,
-            })),
-        )
-        .await;
+    let call = Box::pin(lane.port().rerank(RerankCall {
+        call_id: input.call_id,
+        query: input.query,
+        documents: &documents,
+        max_len: input.max_len,
+    }));
+    let answered = match input.wait_until {
+        Some(deadline) => {
+            async_support
+                .timeout_rerank_until(wait, deadline, call)
+                .await
+        }
+        None => async_support.timeout_rerank(wait, call).await,
+    };
     let settlement = match &answered {
         Some(RerankAnswer::Scored { scores, model }) => settle(
             &visible,
@@ -3435,7 +3449,7 @@ where
                 id: format!("{model}@{embedding_version}"),
             },
         ),
-        rerank_model_id: rerank.model.clone(),
+        rerank_model_id: rerank.rerank_model_id.clone(),
         card_builder_version: ProvenanceValue::NotApplicable {},
         profile_fingerprint: request.profile_fingerprint_identity().clone(),
         profile: ProfileBlock {
@@ -3829,6 +3843,64 @@ mod recall_tests {
         fn record_diagnostic(&self, _diagnostic: RecallDiagnostic<'_>) {}
     }
 
+    #[derive(Default)]
+    struct AbsoluteSupport {
+        observed: Mutex<Vec<(Duration, Instant)>>,
+    }
+
+    #[async_trait]
+    impl RecallAsyncSupport for AbsoluteSupport {
+        async fn run_candidate_legs(
+            &self,
+            _dense: BoxFuture<'_, Result<Vec<RecallCandidate>, DenseLegFailure>>,
+            _sparse: Option<(
+                Duration,
+                BoxFuture<'_, Result<Vec<RecallCandidate>, &'static str>>,
+            )>,
+        ) -> (
+            Result<Vec<RecallCandidate>, DenseLegFailure>,
+            Option<(Result<Vec<RecallCandidate>, SparseLegFailure>, Duration)>,
+        ) {
+            unreachable!("not used in rerank_stage unit tests")
+        }
+
+        async fn timeout_rerank(
+            &self,
+            _wait: Duration,
+            _call: BoxFuture<'_, RerankAnswer>,
+        ) -> Option<RerankAnswer> {
+            panic!("positive absolute budget was routed to the relative port")
+        }
+
+        async fn timeout_rerank_until(
+            &self,
+            wait: Duration,
+            cutoff: Instant,
+            mut call: BoxFuture<'_, RerankAnswer>,
+        ) -> Option<RerankAnswer> {
+            self.observed.lock().unwrap().push((wait, cutoff));
+            std::future::poll_fn(|cx| {
+                assert!(Instant::now() < cutoff, "scorer must start before cutoff");
+                let std::task::Poll::Ready(answer) = call.as_mut().poll(cx) else {
+                    panic!("synthetic scorer must return on its first poll");
+                };
+                assert!(Instant::now() < cutoff, "scorer must finish before cutoff");
+                std::task::Poll::Ready(Some(answer))
+            })
+            .await
+        }
+
+        fn spawn_query_log(
+            &self,
+            _request_id: Uuid,
+            _log_port: Arc<dyn RecallQueryLogPort>,
+            _job: RecallQueryLogJob,
+        ) {
+        }
+
+        fn record_diagnostic(&self, _diagnostic: RecallDiagnostic<'_>) {}
+    }
+
     type Script = Box<dyn Fn(&[String]) -> RerankAnswer + Send + Sync>;
 
     struct StubPort {
@@ -3954,7 +4026,7 @@ mod recall_tests {
         .await;
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no rerank call");
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
-        assert_eq!(report.model, ProvenanceValue::NotApplicable {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::NotApplicable {});
         assert_eq!(report.reranked_count, 0);
         assert_eq!(report.failure, None);
     }
@@ -4029,7 +4101,7 @@ mod recall_tests {
         assert_eq!(items.len(), 4);
         assert_eq!(report.reranked_count, 3);
         assert_eq!(
-            report.model,
+            report.rerank_model_id,
             ProvenanceValue::Used {
                 id: pin().model_id().as_str().to_owned()
             }
@@ -4082,7 +4154,11 @@ mod recall_tests {
             let report = rerank_stage(&support, &stage, &mut items, &slots, &texts).await;
             assert_eq!(ids(&items), [1, 2, 3], "{label}: the fused order");
             assert_eq!(report.reranked_count, 0, "{label}");
-            assert_eq!(report.model, ProvenanceValue::CannotEstablish {}, "{label}");
+            assert_eq!(
+                report.rerank_model_id,
+                ProvenanceValue::CannotEstablish {},
+                "{label}"
+            );
             assert_eq!(report.failure, Some(failure), "{label}");
             assert_eq!(port.calls.load(Ordering::SeqCst), 1, "{label}: one call");
         }
@@ -4099,7 +4175,7 @@ mod recall_tests {
             rerank_stage(&support, &input(None, true, 25), &mut items, &slots, &texts).await;
         assert_eq!(ids(&items), [1, 2]);
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
 
         let port = reversing();
         let lane = RerankLane::new(port.clone(), pin());
@@ -4118,7 +4194,7 @@ mod recall_tests {
             Some(RerankFailure::Unavailable),
             "a selected branch that could not score is a failure"
         );
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
         assert_eq!(report.reranked_count, 0);
 
         let mut empty: Vec<MaterializedItem> = Vec::new();
@@ -4131,7 +4207,7 @@ mod recall_tests {
         )
         .await;
         assert_eq!(
-            report.model,
+            report.rerank_model_id,
             ProvenanceValue::NotApplicable {},
             "no visible Memory: nothing was selected to fail"
         );
@@ -4153,7 +4229,7 @@ mod recall_tests {
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no budget, no call");
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
     }
 
     #[tokio::test]
@@ -4178,8 +4254,57 @@ mod recall_tests {
         );
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
         assert_eq!(report.reranked_count, 0);
+    }
+
+    #[tokio::test]
+    async fn positive_rerank_budget_passes_the_original_wait_and_cutoff_to_the_absolute_port() {
+        let support = AbsoluteSupport::default();
+        let port = reversing();
+        let lane = RerankLane::new(port.clone(), pin());
+        let (slots, texts) = hydrated(&[1, 2, 3]);
+        let mut items = [memory(1), memory(2), memory(3)];
+        let mut stage = input(Some(&lane), true, 25);
+        let wait = Duration::from_secs(4);
+        let cutoff = Instant::now() + Duration::from_secs(1);
+        stage.wait = wait;
+        stage.wait_until = Some(cutoff);
+
+        let report = rerank_stage(&support, &stage, &mut items, &slots, &texts).await;
+
+        assert_eq!(*support.observed.lock().unwrap(), [(wait, cutoff)]);
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ids(&items), [3, 2, 1]);
+        assert_eq!(report.reranked_count, 3);
+        assert_eq!(report.failure, None);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_runtime_degrades_positive_absolute_budget_without_polling_the_scorer() {
+        let support = StubSupport {
+            timeout_rerank: false,
+        };
+        let port = reversing();
+        let lane = RerankLane::new(port.clone(), pin());
+        let (slots, texts) = hydrated(&[1, 2, 3]);
+        let mut items = [memory(1), memory(2), memory(3)];
+        let mut stage = input(Some(&lane), true, 25);
+        let cutoff = Instant::now() + Duration::from_secs(1);
+        stage.wait_until = Some(cutoff);
+        assert!(!stage.wait.is_zero());
+
+        let report = rerank_stage(&support, &stage, &mut items, &slots, &texts).await;
+
+        assert!(
+            Instant::now() < cutoff,
+            "legacy fallback had positive budget"
+        );
+        assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ids(&items), [1, 2, 3]);
+        assert_eq!(report.reranked_count, 0);
+        assert_eq!(report.failure, Some(RerankFailure::Unavailable));
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
     }
 
     #[test]
