@@ -1048,6 +1048,96 @@ fn drain_takes_highest_priority_first() {
     });
 }
 
+fn queue_by_priority(handle: &Handle) -> [String; 3] {
+    let addresses = [
+        unique_email("first"),
+        unique_email("second"),
+        unique_email("third"),
+    ];
+    for (to, priority) in addresses.iter().zip(EmailPriority::ALL) {
+        let mut request = req(handle, to, EmailStream::Transactional);
+        request.priority = priority;
+        let outcome = handle
+            .rt
+            .block_on(outbox::enqueue(
+                &handle.gateway,
+                &request,
+                &RecipientAllowlist::allow_all(),
+            ))
+            .expect("enqueue");
+        assert_eq!(outcome, outbox::EnqueueOutcome::Queued);
+    }
+    addresses
+}
+
+#[test]
+fn drain_limit_counts_suppressed_rows() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>("drain_limit_counts_suppressed_rows", |mut handle| {
+        let [first, second, third] = queue_by_priority(&handle);
+        let provider = RecordingEmailProvider::new();
+        let policy = SendPolicy {
+            allowlist: RecipientAllowlist::parse(Some("")),
+            max_sends_per_minute: None,
+        };
+        assert_eq!(drain(&handle, &provider, &policy, 0), 0);
+        assert_eq!(drain(&handle, &provider, &policy, 1), 1);
+        assert_eq!(state_of(&mut handle, &first), "SUPPRESSED");
+        assert_eq!(state_of(&mut handle, &second), "QUEUED");
+        assert_eq!(state_of(&mut handle, &third), "QUEUED");
+        assert!(provider.sent().is_empty());
+        let events: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM ops.email_delivery_events e \
+                 JOIN ops.email_outbox o USING (outbox_id) \
+                 WHERE o.user_id = $1 AND e.event_type = 'SUPPRESSED'",
+                &[&handle.user_id],
+            )
+            .expect("suppression events")
+            .get(0);
+        assert_eq!(events, 1);
+    });
+}
+
+fn recent_sends(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM ops.email_outbox WHERE sent_at > now() - interval '1 minute'",
+            &[],
+        )
+        .expect("count query")
+        .get(0)
+}
+
+#[test]
+fn drain_limit_keeps_the_send_slot_after_suppression() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "drain_limit_keeps_the_send_slot_after_suppression",
+        |mut handle| {
+            let [first, second, third] = queue_by_priority(&handle);
+            let provider = RecordingEmailProvider::new();
+            let mut policy = SendPolicy {
+                allowlist: RecipientAllowlist::parse(Some(&format!("{second},{third}"))),
+                max_sends_per_minute: Some(0),
+            };
+            assert_eq!(drain(&handle, &provider, &policy, 3), 0);
+            assert_eq!(state_of(&mut handle, &first), "QUEUED");
+            let cap = u32::try_from(recent_sends(&mut handle) + 1).expect("small cap");
+            policy.max_sends_per_minute = Some(cap);
+            assert_eq!(drain(&handle, &provider, &policy, 3), 2);
+            assert_eq!(state_of(&mut handle, &first), "SUPPRESSED");
+            assert_eq!(state_of(&mut handle, &second), "SENT");
+            assert_eq!(state_of(&mut handle, &third), "QUEUED");
+            let sent = provider.sent();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].to, second);
+        },
+    );
+}
+
 /// M22 D11: the per-minute cap bounds sends begun in the window; the rest stay QUEUED.
 #[test]
 fn send_cap_bounds_one_minute_window() {
@@ -1065,14 +1155,7 @@ fn send_cap_bounds_one_minute_window() {
                 .expect("enqueue");
         }
         // The cap is queue-wide, so size it relative to what other rows already used this minute.
-        let recent: i64 = handle
-            .admin
-            .query_one(
-                "SELECT count(*) FROM ops.email_outbox WHERE sent_at > now() - interval '1 minute'",
-                &[],
-            )
-            .expect("count query")
-            .get(0);
+        let recent = recent_sends(&mut handle);
         let policy = SendPolicy {
             allowlist: RecipientAllowlist::allow_all(),
             max_sends_per_minute: Some(u32::try_from(recent + 2).expect("small cap")),
