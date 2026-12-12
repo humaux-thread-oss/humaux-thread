@@ -93,10 +93,27 @@ expect "T-E5 collector telemetry 0.0.0.0" 1 $? "$tmp/e5g" "host 0.0.0.0 is not 1
 derive "$here/otel-collector.yml" "$tmp/otel-default.yml" '/endpoint: 127.0.0.1:4318/d'
 sh "$here/check-compose.sh" "$compose" "$tmp/otel-default.yml" >"$tmp/e5h" 2>&1
 expect "T-E5 collector default endpoint" 1 $? "$tmp/e5h" "2 listener lines"
-derive "$here/alertmanager.yml" "$tmp/am-cluster.yml" 's#^  group_by: \[alertname\]#&\
+derive "$here/alertmanager.yml" "$tmp/am-cluster.yml" 's#^route:$#&\
   cluster_listen_address: 127.0.0.1:9094#'
 sh "$here/check-compose.sh" "$compose" "$here/otel-collector.yml" "$tmp/am-cluster.yml" >"$tmp/e5i" 2>&1
 expect "T-E5 alertmanager cluster listener" 1 $? "$tmp/e5i" "listener or cluster setting: cluster_listen_address"
+
+retention_error="alertmanager: expected exactly one --data.retention=192h for the 168h weekly route; found"
+derive "$compose" "$tmp/retention-missing.yml" '/- --data\.retention=192h$/d'
+sh "$here/check-compose.sh" "$tmp/retention-missing.yml" >"$tmp/e5-retention-missing" 2>&1
+expect "T-E5 retention missing" 1 $? "$tmp/e5-retention-missing" "$retention_error []"
+derive "$compose" "$tmp/retention-short.yml" 's/--data\.retention=192h$/--data.retention=120h/'
+sh "$here/check-compose.sh" "$tmp/retention-short.yml" >"$tmp/e5-retention-short" 2>&1
+expect "T-E5 retention short" 1 $? "$tmp/e5-retention-short" "$retention_error ['--data.retention=120h']"
+derive "$compose" "$tmp/retention-duplicate.yml" 's/--data\.retention=192h$/&\
+      - --data.retention=120h/'
+sh "$here/check-compose.sh" "$tmp/retention-duplicate.yml" >"$tmp/e5-retention-duplicate" 2>&1
+expect "T-E5 retention duplicate" 1 $? "$tmp/e5-retention-duplicate" "$retention_error ['--data.retention=192h', '--data.retention=120h']"
+derive "$compose" "$tmp/retention-split.yml" 's/--data\.retention=192h$/&\
+      - --data.retention\
+      - 120h/'
+sh "$here/check-compose.sh" "$tmp/retention-split.yml" >"$tmp/e5-retention-split" 2>&1
+expect "T-E5 retention split-argument" 1 $? "$tmp/e5-retention-split" "$retention_error ['--data.retention=192h', '--data.retention']"
 
 sha=$HUMAUX_TEST_PROMTOOL_SHA256
 if [ "$(printf %.1s "$sha")" = 0 ]; then digit=1; else digit=0; fi

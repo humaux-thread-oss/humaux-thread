@@ -6,7 +6,9 @@
 
 use std::{
     collections::BTreeSet,
+    future::poll_fn,
     sync::{Arc, OnceLock},
+    task::Poll,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -274,6 +276,30 @@ impl RecallAsyncSupport for GatewayRecallSupport {
         tokio::time::timeout(wait, call).await.ok()
     }
 
+    async fn timeout_rerank_until(
+        &self,
+        wait: Duration,
+        deadline: Instant,
+        mut call: BoxFuture<'_, RerankAnswer>,
+    ) -> Option<RerankAnswer> {
+        let cutoff = Instant::now()
+            .checked_add(wait)
+            .map_or(deadline, |local| local.min(deadline));
+        // Tokio polls the scorer before its timer (#297).
+        let bounded_call = poll_fn(|cx| {
+            if Instant::now() >= cutoff {
+                Poll::Ready(None)
+            } else {
+                call.as_mut().poll(cx).map(Some)
+            }
+        });
+        tokio::time::timeout_at(cutoff.into(), bounded_call)
+            .await
+            .ok()
+            .flatten()
+            .filter(|_| Instant::now() < cutoff)
+    }
+
     fn spawn_query_log(
         &self,
         request_id: Uuid,
@@ -457,18 +483,20 @@ pub async fn search(
             input,
             project_context,
             startup: None,
+            execution_deadline: None,
         },
     )
     .await
 }
 
-struct RecallReadRequest {
-    input: RecallSearchRequest,
-    project_context: Option<RecallProjectContext>,
-    startup: Option<StartupRecall>,
+pub(crate) struct RecallReadRequest {
+    pub(crate) input: RecallSearchRequest,
+    pub(crate) project_context: Option<RecallProjectContext>,
+    pub(crate) startup: Option<StartupRecall>,
+    pub(crate) execution_deadline: Option<Instant>,
 }
 
-async fn search_with_reference(
+pub(crate) async fn search_with_reference(
     reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
     catalog: Arc<CanonicalCatalog>,
@@ -481,6 +509,7 @@ async fn search_with_reference(
         input,
         project_context,
         startup,
+        execution_deadline,
     } = request;
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
@@ -514,6 +543,7 @@ async fn search_with_reference(
         embedding_version: &runtime.embedding_version,
         embedding_dimension: runtime.dimension,
         handler_timeout: runtime.handler_timeout,
+        execution_deadline,
         rerank: runtime.rerank.as_ref(),
         text_processing_allowed,
         startup,
@@ -698,6 +728,7 @@ pub(crate) async fn startup_reference(
             RecallReadRequest {
                 input,
                 project_context: None,
+                execution_deadline: None,
                 startup: Some(StartupRecall {
                     target,
                     candidate_multiplier: requested
@@ -1201,5 +1232,144 @@ mod tests {
             )
             .await;
         assert_eq!(answer, None);
+    }
+
+    #[tokio::test]
+    async fn gateway_recall_support_does_not_poll_rerank_after_absolute_cutoff() {
+        let support = GatewayRecallSupport {
+            log_gate: Arc::new(Semaphore::new(1)),
+            log_deadline: Duration::from_secs(1),
+        };
+        let cutoff = Instant::now();
+        let sampled_at = cutoff - Duration::from_millis(50);
+        let wait = cutoff.duration_since(sampled_at);
+        let mut polled = false;
+        let answer = support
+            .timeout_rerank_until(
+                wait,
+                cutoff,
+                Box::pin(async {
+                    polled = true;
+                    RerankAnswer::Scored {
+                        scores: vec![1.0],
+                        model: pin(),
+                    }
+                }),
+            )
+            .await;
+        assert!(!polled, "scorer was polled after the absolute cutoff");
+        assert_eq!(answer, None);
+    }
+
+    #[tokio::test]
+    async fn gateway_recall_support_cancels_rerank_at_the_original_absolute_cutoff() {
+        let support = GatewayRecallSupport {
+            log_gate: Arc::new(Semaphore::new(1)),
+            log_deadline: Duration::from_secs(1),
+        };
+        let timer_start = Instant::now();
+        let cutoff = timer_start + Duration::from_millis(200);
+        let sampled_at = timer_start - Duration::from_millis(800);
+        let wait = cutoff.duration_since(sampled_at);
+        let release_scores = cutoff + Duration::from_millis(400);
+        assert!(release_scores < timer_start + wait);
+        let (lifetime, mut cancelled) = tokio::sync::oneshot::channel();
+        let mut first_poll = None;
+        let call = Box::pin(async {
+            first_poll = Some(Instant::now());
+            tokio::time::sleep_until(release_scores.into()).await;
+            let _ = lifetime.send(());
+            RerankAnswer::Scored {
+                scores: vec![1.0],
+                model: pin(),
+            }
+        });
+        let answer = support.timeout_rerank_until(wait, cutoff, call).await;
+        let finished = Instant::now();
+        let first_poll = first_poll.expect("positive budget must poll the scorer");
+        assert!(first_poll < cutoff, "first poll missed the positive window");
+        eprintln!(
+            "rerank clock: sampled_wait={wait:?} budget_at_poll={:?} finished_after_cutoff={:?}",
+            cutoff.duration_since(first_poll),
+            finished.saturating_duration_since(cutoff)
+        );
+        assert_eq!(answer, None, "rebasing the wait admitted a late score");
+        assert!(finished >= cutoff && finished < release_scores);
+        assert_eq!(
+            cancelled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed),
+            "the pending scorer must be dropped before releasing scores"
+        );
+    }
+
+    #[tokio::test]
+    async fn gateway_recall_support_does_not_repoll_a_scorer_past_the_local_cap() {
+        let support = GatewayRecallSupport {
+            log_gate: Arc::new(Semaphore::new(1)),
+            log_deadline: Duration::from_secs(1),
+        };
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        let cutoff = started + Duration::from_secs(10);
+        let mut first_poll = None;
+        let mut polls = 0;
+        let call = Box::pin(poll_fn(|_| {
+            polls += 1;
+            if polls == 1 {
+                first_poll = Some(Instant::now());
+                Poll::Pending
+            } else {
+                Poll::Ready(RerankAnswer::Scored {
+                    scores: vec![1.0],
+                    model: pin(),
+                })
+            }
+        }));
+        let mut bounded = Box::pin(support.timeout_rerank_until(wait, cutoff, call));
+        poll_fn(|cx| {
+            assert!(std::future::Future::poll(bounded.as_mut(), cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let after_local_cap = Instant::now() + wait;
+        tokio::time::sleep_until(after_local_cap.into()).await;
+        let repoll_at = Instant::now();
+        assert!(repoll_at >= after_local_cap && repoll_at < cutoff);
+        let answer = bounded.await;
+
+        assert!(first_poll.expect("scorer must start with local budget") < started + wait);
+        assert_eq!(polls, 1, "the local cap must block the second scorer poll");
+        assert_eq!(answer, None);
+    }
+
+    #[tokio::test]
+    async fn gateway_recall_support_discards_a_ready_score_crossing_cutoff_in_one_poll() {
+        let support = GatewayRecallSupport {
+            log_gate: Arc::new(Semaphore::new(1)),
+            log_deadline: Duration::from_secs(1),
+        };
+        let cutoff = Instant::now() + Duration::from_millis(200);
+        let mut returned_at = None;
+        let call = Box::pin(async {
+            assert!(Instant::now() < cutoff, "scorer must enter before cutoff");
+            while Instant::now() < cutoff {
+                std::thread::park_timeout(cutoff.saturating_duration_since(Instant::now()));
+            }
+            returned_at = Some(Instant::now());
+            RerankAnswer::Scored {
+                scores: vec![1.0],
+                model: pin(),
+            }
+        });
+
+        let answer = support
+            .timeout_rerank_until(Duration::from_secs(10), cutoff, call)
+            .await;
+
+        assert!(returned_at.expect("scorer must return in the same poll") >= cutoff);
+        assert_eq!(
+            answer, None,
+            "a score returned at or after cutoff was accepted"
+        );
     }
 }
