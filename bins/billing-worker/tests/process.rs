@@ -573,6 +573,7 @@ enum HandoverScenario {
     Unknown,
     ConfirmReadbackTimeout,
     TerminalReplay,
+    CancelError(StatusCode),
 }
 
 struct HandoverProvider {
@@ -633,6 +634,11 @@ async fn handover_get(
             && terminal_a
         {
             "GET canceled"
+        } else if matches!(provider.scenario, HandoverScenario::CancelError(_))
+            && reference == HANDOVER_A
+            && provider.subscriptions[HANDOVER_A]["status"] == "past_due"
+        {
+            "GET past_due"
         } else {
             "GET"
         };
@@ -700,6 +706,10 @@ async fn handover_cancel(
             .ok_or(StatusCode::NOT_FOUND)?;
         if !matches!(subscription["status"].as_str(), Some("past_due" | "unpaid")) {
             return Err(StatusCode::CONFLICT);
+        }
+        if let HandoverScenario::CancelError(status) = scenario {
+            provider.requests.push(("RETURN fixed error", reference));
+            return Err(status);
         }
         if scenario == HandoverScenario::Unknown {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -1256,6 +1266,104 @@ fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
         after.charges,
         json!([["txn_successor", "CHARGE", 1210, "USD"]])
     );
+}
+
+#[test]
+fn m04_c2b_cancel_rate_limited_stays_received() {
+    let gate = stringify!(m04_c2b_cancel_rate_limited_stays_received);
+    run_db_fixture::<Fixture, _>(gate, |h| {
+        check_handover_cancel_error(h, gate, StatusCode::TOO_MANY_REQUESTS);
+    });
+}
+
+#[test]
+fn m04_c2b_cancel_permanent_failure_is_not_reclaimed() {
+    let gate = stringify!(m04_c2b_cancel_permanent_failure_is_not_reclaimed);
+    run_db_fixture::<Fixture, _>(gate, |h| {
+        check_handover_cancel_error(h, gate, StatusCode::BAD_REQUEST);
+    });
+}
+
+fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
+    let (a, b) = seed_handover(&mut h, gate, "past_due");
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+    let owner_inbox = |h: &mut Handle| -> Value {
+        h.admin
+            .query_one(
+                "SELECT to_jsonb(i) FROM control.billing_inbox i
+                 WHERE provider='creem' AND event_id=$1",
+                &[&HANDOVER_EVENT],
+            )
+            .unwrap()
+            .get(0)
+    };
+    let baseline = owner_inbox(&mut h);
+    assert_eq!(baseline["status"], "RECEIVED");
+    assert!(baseline["error_class"].is_null());
+    assert!(baseline["processed_at"].is_null());
+    let before_effects = effects(&mut h);
+    let before_ledger = handover_ledger(&mut h);
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::CancelError(status),
+        cancel_failed_at: None,
+        final_b: None,
+        order: None,
+    }));
+    let (provider, server) = handover_server(&h, remote.clone());
+    let poll = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let result = poll(&h);
+    let requests = [
+        ("GET", HANDOVER_B.into()),
+        ("GET past_due", HANDOVER_A.into()),
+        ("POST", HANDOVER_A.into()),
+        ("RETURN fixed error", HANDOVER_A.into()),
+        ("GET past_due", HANDOVER_A.into()),
+    ];
+    assert_eq!(
+        remote.lock().unwrap().requests,
+        requests,
+        "{gate}: HTTP path"
+    );
+    let observed = owner_inbox(&mut h);
+    assert_eq!(
+        effects(&mut h),
+        before_effects,
+        "{gate}: zero local effects"
+    );
+    assert_eq!(
+        handover_ledger(&mut h),
+        before_ledger,
+        "{gate}: zero ledger effects"
+    );
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        assert_eq!(
+            result,
+            Err(ErrorCode::DependencyUnavailable),
+            "{gate}: 429 is retryable"
+        );
+        assert_eq!(observed, baseline, "{gate}: preserve the full RECEIVED row");
+    } else {
+        assert_eq!(
+            result,
+            Ok(true),
+            "{gate}: 400 must settle a terminal failure"
+        );
+        assert_eq!(observed["status"], "FAILED");
+        assert_eq!(observed["error_class"], "PROVIDER_PERMANENT");
+        assert!(!observed["processed_at"].is_null());
+        assert_eq!(
+            poll(&h),
+            Ok(false),
+            "{gate}: failed event cannot be reclaimed"
+        );
+        assert_eq!(owner_inbox(&mut h), observed);
+        assert_eq!(effects(&mut h), before_effects);
+        assert_eq!(handover_ledger(&mut h), before_ledger);
+        assert_eq!(remote.lock().unwrap().requests, requests);
+    }
+    server.abort();
 }
 
 #[test]
