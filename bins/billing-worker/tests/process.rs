@@ -1,6 +1,6 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay], PostgreSQL(role_maintenance)]; env=[];
+//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments, control.commit_timeout_crossed] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants, control.commit_timeout_crossed] x=[control.billing_fixture_delay, control.commit_timeout_barrier], PostgreSQL(role_maintenance)]; env=[];
 //!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, application::billing, application::billing_process, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::normalize, billing-worker::tests::support::fixture_credential, domain::billing, domain::egress, domain::error, domain::ids, domain::plan, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [real maintenance identity; complete snapshot and effect counts; no mock PostgreSQL]
@@ -1256,6 +1256,239 @@ fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
         after.charges,
         json!([["txn_successor", "CHARGE", 1210, "USD"]])
     );
+}
+
+#[test]
+fn m04_c2b_commit_timeout_applied() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_commit_timeout_applied), |h| {
+        check_handover_commit_timeout(h, true, false);
+    });
+}
+
+#[test]
+fn m04_c2b_commit_timeout_not_applied() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_commit_timeout_not_applied), |h| {
+        check_handover_commit_timeout(h, false, true);
+    });
+}
+
+fn check_handover_commit_timeout(mut h: Handle, applied: bool, reject_commit: bool) {
+    let (mut a, mut b) = seed_handover(&mut h, "outer COMMIT timeout", "past_due");
+    a["customer"] = json!("cust_commit_timeout");
+    b["customer"] = a["customer"].clone();
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+    let inbox = |h: &mut Handle| -> Value {
+        h.admin
+            .query_one(
+                "SELECT to_jsonb(i) FROM control.billing_inbox i
+                 WHERE provider='creem' AND event_id=$1",
+                &[&HANDOVER_EVENT],
+            )
+            .unwrap()
+            .get(0)
+    };
+    let baseline_inbox = inbox(&mut h);
+    assert_eq!(baseline_inbox["status"], "RECEIVED");
+    assert_eq!(baseline_inbox["processed_at"], Value::Null);
+    assert_eq!(baseline_inbox["error_class"], Value::Null);
+    let baseline = handover_readback(&mut h);
+    let baseline_effects = effects(&mut h);
+    let baseline_ledger = handover_ledger(&mut h);
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::TerminalReplay,
+        cancel_failed_at: None,
+        final_b: None,
+        order: None,
+    }));
+    let (provider, server) = handover_server(&h, remote.clone());
+    let observer = install_handover_commit_barrier(&mut h, reject_commit);
+    let outcome = expire_handover_commit(&h, &provider, observer);
+    h.admin
+        .batch_execute("DROP TRIGGER commit_timeout_barrier ON control.billing_inbox")
+        .unwrap();
+
+    let mut requests = vec![
+        ("GET", HANDOVER_B.into()),
+        ("GET", HANDOVER_A.into()),
+        ("POST", HANDOVER_A.into()),
+        ("GET", HANDOVER_B.into()),
+    ];
+    {
+        let remote = remote.lock().unwrap();
+        assert_eq!(remote.requests, requests);
+        assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "canceled");
+    }
+    let poll = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    if applied {
+        assert_eq!(
+            inbox(&mut h)["status"],
+            "PROCESSED",
+            "timed-out COMMIT must settle B"
+        );
+        assert_eq!(outcome, "committed");
+    } else {
+        assert_eq!(
+            inbox(&mut h),
+            baseline_inbox,
+            "rejected COMMIT must preserve original RECEIVED row"
+        );
+        assert_eq!(effects(&mut h), baseline_effects);
+        assert_eq!(handover_ledger(&mut h), baseline_ledger);
+        assert_eq!(outcome, "aborted");
+        assert_eq!(poll(&h), Ok(true));
+        requests.extend([
+            ("GET", HANDOVER_B.into()),
+            ("GET canceled", HANDOVER_A.into()),
+            ("GET", HANDOVER_B.into()),
+        ]);
+    }
+    assert_eq!(remote.lock().unwrap().requests, requests);
+    assert_past_due_handover(&mut h, &baseline);
+    let settled = inbox(&mut h);
+    assert!(!settled["processed_at"].is_null());
+    let settled_effects = effects(&mut h);
+    let settled_ledger = handover_ledger(&mut h);
+    assert_eq!(poll(&h), Ok(false));
+    assert_eq!(inbox(&mut h), settled);
+    assert_eq!(effects(&mut h), settled_effects);
+    assert_eq!(handover_ledger(&mut h), settled_ledger);
+    assert_eq!(remote.lock().unwrap().requests, requests);
+    server.abort();
+}
+
+fn install_handover_commit_barrier(h: &mut Handle, reject_commit: bool) -> Client {
+    h.admin
+        .batch_execute(&format!(
+            "CREATE SEQUENCE control.commit_timeout_crossed;
+             CREATE FUNCTION control.commit_timeout_barrier() RETURNS trigger
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+             BEGIN
+                 PERFORM pg_advisory_xact_lock(752,75);
+                 PERFORM nextval('control.commit_timeout_crossed');
+                 IF {reject_commit} THEN
+                     RAISE EXCEPTION 'synthetic outer COMMIT rejection';
+                 END IF;
+                 RETURN NULL;
+             END;
+             $fn$;
+             CREATE CONSTRAINT TRIGGER commit_timeout_barrier
+             AFTER UPDATE ON control.billing_inbox DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW
+             WHEN (NEW.provider='creem' AND NEW.event_id='{HANDOVER_EVENT}'
+                   AND NEW.status='PROCESSED')
+             EXECUTE FUNCTION control.commit_timeout_barrier()"
+        ))
+        .unwrap();
+
+    // dep: PostgreSQL(owner) — independent observer of the disposable COMMIT fixture.
+    let mut observer = Client::connect(&h._db.dsn(), NoTls).unwrap();
+    observer
+        .batch_execute("SELECT pg_advisory_lock(752,75)")
+        .unwrap();
+    observer
+}
+
+fn waiting_handover_commit(observer: &mut Client) -> Option<(i32, String)> {
+    observer
+        .query_opt(
+            "SELECT a.pid,a.backend_xid::text FROM pg_stat_activity a
+             JOIN pg_locks l USING (pid)
+             WHERE a.datname=current_database() AND a.state='active'
+               AND upper(rtrim(a.query,'; '))='COMMIT'
+               AND a.wait_event_type='Lock' AND a.wait_event='advisory'
+               AND l.locktype='advisory' AND l.classid=752 AND l.objid=75
+               AND l.objsubid=2 AND NOT l.granted
+               AND pg_backend_pid()=ANY(pg_blocking_pids(a.pid))",
+            &[],
+        )
+        .unwrap()
+        .map(|row| (row.get::<_, i32>(0), row.get::<_, String>(1)))
+}
+
+fn observe_handover_commit(
+    mut observer: Client,
+    waiting: tokio::sync::oneshot::Sender<()>,
+    expired: tokio::sync::oneshot::Receiver<()>,
+) -> String {
+    let limit = Instant::now() + Duration::from_secs(10);
+    let pending = loop {
+        if let Some(pending) = waiting_handover_commit(&mut observer) {
+            break pending;
+        }
+        assert!(
+            Instant::now() < limit,
+            "outer COMMIT must reach the event barrier"
+        );
+    };
+    waiting.send(()).unwrap();
+    expired.blocking_recv().unwrap();
+    assert_eq!(
+        waiting_handover_commit(&mut observer),
+        Some(pending.clone()),
+        "same outer COMMIT must still await release after processor timeout"
+    );
+    observer
+        .batch_execute("SELECT pg_advisory_unlock(752,75)")
+        .unwrap();
+    let mut ended = observer.transaction().unwrap();
+    ended
+        .batch_execute("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='6s'")
+        .unwrap();
+    ended
+        .query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            &[&format!("billing-event:creem:{HANDOVER_EVENT}")],
+        )
+        .expect("the original transaction must release its event lock");
+    let row = ended
+        .query_one(
+            "SELECT pg_xact_status($1::text::xid8),
+                    (SELECT is_called FROM control.commit_timeout_crossed)",
+            &[&pending.1],
+        )
+        .unwrap();
+    assert!(
+        row.get::<_, bool>(1),
+        "COMMIT must cross the released barrier"
+    );
+    let outcome: String = row.get(0);
+    ended.rollback().unwrap();
+    use std::io::Write as _;
+    writeln!(
+        std::io::stderr().lock(),
+        "outer COMMIT event={HANDOVER_EVENT} pid={} xid={} pending before and after DependencyUnavailable; status={outcome}",
+        pending.0, pending.1
+    )
+    .unwrap();
+    outcome
+}
+
+fn expire_handover_commit(h: &Handle, provider: &CreemClient, observer: Client) -> String {
+    let clock = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    clock.block_on(async {
+        let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
+        let (expired_tx, expired_rx) = tokio::sync::oneshot::channel();
+        let observe = tokio::task::spawn_blocking(move || {
+            observe_handover_commit(observer, waiting_tx, expired_rx)
+        });
+        let attempt = process_one(&h.pool, provider, &h.config);
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => panic!("outer COMMIT was not held: {result:?}"),
+            signal = waiting_rx => signal.expect("owner must observe the waiting COMMIT"),
+        }
+        tokio::time::pause();
+        tokio::time::advance(h.config.budget.invocation).await;
+        assert_eq!(attempt.await, Err(ErrorCode::DependencyUnavailable));
+        tokio::time::resume();
+        expired_tx.send(()).unwrap();
+        observe.await.unwrap()
+    })
 }
 
 #[test]
