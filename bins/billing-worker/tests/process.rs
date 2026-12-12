@@ -1259,6 +1259,127 @@ fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
 }
 
 #[test]
+fn m04_c2b_late_predecessor_events_preserve_successor() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_late_predecessor_events_preserve_successor),
+        |mut h| {
+            let tenant = h.tenant;
+            let (a, b) = seed_handover(&mut h, "late A after handover", "past_due");
+            let before = handover_readback(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [(HANDOVER_A.into(), a.clone()), (HANDOVER_B.into(), b)].into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::Standard,
+                cancel_failed_at: None,
+                final_b: None,
+                order: None,
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+            assert_eq!(run(&h), Ok(true));
+            assert_past_due_handover(&mut h, &before);
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                [
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", HANDOVER_A.into()),
+                    ("POST", HANDOVER_A.into()),
+                    ("GET", HANDOVER_B.into()),
+                ]
+            );
+
+            let successor = |h: &mut Handle| -> Value {
+                h.admin.query_one(
+                    "SELECT jsonb_build_array(to_jsonb(s),
+                       (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e))
+                          FROM control.subscription_events e WHERE e.subscription_id=s.subscription_id),
+                       (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)
+                          FROM control.entitlement_grants g WHERE g.tenant_id=s.tenant_id
+                            AND g.source='PLAN' AND g.source_ref_id=s.subscription_id),
+                       (SELECT to_jsonb(p) FROM control.entitlement_snapshots p WHERE p.tenant_id=s.tenant_id))
+                     FROM control.subscriptions s
+                     WHERE s.tenant_id=$1 AND s.provider='creem' AND s.provider_subscription_ref=$2",
+                    &[&h.tenant, &HANDOVER_B],
+                ).unwrap().get(0)
+            };
+            let successor_before = successor(&mut h);
+            let a_after_handover = handover_predecessor_rows(&mut h);
+            let ledger = handover_ledger(&mut h);
+            let mut refund = successor_payload(&h, "evt_late_refund_a", "txn_predecessor", &a);
+            refund["eventType"] = json!("refund.created");
+            refund["object"]["id"] = json!("refund_predecessor");
+            let refund_subscription = HANDOVER_A;
+            refund["object"]["subscription"]["id"] = json!(refund_subscription);
+            let mut transaction = refund["object"]["last_transaction"].take();
+            transaction["subscription"] = json!(refund_subscription);
+            refund["object"]["transaction"] = transaction;
+
+            for (event, reversal) in [("evt_late_cancel_a", false), ("evt_late_refund_a", true)] {
+                if reversal {
+                    insert_payload(&mut h, &refund);
+                } else {
+                    deliver_for(&mut h, event, "canceled", tenant, HANDOVER_A);
+                }
+                assert_eq!(run(&h), Ok(true), "{event}: claim");
+                assert_eq!(
+                    successor(&mut h),
+                    successor_before,
+                    "{event}: preserve B subscription, source event, PLAN rows and snapshot"
+                );
+                let applied: Value = h.admin.query_one(
+                    "SELECT jsonb_build_array(i.status,i.error_class,i.processed_at IS NOT NULL,
+                             s.provider_subscription_ref,e.from_state,e.to_state,
+                             jsonb_build_array(p.kind,p.amount_cents,p.currency,
+                               p.period_start=s.current_period_start AND p.period_end=s.current_period_end))
+                       FROM control.billing_inbox i
+                       JOIN control.subscription_events e ON (e.source_provider,e.source_event_id)=(i.provider,i.event_id)
+                       JOIN control.subscriptions s USING (subscription_id)
+                       LEFT JOIN control.billing_payments p ON p.tenant_id=s.tenant_id
+                         AND p.provider=i.provider AND p.provider_txn_ref=i.object_id
+                      WHERE i.provider='creem' AND i.event_id=$1 AND s.tenant_id=$2",
+                    &[&event, &tenant],
+                ).unwrap().get(0);
+                let after_a = handover_predecessor_rows(&mut h);
+                assert_eq!(after_a[0]["state"], "CANCELED");
+                assert_eq!(after_a[2], a_after_handover[2], "{event}: A PLAN history");
+                let payment = if reversal {
+                    json!(["REFUND", 123, "USD", true])
+                } else {
+                    json!([null, null, null, null])
+                };
+                assert_eq!(
+                    applied,
+                    json!([
+                        "PROCESSED",
+                        null,
+                        true,
+                        HANDOVER_A,
+                        "CANCELED",
+                        "CANCELED",
+                        payment
+                    ]),
+                    "{event}: settle A and record its own fact"
+                );
+                if reversal {
+                    let after_ledger = handover_ledger(&mut h);
+                    assert_eq!(after_ledger.as_array().unwrap().len(), 2);
+                    assert_eq!(after_ledger[0]["provider_txn_ref"], "refund_predecessor");
+                    assert_eq!(after_ledger[1], ledger[0], "B CHARGE remains identical");
+                } else {
+                    assert_eq!(handover_ledger(&mut h), ledger, "cancel adds no payment");
+                }
+            }
+            assert_eq!(
+                remote.lock().unwrap().requests[4..],
+                [("GET", HANDOVER_A.into()), ("GET", HANDOVER_A.into())]
+            );
+            server.abort();
+        },
+    );
+}
+
+#[test]
 fn m04_c2b_terminal_confirmation_interrupted_replay() {
     run_db_fixture::<Fixture, _>(
         stringify!(m04_c2b_terminal_confirmation_interrupted_replay),
