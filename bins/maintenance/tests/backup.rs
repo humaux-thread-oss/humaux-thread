@@ -387,6 +387,143 @@ fn backup_estimate_uses_the_latest_verified_receipt_with_bytes() {
 }
 
 #[test]
+fn backup_receipt_kind_matches_postgres_contract() {
+    use humaux_adapters::postgres::MaintenanceDbPool;
+    use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
+    use humaux_testkit::disposable::require_disposable;
+    use time::OffsetDateTime;
+
+    let Some(mut db) = throwaway::db(
+        "backup_receipt_kind_matches_postgres_contract",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    require_disposable(db.client()).expect("synthetic receipt database");
+    let version: i32 = db
+        .client()
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .expect("PostgreSQL version")
+        .get(0);
+    assert_eq!(version, 190000);
+    let check: String = db
+        .client()
+        .query_one(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+             WHERE conrelid = 'ops.backup_receipts'::regclass \
+               AND conname = 'backup_receipts_backup_type_check' AND convalidated",
+            &[],
+        )
+        .expect("validated live backup_type CHECK")
+        .get(0);
+    println!("G-M23-19 pg_version={version} backup_type={check}");
+
+    db.sql(
+        "BEGIN; SET LOCAL ROLE role_maintenance; \
+         INSERT INTO ops.backup_sets (backup_label, manifest_sha256) \
+           SELECT 'legacy-' || kind, decode(repeat('01', 32), 'hex') \
+           FROM (VALUES ('full'), ('diff'), ('incr')) AS kinds(kind); \
+         INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
+           manifest_sha256, verify_exit, verified_manifest_sha256, outcome) \
+           SELECT 'legacy-' || kind, kind, to_timestamp(1700000000 + n), to_timestamp(1700000000 + n), \
+             decode(repeat('01', 32), 'hex'), 0, decode(repeat('01', 32), 'hex'), 'VERIFIED' \
+           FROM (VALUES ('full', 1), ('diff', 2), ('incr', 3)) AS kinds(kind, n); COMMIT;",
+    );
+
+    let gauge = || {
+        let metrics =
+            throwaway::dr_evidence_pass(&db.maintenance_dsn, std::path::Path::new("/tmp"));
+        throwaway::sample_value(
+            &metrics,
+            r#"backup_last_success_timestamp_seconds{target="local"}"#,
+        )
+        .expect("last successful backup gauge")
+    };
+    let before = gauge();
+    assert_eq!(before, 1_700_000_003.0);
+    let stopped = OffsetDateTime::from_unix_timestamp(1_700_000_004).unwrap();
+    let digest = vec![2; 32];
+    let (result, stored) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let port = MaintenanceDbPool::connect(&db.maintenance_dsn)
+                .await
+                .expect("maintenance role");
+            let old = port
+                .status_snapshot()
+                .await
+                .expect("read old receipts")
+                .sets;
+            assert_eq!(
+                old.iter()
+                    .map(|set| (set.label.as_str(), set.verified))
+                    .collect::<Vec<_>>(),
+                [
+                    ("legacy-full", true),
+                    ("legacy-diff", true),
+                    ("legacy-incr", true)
+                ]
+            );
+            println!("G-M23-19 legacy status readback {old:?}");
+            port.bind_backup_set("rust-writer", &digest)
+                .await
+                .expect("bind synthetic manifest");
+            let result = record_receipt(
+                &port,
+                &BackupReceipt {
+                    backup_label: Some("rust-writer".into()),
+                    backup_started_at: Some(stopped),
+                    backup_stopped_at: Some(stopped),
+                    manifest_sha256: Some(digest.clone()),
+                    verify_exit: Some(0),
+                    verified_manifest_sha256: Some(digest),
+                    ..Default::default()
+                },
+            )
+            .await;
+            let stored = port
+                .status_snapshot()
+                .await
+                .expect("read post-write receipts")
+                .sets;
+            assert_eq!(&stored[..old.len()], old.as_slice(), "old receipts changed");
+            (result, stored)
+        });
+    let after = gauge();
+    match result {
+        Ok(_) => {
+            let row = db.client().query_one(
+                "SELECT backup_type, outcome FROM ops.backup_receipts WHERE backup_label = 'rust-writer'",
+                &[],
+            ).expect("Rust write readback");
+            assert_eq!(row.get::<_, &str>(0), "full");
+            assert_eq!(row.get::<_, &str>(1), "VERIFIED");
+            assert_eq!(stored.len(), 4);
+            assert_eq!(after, 1_700_000_004.0);
+            println!("G-M23-19 Rust wrote full VERIFIED; watermark {before} -> {after}");
+        }
+        Err(error) => {
+            let db_error = error
+                .as_database_error()
+                .expect("PostgreSQL rejected Rust write");
+            assert_eq!(db_error.code().as_deref(), Some("23514"));
+            assert_eq!(
+                db_error.constraint(),
+                Some("backup_receipts_backup_type_check")
+            );
+            assert_eq!(stored.len(), 3);
+            assert_eq!(count(&mut db, "ops.backup_receipts"), 3);
+            assert_eq!(after, before, "a rejected receipt advanced the watermark");
+            panic!(
+                "G-M23-19 Rust/PG backup_type mismatch: SQLSTATE 23514 backup_receipts_backup_type_check; watermark {before} -> {after}"
+            );
+        }
+    }
+}
+
+#[test]
 fn verified_receipt_requires_the_first_manifest_binding() {
     use humaux_adapters::postgres::MaintenanceDbPool;
     use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
