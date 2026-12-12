@@ -17,8 +17,15 @@ use std::{
     time::Duration,
 };
 
-use humaux_adapters::qdrant::{
-    PointId, QdrantOperation, QdrantPointPayload, ha_profile_for, upsert,
+use humaux_adapters::{
+    postgres::RuntimeDbPool,
+    qdrant::{
+        Distance, PointId, QdrantOperation, QdrantPointPayload, ShardingMethod,
+        create_collection_body, ha_profile_for, subject_index_body, tenant_index_body, upsert,
+    },
+};
+use humaux_application::retrieval_embedding_port::{
+    RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
 use humaux_domain::{
     authority::{AuthorityClass, AuthorityStatus, MemoryId},
