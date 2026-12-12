@@ -1280,6 +1280,241 @@ fn m04_c2b_final_b_period() {
     });
 }
 
+fn handover_ledger(h: &mut Handle) -> Value {
+    h.admin
+        .query_one(
+            "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY provider_txn_ref,kind),'[]')
+           FROM control.billing_payments p WHERE tenant_id=$1",
+            &[&h.tenant],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
+    let (a, b) = seed_handover(&mut h, "atomic rollback", "past_due");
+    let before = handover_readback(&mut h);
+    let before_rows = effects(&mut h);
+    let before_ledger = handover_ledger(&mut h);
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::Standard,
+        final_b: None,
+        order: None,
+    }));
+    let (provider, server) = handover_server(&h, remote.clone());
+    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let sqlstate = if retryable { "57014" } else { "XX000" };
+    // Sequence increments survive rollback in the throwaway DB (§71.3).
+    h.admin.batch_execute(&format!(
+        "CREATE SEQUENCE control.handover_fault_hits;
+         CREATE FUNCTION control.reject_handover_snapshot() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+         BEGIN
+           IF EXISTS (
+             SELECT 1 FROM control.subscriptions a
+             JOIN control.subscription_events ae ON ae.subscription_id=a.subscription_id
+             JOIN control.entitlement_grants ag ON ag.source_ref_id=a.subscription_id
+             JOIN control.subscriptions b ON b.tenant_id=a.tenant_id
+             JOIN control.subscription_events be ON be.subscription_id=b.subscription_id
+             JOIN control.entitlement_grants bg ON bg.source_ref_id=b.subscription_id
+             JOIN control.billing_payments p ON p.tenant_id=b.tenant_id
+             WHERE a.tenant_id=NEW.tenant_id
+               AND a.provider='creem' AND a.provider_subscription_ref='{HANDOVER_A}'
+               AND a.state='CANCELED' AND ae.from_state='PAST_DUE' AND ae.to_state='CANCELED'
+               AND ae.source_provider IS NULL AND ae.source_event_id IS NULL
+               AND ag.source='PLAN' AND ag.revoked_at=a.updated_at AND ag.feature='feature.byok'
+               AND b.provider='creem' AND b.provider_subscription_ref='{HANDOVER_B}'
+               AND b.state='ACTIVE' AND be.source_provider='creem'
+               AND be.source_event_id='{HANDOVER_EVENT}'
+               AND bg.source='PLAN' AND bg.revoked_at IS NULL AND bg.feature='feature.byok'
+               AND p.provider='creem' AND p.kind='CHARGE' AND p.provider_txn_ref='txn_successor'
+           ) THEN
+             PERFORM nextval('control.handover_fault_hits');
+             RAISE EXCEPTION 'handover snapshot fault after A and B effects' USING ERRCODE='{sqlstate}';
+           END IF;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_handover_snapshot BEFORE INSERT OR UPDATE ON control.entitlement_snapshots
+         FOR EACH ROW WHEN (NEW.tenant_id='{tenant}')
+         EXECUTE FUNCTION control.reject_handover_snapshot()",
+        tenant=h.tenant,
+    )).unwrap();
+
+    let first = run(&h);
+    let hit = h
+        .admin
+        .query_one(
+            "SELECT is_called AND last_value=1 FROM control.handover_fault_hits",
+            &[],
+        )
+        .unwrap()
+        .get::<_, bool>(0);
+    assert!(
+        hit,
+        "atomic rollback: recompute fault was reached after both staged effects"
+    );
+    let expected_inbox = if retryable {
+        assert_eq!(first, Err(ErrorCode::DependencyUnavailable));
+        json!(["RECEIVED", null, false])
+    } else {
+        assert_eq!(first, Ok(true));
+        json!(["FAILED", "INTERNAL", true])
+    };
+    let inbox: Value = h
+        .admin
+        .query_one(
+            "SELECT jsonb_build_array(status,error_class,processed_at IS NOT NULL)
+           FROM control.billing_inbox WHERE provider='creem' AND event_id=$1",
+            &[&HANDOVER_EVENT],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(inbox, expected_inbox, "atomic rollback: inbox settlement");
+    assert_eq!(
+        effects(&mut h),
+        before_rows,
+        "atomic rollback: durable A/B, grants, events and snapshot"
+    );
+    assert_eq!(
+        handover_ledger(&mut h),
+        before_ledger,
+        "atomic rollback: durable ledger"
+    );
+    let mut requests = vec![
+        ("GET", HANDOVER_B.into()),
+        ("GET", HANDOVER_A.into()),
+        ("POST", HANDOVER_A.into()),
+        ("GET", HANDOVER_B.into()),
+    ];
+    {
+        let remote = remote.lock().unwrap();
+        assert_eq!(remote.requests, requests);
+        assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "canceled");
+    }
+    if retryable {
+        h.admin
+            .batch_execute("DROP TRIGGER reject_handover_snapshot ON control.entitlement_snapshots")
+            .unwrap();
+        assert_eq!(
+            run(&h),
+            Ok(true),
+            "atomic rollback: same event succeeds once fault is withdrawn"
+        );
+        assert_past_due_handover(&mut h, &before);
+        requests.extend([
+            ("GET", HANDOVER_B.into()),
+            ("GET", HANDOVER_A.into()),
+            ("GET", HANDOVER_B.into()),
+        ]);
+        assert_eq!(
+            remote.lock().unwrap().requests,
+            requests,
+            "atomic rollback: retry skips an already terminal A cancellation"
+        );
+    } else {
+        assert_eq!(
+            run(&h),
+            Ok(false),
+            "atomic rollback: terminal failure is not reclaimed"
+        );
+    }
+    server.abort();
+}
+
+#[test]
+fn m04_c2b_recompute_fault_rolls_back_and_retries() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_recompute_fault_rolls_back_and_retries),
+        |h| check_handover_recompute_rollback(h, true),
+    );
+}
+
+#[test]
+fn m04_c2b_recompute_fault_rolls_back_before_failed_settlement() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_recompute_fault_rolls_back_before_failed_settlement),
+        |h| check_handover_recompute_rollback(h, false),
+    );
+}
+
+#[test]
+fn m04_c2b_replay_keeps_successor_source() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_replay_keeps_successor_source),
+        |mut h| {
+            let (a, b) = seed_handover(&mut h, "dedupe", "past_due");
+            let before = handover_readback(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::Standard,
+                final_b: None,
+                order: None,
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+            assert_eq!(run(&h), Ok(true));
+            let source_owners: Value = h.admin.query_one(
+            "SELECT coalesce(jsonb_agg(s.provider_subscription_ref),'[]')
+               FROM control.subscription_events e JOIN control.subscriptions s USING (subscription_id)
+              WHERE e.source_provider='creem' AND e.source_event_id=$1",
+            &[&HANDOVER_EVENT],
+        ).unwrap().get(0);
+            assert_eq!(
+                source_owners,
+                json!([HANDOVER_B]),
+                "dedupe: genuine source belongs only to B"
+            );
+            assert_past_due_handover(&mut h, &before);
+            let settled = effects(&mut h);
+            let ledger = handover_ledger(&mut h);
+            assert_eq!(
+                run(&h),
+                Ok(false),
+                "dedupe: normal poll cannot reclaim processed inbox"
+            );
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL
+              WHERE provider='creem' AND event_id=$1 AND status='PROCESSED'",
+                        &[&HANDOVER_EVENT],
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(run(&h), Ok(true), "dedupe: forced claim of the same source");
+            assert_past_due_handover(&mut h, &before);
+            assert_eq!(
+                effects(&mut h),
+                settled,
+                "dedupe: persisted effects unchanged on replay"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                ledger,
+                "dedupe: ledger reused on replay"
+            );
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                [
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", HANDOVER_A.into()),
+                    ("POST", HANDOVER_A.into()),
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", HANDOVER_B.into()),
+                ],
+                "dedupe: replay only fetches B",
+            );
+            server.abort();
+        },
+    );
+}
+
 /// §71.3: a settlement error rolls back payment, subscription and C2 effects.
 #[test]
 fn settlement_failure_rolls_back_billing_effects() {
