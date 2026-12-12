@@ -17424,6 +17424,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
