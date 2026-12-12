@@ -14,7 +14,7 @@ use humaux_application::{
     document_read::{DocumentVersionReadPort, DocumentVersionText},
     document_upload::{
         CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia, DocumentUploadPort,
-        DocumentUploadReceipt, MAX_UPLOAD_BYTES,
+        DocumentUploadReceipt, DocumentUploadSessionStatus, MAX_UPLOAD_BYTES,
     },
 };
 use humaux_domain::{
@@ -450,6 +450,32 @@ impl DocumentUploadPort for PostgresDocumentUpload {
             session_id: session.id,
             deadline_at: session.deadline_at,
         })
+    }
+
+    async fn read_session(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+    ) -> Result<DocumentUploadSessionStatus, ErrorCode> {
+        let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
+        let mut transaction = self.pool.pool().begin().await.map_err(intake_error)?;
+        let workspace = set_write_authorization_local(&mut transaction, scope).await?;
+        // dep: PostgreSQL(role_gateway) — reads metadata from the owner's scoped quarantine row.
+        let (state, deadline_at) = sqlx::query_as::<_, (String, OffsetDateTime)>(
+            "SELECT state, deadline_at FROM private.upload_sessions
+             WHERE tenant_id=$1 AND session_id=$2 AND owner_user_id=$3
+               AND (visibility_workspace_id IS NULL OR visibility_workspace_id=$4)",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(session_id)
+        .bind(user.0)
+        .bind(workspace.0)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(intake_error)?
+        .ok_or(ErrorCode::NotFound)?;
+        transaction.commit().await.map_err(intake_error)?;
+        Ok(DocumentUploadSessionStatus { state, deadline_at })
     }
 
     async fn put_chunk(
