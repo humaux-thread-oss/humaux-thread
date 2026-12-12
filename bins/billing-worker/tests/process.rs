@@ -575,6 +575,7 @@ enum HandoverScenario {
     InflightPost,
     TerminalReplay,
     BeforeCancel,
+    CancelNonterminal,
     CancelError(StatusCode),
 }
 
@@ -638,8 +639,10 @@ async fn handover_get(
             && terminal_a
         {
             "GET canceled"
-        } else if matches!(provider.scenario, HandoverScenario::CancelError(_))
-            && reference == HANDOVER_A
+        } else if matches!(
+            provider.scenario,
+            HandoverScenario::CancelNonterminal | HandoverScenario::CancelError(_)
+        ) && reference == HANDOVER_A
             && provider.subscriptions[HANDOVER_A]["status"] == "past_due"
         {
             "GET past_due"
@@ -713,6 +716,11 @@ async fn handover_cancel(
             .ok_or(StatusCode::NOT_FOUND)?;
         if !matches!(subscription["status"].as_str(), Some("past_due" | "unpaid")) {
             return Err(StatusCode::CONFLICT);
+        }
+        if scenario == HandoverScenario::CancelNonterminal {
+            let observed = subscription.clone();
+            provider.requests.push(("RETURN 200 past_due", reference));
+            return Ok(Json(observed));
         }
         if let HandoverScenario::CancelError(status) = scenario {
             provider.requests.push(("RETURN fixed error", reference));
@@ -1355,7 +1363,12 @@ fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
 fn m04_c2b_cancel_rate_limited_stays_received() {
     let gate = stringify!(m04_c2b_cancel_rate_limited_stays_received);
     run_db_fixture::<Fixture, _>(gate, |h| {
-        check_handover_cancel_error(h, gate, StatusCode::TOO_MANY_REQUESTS);
+        check_handover_cancel_reply(
+            h,
+            gate,
+            HandoverScenario::CancelError(StatusCode::TOO_MANY_REQUESTS),
+            None,
+        );
     });
 }
 
@@ -1363,11 +1376,42 @@ fn m04_c2b_cancel_rate_limited_stays_received() {
 fn m04_c2b_cancel_permanent_failure_is_not_reclaimed() {
     let gate = stringify!(m04_c2b_cancel_permanent_failure_is_not_reclaimed);
     run_db_fixture::<Fixture, _>(gate, |h| {
-        check_handover_cancel_error(h, gate, StatusCode::BAD_REQUEST);
+        check_handover_cancel_reply(
+            h,
+            gate,
+            HandoverScenario::CancelError(StatusCode::BAD_REQUEST),
+            Some("PROVIDER_PERMANENT"),
+        );
     });
 }
 
-fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
+#[test]
+fn m04_c2b_cancel_nonterminal_success_stays_received() {
+    let gate = stringify!(m04_c2b_cancel_nonterminal_success_stays_received);
+    run_db_fixture::<Fixture, _>(gate, |h| {
+        check_handover_cancel_reply(h, gate, HandoverScenario::CancelNonterminal, None);
+    });
+}
+
+#[test]
+fn m04_c2b_cancel_unauthorized_is_not_reclaimed() {
+    let gate = stringify!(m04_c2b_cancel_unauthorized_is_not_reclaimed);
+    run_db_fixture::<Fixture, _>(gate, |h| {
+        check_handover_cancel_reply(
+            h,
+            gate,
+            HandoverScenario::CancelError(StatusCode::UNAUTHORIZED),
+            Some("UNAUTHORIZED"),
+        );
+    });
+}
+
+fn check_handover_cancel_reply(
+    mut h: Handle,
+    gate: &str,
+    scenario: HandoverScenario,
+    failure_class: Option<&str>,
+) {
     let (a, b) = seed_handover(&mut h, gate, "past_due");
     deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
     let owner_inbox = |h: &mut Handle| -> Value {
@@ -1389,7 +1433,7 @@ fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
     let remote = Arc::new(Mutex::new(HandoverProvider {
         subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
-        scenario: HandoverScenario::CancelError(status),
+        scenario,
         cancel_failed_at: None,
         final_b: None,
         order: None,
@@ -1401,7 +1445,14 @@ fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
         ("GET", HANDOVER_B.into()),
         ("GET past_due", HANDOVER_A.into()),
         ("POST", HANDOVER_A.into()),
-        ("RETURN fixed error", HANDOVER_A.into()),
+        (
+            if scenario == HandoverScenario::CancelNonterminal {
+                "RETURN 200 past_due"
+            } else {
+                "RETURN fixed error"
+            },
+            HANDOVER_A.into(),
+        ),
         ("GET past_due", HANDOVER_A.into()),
     ];
     assert_eq!(
@@ -1420,21 +1471,10 @@ fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
         before_ledger,
         "{gate}: zero ledger effects"
     );
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        assert_eq!(
-            result,
-            Err(ErrorCode::DependencyUnavailable),
-            "{gate}: 429 is retryable"
-        );
-        assert_eq!(observed, baseline, "{gate}: preserve the full RECEIVED row");
-    } else {
-        assert_eq!(
-            result,
-            Ok(true),
-            "{gate}: 400 must settle a terminal failure"
-        );
+    if let Some(failure_class) = failure_class {
+        assert_eq!(result, Ok(true), "{gate}: must settle a terminal failure");
         assert_eq!(observed["status"], "FAILED");
-        assert_eq!(observed["error_class"], "PROVIDER_PERMANENT");
+        assert_eq!(observed["error_class"], failure_class);
         assert!(!observed["processed_at"].is_null());
         assert_eq!(
             poll(&h),
@@ -1445,6 +1485,13 @@ fn check_handover_cancel_error(mut h: Handle, gate: &str, status: StatusCode) {
         assert_eq!(effects(&mut h), before_effects);
         assert_eq!(handover_ledger(&mut h), before_ledger);
         assert_eq!(remote.lock().unwrap().requests, requests);
+    } else {
+        assert_eq!(
+            result,
+            Err(ErrorCode::DependencyUnavailable),
+            "{gate}: unresolved cancellation is retryable"
+        );
+        assert_eq!(observed, baseline, "{gate}: preserve the full RECEIVED row");
     }
     server.abort();
 }
