@@ -1395,9 +1395,6 @@ fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
         assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "canceled");
     }
     if retryable {
-        h.admin
-            .batch_execute("DROP TRIGGER reject_handover_snapshot ON control.entitlement_snapshots")
-            .unwrap();
         assert_eq!(
             run(&h),
             Ok(true),
