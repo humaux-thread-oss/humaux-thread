@@ -147,6 +147,7 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
     // dep: PostgreSQL(owner) — isolate the document and read the written receipt.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
     let scope = seed_document_scope(&mut client);
+    let other_tenant = seed_document_scope(&mut client);
     let volume = UploadVolume::new();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut data = vec![b'a'; CHUNK_BYTES - 1];
@@ -168,6 +169,19 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             review_window: true,
         };
         let opened = upload.create(&scope, request).await.unwrap();
+        let pending = upload
+            .read_session(&scope, opened.session_id)
+            .await
+            .unwrap();
+        assert_eq!(pending.state, "PENDING", "new upload session state");
+        assert_eq!(pending.deadline_at, opened.deadline_at);
+        assert_eq!(
+            upload
+                .read_session(&other_tenant, opened.session_id)
+                .await
+                .err(),
+            Some(ErrorCode::NotFound),
+        );
         assert_eq!(
             upload.commit(&scope, opened.session_id, hash).await.err(),
             Some(ErrorCode::Conflict),
@@ -197,6 +211,12 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             .unwrap();
         assert_eq!(receipt.session_id, opened.session_id);
         assert_eq!(receipt.deadline_at, opened.deadline_at);
+        let accepted = upload
+            .read_session(&scope, receipt.session_id)
+            .await
+            .unwrap();
+        assert_eq!(accepted.state, "ACCEPTED", "committed upload session state");
+        assert_eq!(accepted.deadline_at, pending.deadline_at);
         let replay = upload
             .commit(&scope, receipt.session_id, [0; 32])
             .await
@@ -237,6 +257,9 @@ async fn assert_bad_upload_stays_rejected(
         upload.commit(scope, opened.session_id, [0; 32]).await.err(),
         Some(ErrorCode::InvalidInput),
     );
+    let rejected = upload.read_session(scope, opened.session_id).await?;
+    assert_eq!(rejected.state, "REJECTED");
+    assert_eq!(rejected.deadline_at, opened.deadline_at);
     assert_eq!(
         upload.put_chunk(scope, opened.session_id, 0, data).await,
         Err(ErrorCode::NotFound),
