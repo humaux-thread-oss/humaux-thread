@@ -541,7 +541,13 @@ async fn search_with_reference(
         },
         config,
         use_case_input,
-        |value| {
+        |mut value| {
+            value["freshness"]["class"] = serde_json::Value::String("unknown".to_owned());
+            if let Some(items) = value["items"].as_array_mut() {
+                for item in items {
+                    item["freshness"]["class"] = serde_json::Value::String("unknown".to_owned());
+                }
+            }
             catalog.validate_output(ToolName::Recall, &value)?;
             let text = serde_json::to_string(&value).map_err(|_| ErrorCode::Internal)?;
             Ok(ToolOutput {
