@@ -1,7 +1,8 @@
 //! `adapters::tests::subject_keys_converge` — G-M28-5 exact CRM key convergence on PostgreSQL.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.subject_keys, private.subjects]
-//!   w=[control.api_keys, control.tenants, control.workspaces], PostgreSQL(role_gateway)];
+//!   w=[control.api_keys, control.tenants, control.workspaces],
+//!   PostgreSQL(role_gateway) r=[private.subject_keys, private.subjects] w=[private.subjects]];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::subject_repo,
 //!   domain::error, domain::identity, domain::ids, domain::subject, testkit::disposable, testkit::fixture_purge]
 //! Called-by: [cargo-test]
@@ -28,6 +29,9 @@ use tokio::{sync::Barrier, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 const WRITERS: usize = 80;
+const EXISTING_KEY: &str = "CRM-α:427";
+const STAGED_KEY: &str = "caller rollback";
+const SENTINEL_NAME: &str = "Outer transaction sentinel";
 
 struct Fixture {
     admin: Client,
@@ -158,14 +162,12 @@ async fn race(gateway_dsn: &str, auth: &AuthorizationScope, key: &SubjectKey) ->
     winner
 }
 
-async fn check_existing_then_stage_rollback(
-    gateway_dsn: &str,
+async fn register_existing_key(
+    ordinary: &RuntimeDbPool,
     auth: &AuthorizationScope,
-) -> Transaction<'static, Postgres> {
-    // dep: PostgreSQL(role_gateway) — exercise the existing runtime registry entries.
-    let ordinary = RuntimeDbPool::connect(gateway_dsn).await.expect("gateway");
+) -> (SubjectId, SubjectKey) {
     let first = register_subject(
-        &ordinary,
+        ordinary,
         auth,
         SubjectKind::Person,
         "Synthetic person",
@@ -173,26 +175,30 @@ async fn check_existing_then_stage_rollback(
     )
     .await
     .expect("ordinary registration");
-    let second = register_subject(
-        &ordinary,
-        auth,
-        SubjectKind::Person,
-        "Synthetic person",
-        &[],
-    )
-    .await
-    .expect("ordinary registration still creates a new subject");
+    let second = register_subject(ordinary, auth, SubjectKind::Person, "Synthetic person", &[])
+        .await
+        .expect("ordinary registration still creates a new subject");
     assert_ne!(first.subject_id, second.subject_id);
-    let distinct = SubjectKey::new(SubjectKeyKind::Crm, "CRM-α:427").unwrap();
-    link_key(&ordinary, auth, SubjectId(first.subject_id), &distinct)
+    let distinct = SubjectKey::new(SubjectKeyKind::Crm, EXISTING_KEY).unwrap();
+    link_key(ordinary, auth, SubjectId(first.subject_id), &distinct)
         .await
         .expect("ordinary link preserves the distinct value");
     assert_eq!(
-        link_key(&ordinary, auth, SubjectId(second.subject_id), &distinct)
+        link_key(ordinary, auth, SubjectId(second.subject_id), &distinct)
             .await
             .unwrap_err(),
         ErrorCode::Conflict
     );
+    (SubjectId(first.subject_id), distinct)
+}
+
+async fn check_existing_then_stage_rollback(
+    gateway_dsn: &str,
+    auth: &AuthorizationScope,
+) -> (Transaction<'static, Postgres>, Uuid, SubjectId, SubjectId) {
+    // dep: PostgreSQL(role_gateway) — exercise the existing runtime registry entries.
+    let ordinary = RuntimeDbPool::connect(gateway_dsn).await.expect("gateway");
+    let (expected, distinct) = register_existing_key(&ordinary, auth).await;
 
     // dep: PostgreSQL(role_gateway) — observe the caller-owned rollback independently.
     let pool = PgPoolOptions::new()
@@ -202,6 +208,21 @@ async fn check_existing_then_stage_rollback(
         .expect("gateway pool");
     // dep: PostgreSQL(role_gateway) — keep the outer transaction open for the owner census.
     let mut txn = pool.begin().await.expect("open caller transaction");
+    let tenant_id = auth.tenant_id().0;
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *txn)
+        .await
+        .expect("scope the caller to the fixture tenant");
+    let sentinel: Uuid = sqlx::query_scalar(
+        "INSERT INTO private.subjects (tenant_id, kind, display_name)
+         VALUES ($1, 'PERSON', $2) RETURNING subject_id",
+    )
+    .bind(tenant_id)
+    .bind(SENTINEL_NAME)
+    .fetch_one(&mut *txn)
+    .await
+    .expect("write sentinel before the helper opens its savepoint");
     let existing = ensure_subject_by_key_in_txn(
         &mut txn,
         auth,
@@ -211,8 +232,23 @@ async fn check_existing_then_stage_rollback(
     )
     .await
     .expect("reuse the already registered key");
-    assert_eq!(existing, SubjectId(first.subject_id));
-    let new_key = SubjectKey::new(SubjectKeyKind::Crm, "caller rollback").unwrap();
+    assert_eq!(existing, expected);
+    let sentinel_visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM private.subjects
+                       WHERE tenant_id = $1 AND subject_id = $2 AND display_name = $3)",
+    )
+    .bind(tenant_id)
+    .bind(sentinel)
+    .bind(SENTINEL_NAME)
+    .fetch_one(&mut *txn)
+    .await
+    .expect("read the sentinel in the caller transaction after the existing-key call");
+    assert!(
+        sentinel_visible,
+        "G-M28-5: existing-key savepoint rollback must preserve the outer sentinel"
+    );
+
+    let new_key = SubjectKey::new(SubjectKeyKind::Crm, STAGED_KEY).unwrap();
     let transient = ensure_subject_by_key_in_txn(
         &mut txn,
         auth,
@@ -223,7 +259,22 @@ async fn check_existing_then_stage_rollback(
     .await
     .expect("outer transaction can still write");
     assert_ne!(transient, existing);
-    txn
+    let staged: (Uuid, String, String) = sqlx::query_as(
+        "SELECT k.subject_id, s.kind, s.display_name
+         FROM private.subject_keys k JOIN private.subjects s USING (tenant_id, subject_id)
+         WHERE k.tenant_id = $1 AND k.key_kind = 'CRM' AND k.key_value = $2
+           AND s.merged_into IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(STAGED_KEY)
+    .fetch_one(&mut *txn)
+    .await
+    .expect("read staged key and live subject before caller rollback");
+    assert_eq!(
+        staged,
+        (transient.0, "ORGANISATION".into(), "Transient".into())
+    );
+    (txn, sentinel, transient, existing)
 }
 
 #[test]
@@ -261,16 +312,46 @@ fn g_m28_5_eighty_crm_writers_converge() {
     assert_eq!(keys[0].get::<_, String>(1), "CRM");
     assert_eq!(keys[0].get::<_, String>(2).as_bytes(), key.value.as_bytes());
 
-    let txn = runtime.block_on(check_existing_then_stage_rollback(
-        &gateway_dsn,
-        &fixture.auth,
-    ));
+    let (txn, sentinel, transient, existing) = runtime.block_on(
+        check_existing_then_stage_rollback(&gateway_dsn, &fixture.auth),
+    );
     assert_eq!(subject_count(&mut fixture), 3, "no internal commit");
     runtime.block_on(txn.rollback()).unwrap();
     assert_eq!(
         subject_count(&mut fixture),
         3,
         "caller rollback owns the write"
+    );
+    let tenant_id = fixture.auth.tenant_id().0;
+    let after = fixture
+        .admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM private.subjects WHERE tenant_id = $1 AND subject_id = $2),
+                    EXISTS (SELECT 1 FROM private.subjects WHERE tenant_id = $1 AND subject_id = $3),
+                    EXISTS (SELECT 1 FROM private.subject_keys
+                            WHERE tenant_id = $1 AND key_kind = 'CRM' AND key_value = $4)",
+            &[&tenant_id, &sentinel, &transient.0, &STAGED_KEY],
+        )
+        .expect("independent owner read after caller rollback");
+    assert!(!after.get::<_, bool>(0), "outer sentinel must roll back");
+    assert!(!after.get::<_, bool>(1), "staged subject must roll back");
+    assert!(!after.get::<_, bool>(2), "staged key must roll back");
+    for (value, expected) in [(EXISTING_KEY, existing), (key.value.as_str(), winner)] {
+        let actual: Uuid = fixture
+            .admin
+            .query_one(
+                "SELECT k.subject_id FROM private.subject_keys k
+                 JOIN private.subjects s USING (tenant_id, subject_id)
+                 WHERE k.tenant_id = $1 AND k.key_kind = 'CRM' AND k.key_value = $2
+                   AND s.merged_into IS NULL",
+                &[&tenant_id, &value],
+            )
+            .expect("independent owner read of the original live winner")
+            .get(0);
+        assert_eq!(actual, expected.0, "original CRM winner changed");
+    }
+    println!(
+        "G-M28-5 CALLER_ROLLBACK_OK sentinel_preserved staged_key_and_subject_visible independent_rollback_clean winners_unchanged"
     );
     println!("G-M28-5 CRM_CONVERGENCE_OK writers={WRITERS} subjects=1 keys=1");
 }
