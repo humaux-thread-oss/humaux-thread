@@ -1448,6 +1448,16 @@ fn m04_c2b_replay_keeps_successor_source() {
             let (a, b) = seed_handover(&mut h, "dedupe", "past_due");
             let before = handover_readback(&mut h);
             deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            h.admin.batch_execute(&format!(
+            "CREATE FUNCTION control.handover_steal_source() RETURNS trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN NEW.source_provider := 'creem'; NEW.source_event_id := '{HANDOVER_EVENT}'; RETURN NEW; END $$;
+             CREATE TRIGGER handover_steal_source BEFORE INSERT ON control.subscription_events
+             FOR EACH ROW WHEN (NEW.tenant_id='{tenant}' AND NEW.from_state='PAST_DUE'
+               AND NEW.to_state='CANCELED' AND NEW.source_provider IS NULL AND NEW.source_event_id IS NULL)
+             EXECUTE FUNCTION control.handover_steal_source()",
+            tenant=h.tenant,
+        )).unwrap();
             let remote = Arc::new(Mutex::new(HandoverProvider {
                 subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
                 requests: Vec::new(),
