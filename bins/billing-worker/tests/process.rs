@@ -951,21 +951,92 @@ fn check_handover_scenario(
         order: None,
     }));
     let (provider, server) = handover_server(&h, remote.clone());
-    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let Some(first) = run_handover_attempt(
+        &mut h,
+        gate,
+        scenario,
+        (&before, &before_effects, before_ledger),
+        &provider,
+        &remote,
+        &server,
+    ) else {
+        return;
+    };
+
+    // Force a new claim of the exact event to exercise durable effects dedupe beyond inbox uniqueness.
+    assert_eq!(h.admin.execute(
+        "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL,error_class=NULL
+          WHERE provider='creem' AND event_id=$1",
+        &[&HANDOVER_EVENT],
+    ).unwrap(), 1);
+    let replay = h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let replayed = handover_readback(&mut h);
+    let replay_effects = effects(&mut h);
+    server.abort();
+    let provider_replay = remote.lock().unwrap();
+    let replay_requests = &provider_replay.requests[first.requests.len()..];
+
+    let (expected_inbox, expected_charges) = assert_handover_outcome(
+        gate,
+        scenario,
+        [a_state, a_status, remote_status],
+        [a_plan, b_plan],
+        b_paid,
+        (before, before_effects),
+        &first,
+    );
+    assert_eq!(replay, Ok(true), "{gate}: reclaimed successor event");
+    assert_eq!(replayed.inbox, expected_inbox, "{gate}: replay settlement");
+    assert_eq!(
+        replay_effects, first.effects,
+        "{gate}: replay must preserve persisted rows"
+    );
+    assert_eq!(
+        replayed.charges, expected_charges,
+        "{gate}: replay must preserve charges"
+    );
+    assert!(
+        replay_requests.iter().all(|(method, reference)| {
+            *method == "GET"
+                && (reference == HANDOVER_B
+                    || scenario == HandoverScenario::Recovered && reference == HANDOVER_A)
+        }),
+        "{gate}: replay must never POST (and successful replay skips A), got {replay_requests:?}",
+    );
+}
+
+struct HandoverAttempt {
+    result: Result<bool, ErrorCode>,
+    readback: HandoverReadback,
+    effects: Value,
+    requests: Vec<(&'static str, String)>,
+    remote_a_state: Value,
+}
+
+fn run_handover_attempt(
+    h: &mut Handle,
+    gate: &str,
+    scenario: HandoverScenario,
+    (before, before_effects, before_ledger): (&HandoverReadback, &Value, Option<Value>),
+    provider: &CreemClient,
+    remote: &Mutex<HandoverProvider>,
+    server: &tokio::task::JoinHandle<()>,
+) -> Option<HandoverAttempt> {
+    let readback_timeout = scenario == HandoverScenario::ConfirmReadbackTimeout;
     let watchdog = Duration::from_secs(8);
     let started_at = Instant::now();
     let result = if readback_timeout {
         h.rt.block_on(async {
-            tokio::time::timeout(watchdog, process_one(&h.pool, &provider, &h.config))
+            tokio::time::timeout(watchdog, process_one(&h.pool, provider, &h.config))
                 .await
                 .expect("confirmation GET must time out at the provider cap")
         })
     } else {
-        run(&h)
+        h.rt.block_on(process_one(&h.pool, provider, &h.config))
     };
     let returned_at = Instant::now();
-    let first = handover_readback(&mut h);
-    let first_effects = effects(&mut h);
+    let first = handover_readback(h);
+    let first_effects = effects(h);
     let requests = remote.lock().unwrap().requests.clone();
     let remote_a_state = remote.lock().unwrap().subscriptions[HANDOVER_A]["status"].clone();
 
@@ -985,9 +1056,9 @@ fn check_handover_scenario(
              WHERE provider='creem' AND event_id=$1",
             &[&HANDOVER_EVENT],
         ).unwrap().get(0);
-        let ledger = handover_ledger(&mut h);
+        let ledger = handover_ledger(h);
         assert_eq!(
-            (result, inbox, first_effects == before_effects, &ledger),
+            (result, inbox, &first_effects == before_effects, &ledger),
             (
                 Err(ErrorCode::DependencyUnavailable),
                 json!(["RECEIVED", null, null]),
@@ -1009,7 +1080,7 @@ fn check_handover_scenario(
             json!(["RECEIVED", null]),
             "{gate}: no settlement"
         );
-        assert_eq!(first_effects, before_effects, "{gate}: zero local effects");
+        assert_eq!(&first_effects, before_effects, "{gate}: zero local effects");
         assert_eq!(first.charges, before.charges, "{gate}: no ledger change");
         assert_eq!(remote_a_state, json!("past_due"), "{gate}: A unconfirmed");
         assert_eq!(
@@ -1022,7 +1093,7 @@ fn check_handover_scenario(
             ],
             "{gate}: one POST and one readback before retry"
         );
-        return;
+        return None;
     }
 
     if scenario == HandoverScenario::DisconnectedResponse {
@@ -1033,19 +1104,24 @@ fn check_handover_scenario(
         );
     }
 
-    // Force a new claim of the exact event to exercise durable effects dedupe beyond inbox uniqueness.
-    assert_eq!(h.admin.execute(
-        "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL,error_class=NULL
-          WHERE provider='creem' AND event_id=$1",
-        &[&HANDOVER_EVENT],
-    ).unwrap(), 1);
-    let replay = run(&h);
-    let replayed = handover_readback(&mut h);
-    let replay_effects = effects(&mut h);
-    server.abort();
-    let provider_replay = remote.lock().unwrap();
-    let replay_requests = &provider_replay.requests[requests.len()..];
+    Some(HandoverAttempt {
+        result,
+        readback: first,
+        effects: first_effects,
+        requests,
+        remote_a_state,
+    })
+}
 
+fn assert_handover_outcome(
+    gate: &str,
+    scenario: HandoverScenario,
+    [a_state, a_status, remote_status]: [&str; 3],
+    [a_plan, b_plan]: [Uuid; 2],
+    b_paid: Value,
+    (before, before_effects): (HandoverReadback, Value),
+    first: &HandoverAttempt,
+) -> (Value, Value) {
     let mut expected_requests = vec![("GET", HANDOVER_B)];
     let (
         expected_inbox,
@@ -1093,17 +1169,17 @@ fn check_handover_scenario(
             json!([["txn_successor", "CHARGE", 1210, "USD"]]),
         )
     };
-    assert_eq!(result, Ok(true), "{gate}: claimed successor event");
+    assert_eq!(first.result, Ok(true), "{gate}: claimed successor event");
     assert_eq!(
         json!([
-            first.inbox,
-            first.subscriptions,
-            first.events,
-            first.live_grants,
-            first.snapshot,
-            first.charges,
-            requests,
-            remote_a_state
+            first.readback.inbox,
+            first.readback.subscriptions,
+            first.readback.events,
+            first.readback.live_grants,
+            first.readback.snapshot,
+            first.readback.charges,
+            first.requests,
+            first.remote_a_state
         ]),
         json!([
             expected_inbox,
@@ -1122,33 +1198,16 @@ fn check_handover_scenario(
         "{gate}: inbox, subscriptions, event sources, live PLAN grants, snapshot, charges, HTTP, remote A",
     );
     assert_eq!(
-        first.predecessor_grant_ids, before.predecessor_grant_ids,
+        first.readback.predecessor_grant_ids, before.predecessor_grant_ids,
         "{gate}: A grant history"
     );
     if remote_status == "active" {
         assert_eq!(
-            first_effects, before_effects,
+            first.effects, before_effects,
             "{gate}: decline leaves all effects unchanged"
         );
     }
-    assert_eq!(replay, Ok(true), "{gate}: reclaimed successor event");
-    assert_eq!(replayed.inbox, expected_inbox, "{gate}: replay settlement");
-    assert_eq!(
-        replay_effects, first_effects,
-        "{gate}: replay must preserve persisted rows"
-    );
-    assert_eq!(
-        replayed.charges, expected_charges,
-        "{gate}: replay must preserve charges"
-    );
-    assert!(
-        replay_requests.iter().all(|(method, reference)| {
-            *method == "GET"
-                && (reference == HANDOVER_B
-                    || scenario == HandoverScenario::Recovered && reference == HANDOVER_A)
-        }),
-        "{gate}: replay must never POST (and successful replay skips A), got {replay_requests:?}",
-    );
+    (expected_inbox, expected_charges)
 }
 
 #[test]
@@ -1599,6 +1658,37 @@ fn expire_handover_commit(h: &Handle, provider: &CreemClient, observer: Client) 
     })
 }
 
+fn late_event_successor_rows(h: &mut Handle) -> Value {
+    h.admin.query_one(
+                    "SELECT jsonb_build_array(to_jsonb(s),
+                       (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e))
+                          FROM control.subscription_events e WHERE e.subscription_id=s.subscription_id),
+                       (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)
+                          FROM control.entitlement_grants g WHERE g.tenant_id=s.tenant_id
+                            AND g.source='PLAN' AND g.source_ref_id=s.subscription_id),
+                       (SELECT to_jsonb(p) FROM control.entitlement_snapshots p WHERE p.tenant_id=s.tenant_id))
+                     FROM control.subscriptions s
+                     WHERE s.tenant_id=$1 AND s.provider='creem' AND s.provider_subscription_ref=$2",
+                    &[&h.tenant, &HANDOVER_B],
+                ).unwrap().get(0)
+}
+
+fn late_predecessor_event_readback(h: &mut Handle, event: &str, tenant: Uuid) -> Value {
+    h.admin.query_one(
+                    "SELECT jsonb_build_array(i.status,i.error_class,i.processed_at IS NOT NULL,
+                             s.provider_subscription_ref,e.from_state,e.to_state,
+                             jsonb_build_array(p.kind,p.amount_cents,p.currency,
+                               p.period_start=s.current_period_start AND p.period_end=s.current_period_end))
+                       FROM control.billing_inbox i
+                       JOIN control.subscription_events e ON (e.source_provider,e.source_event_id)=(i.provider,i.event_id)
+                       JOIN control.subscriptions s USING (subscription_id)
+                       LEFT JOIN control.billing_payments p ON p.tenant_id=s.tenant_id
+                         AND p.provider=i.provider AND p.provider_txn_ref=i.object_id
+                      WHERE i.provider='creem' AND i.event_id=$1 AND s.tenant_id=$2",
+                    &[&event, &tenant],
+                ).unwrap().get(0)
+}
+
 #[test]
 fn m04_c2b_late_predecessor_events_preserve_successor() {
     run_db_fixture::<Fixture, _>(
@@ -1630,21 +1720,7 @@ fn m04_c2b_late_predecessor_events_preserve_successor() {
                 ]
             );
 
-            let successor = |h: &mut Handle| -> Value {
-                h.admin.query_one(
-                    "SELECT jsonb_build_array(to_jsonb(s),
-                       (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e))
-                          FROM control.subscription_events e WHERE e.subscription_id=s.subscription_id),
-                       (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)
-                          FROM control.entitlement_grants g WHERE g.tenant_id=s.tenant_id
-                            AND g.source='PLAN' AND g.source_ref_id=s.subscription_id),
-                       (SELECT to_jsonb(p) FROM control.entitlement_snapshots p WHERE p.tenant_id=s.tenant_id))
-                     FROM control.subscriptions s
-                     WHERE s.tenant_id=$1 AND s.provider='creem' AND s.provider_subscription_ref=$2",
-                    &[&h.tenant, &HANDOVER_B],
-                ).unwrap().get(0)
-            };
-            let successor_before = successor(&mut h);
+            let successor_before = late_event_successor_rows(&mut h);
             let a_after_handover = handover_predecessor_rows(&mut h);
             let ledger = handover_ledger(&mut h);
             let mut refund = successor_payload(&h, "evt_late_refund_a", "txn_predecessor", &a);
@@ -1664,23 +1740,11 @@ fn m04_c2b_late_predecessor_events_preserve_successor() {
                 }
                 assert_eq!(run(&h), Ok(true), "{event}: claim");
                 assert_eq!(
-                    successor(&mut h),
+                    late_event_successor_rows(&mut h),
                     successor_before,
                     "{event}: preserve B subscription, source event, PLAN rows and snapshot"
                 );
-                let applied: Value = h.admin.query_one(
-                    "SELECT jsonb_build_array(i.status,i.error_class,i.processed_at IS NOT NULL,
-                             s.provider_subscription_ref,e.from_state,e.to_state,
-                             jsonb_build_array(p.kind,p.amount_cents,p.currency,
-                               p.period_start=s.current_period_start AND p.period_end=s.current_period_end))
-                       FROM control.billing_inbox i
-                       JOIN control.subscription_events e ON (e.source_provider,e.source_event_id)=(i.provider,i.event_id)
-                       JOIN control.subscriptions s USING (subscription_id)
-                       LEFT JOIN control.billing_payments p ON p.tenant_id=s.tenant_id
-                         AND p.provider=i.provider AND p.provider_txn_ref=i.object_id
-                      WHERE i.provider='creem' AND i.event_id=$1 AND s.tenant_id=$2",
-                    &[&event, &tenant],
-                ).unwrap().get(0);
+                let applied = late_predecessor_event_readback(&mut h, event, tenant);
                 let after_a = handover_predecessor_rows(&mut h);
                 assert_eq!(after_a[0]["state"], "CANCELED");
                 assert_eq!(after_a[2], a_after_handover[2], "{event}: A PLAN history");
@@ -1755,7 +1819,7 @@ fn m04_c2b_terminal_confirmation_interrupted_replay() {
             }));
             let (provider, server) = handover_server(&h, remote.clone());
             let event_lock = format!("billing-event:creem:{HANDOVER_EVENT}");
-            let mut expected: Vec<(&str, String)> = vec![
+            let expected: Vec<(&str, String)> = vec![
                 ("GET", HANDOVER_B.into()),
                 ("GET", HANDOVER_A.into()),
                 ("POST", HANDOVER_A.into()),
@@ -1815,56 +1879,66 @@ fn m04_c2b_terminal_confirmation_interrupted_replay() {
                 "{gate}: zero ledger effects"
             );
 
-            let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
-            assert_eq!(
-                run(&h),
-                Ok(true),
-                "{gate}: fresh invocation reclaims original event"
-            );
-            expected.extend([
-                ("GET", HANDOVER_B.into()),
-                ("GET canceled", HANDOVER_A.into()),
-                ("GET", HANDOVER_B.into()),
-            ]);
-            assert_eq!(
-                remote.lock().unwrap().requests,
-                expected,
-                "{gate}: fresh terminal A read must skip a second cancellation POST",
-            );
-            assert_past_due_handover(&mut h, &before);
-            let settled: Value = h
-                .admin
-                .query_one(inbox_sql, &[&HANDOVER_EVENT])
-                .unwrap()
-                .get(0);
-            assert!(
-                !settled["processed_at"].is_null(),
-                "{gate}: durable settlement"
-            );
-            let committed_effects = effects(&mut h);
-            let committed_ledger = handover_ledger(&mut h);
-            assert_eq!(
-                run(&h),
-                Ok(false),
-                "{gate}: settled delivery is not reclaimed"
-            );
-            assert_eq!(
-                remote.lock().unwrap().requests,
-                expected,
-                "{gate}: no replay calls"
-            );
-            assert_eq!(
-                effects(&mut h),
-                committed_effects,
-                "{gate}: no replay effects"
-            );
-            assert_eq!(
-                handover_ledger(&mut h),
-                committed_ledger,
-                "{gate}: no replay ledger writes"
+            check_terminal_confirmation_replay(
+                &mut h, gate, &provider, &remote, expected, &before, inbox_sql,
             );
             server.abort();
         },
+    );
+}
+
+fn check_terminal_confirmation_replay(
+    h: &mut Handle,
+    gate: &str,
+    provider: &CreemClient,
+    remote: &Mutex<HandoverProvider>,
+    mut expected: Vec<(&str, String)>,
+    before: &HandoverReadback,
+    inbox_sql: &str,
+) {
+    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, provider, &h.config));
+    assert_eq!(
+        run(h),
+        Ok(true),
+        "{gate}: fresh invocation reclaims original event"
+    );
+    expected.extend([
+        ("GET", HANDOVER_B.into()),
+        ("GET canceled", HANDOVER_A.into()),
+        ("GET", HANDOVER_B.into()),
+    ]);
+    assert_eq!(
+        remote.lock().unwrap().requests,
+        expected,
+        "{gate}: fresh terminal A read must skip a second cancellation POST",
+    );
+    assert_past_due_handover(h, before);
+    let settled: Value = h
+        .admin
+        .query_one(inbox_sql, &[&HANDOVER_EVENT])
+        .unwrap()
+        .get(0);
+    assert!(
+        !settled["processed_at"].is_null(),
+        "{gate}: durable settlement"
+    );
+    let committed_effects = effects(h);
+    let committed_ledger = handover_ledger(h);
+    assert_eq!(
+        run(h),
+        Ok(false),
+        "{gate}: settled delivery is not reclaimed"
+    );
+    assert_eq!(
+        remote.lock().unwrap().requests,
+        expected,
+        "{gate}: no replay calls"
+    );
+    assert_eq!(effects(h), committed_effects, "{gate}: no replay effects");
+    assert_eq!(
+        handover_ledger(h),
+        committed_ledger,
+        "{gate}: no replay ledger writes"
     );
 }
 

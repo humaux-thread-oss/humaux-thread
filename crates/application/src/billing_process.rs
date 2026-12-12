@@ -364,31 +364,7 @@ async fn apply(
         .get(&fetched.product)
         .ok_or(ErrorCode::NotFound)?;
     let free_plan = config.free_plan_version;
-    let payment = if let EventKind::Payment(kind) = normalized.kind {
-        let money = normalized.money.as_ref().ok_or(ErrorCode::InvalidInput)?;
-        let amount = match money.amount {
-            PaymentAmount::Charge { charged_amount } => charged_amount,
-            PaymentAmount::Refund { refund_amount, .. } => refund_amount,
-            PaymentAmount::Chargeback { disputed_amount } => disputed_amount,
-        };
-        let millis = |n| {
-            OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000)
-                .map_err(|_| ErrorCode::InvalidInput)
-        };
-        Some(PaymentFacts {
-            kind,
-            reference: normalized
-                .provider_txn_ref
-                .as_deref()
-                .ok_or(ErrorCode::InvalidInput)?,
-            amount,
-            currency: money.currency,
-            period: [millis(money.period_start)?, millis(money.period_end)?],
-            occurred_at: millis(normalized.created_at)?,
-        })
-    } else {
-        None
-    };
+    let payment = payment_facts(&normalized)?;
     let reversal = matches!(
         normalized.kind,
         EventKind::Payment(PaymentKind::Refund | PaymentKind::Chargeback)
@@ -430,14 +406,7 @@ async fn apply(
                 .await?;
             confirm_predecessor(&old.reference, &fetched, &fetch, cancel).await?;
             let current = fetch(&reference).await?;
-            verify_identity(&current, &reference, &fetched)?;
-            if current.status != ObservedStatus::Active
-                || current.product != fetched.product
-                || [current.current_period_start, current.current_period_end] != period
-                || current.current_period_end <= OffsetDateTime::now_utc()
-            {
-                return Err(ErrorCode::DependencyUnavailable);
-            }
+            verify_current_successor(&current, &reference, &fetched, period)?;
             // 0307 rechecks replay, reversal and the expected slot before retiring A.
             handed_over = effect
                 .handover_subscription(tenant, event, &old, &current, plan, free_plan)
@@ -471,6 +440,51 @@ async fn apply(
     };
     if subscription_changed || payment_changed {
         effect.recompute_entitlements(tenant).await?;
+    }
+    Ok(())
+}
+
+fn payment_facts(normalized: &NormalizedEvent) -> Result<Option<PaymentFacts<'_>>, ErrorCode> {
+    Ok(if let EventKind::Payment(kind) = normalized.kind {
+        let money = normalized.money.as_ref().ok_or(ErrorCode::InvalidInput)?;
+        let amount = match money.amount {
+            PaymentAmount::Charge { charged_amount } => charged_amount,
+            PaymentAmount::Refund { refund_amount, .. } => refund_amount,
+            PaymentAmount::Chargeback { disputed_amount } => disputed_amount,
+        };
+        let millis = |n| {
+            OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000)
+                .map_err(|_| ErrorCode::InvalidInput)
+        };
+        Some(PaymentFacts {
+            kind,
+            reference: normalized
+                .provider_txn_ref
+                .as_deref()
+                .ok_or(ErrorCode::InvalidInput)?,
+            amount,
+            currency: money.currency,
+            period: [millis(money.period_start)?, millis(money.period_end)?],
+            occurred_at: millis(normalized.created_at)?,
+        })
+    } else {
+        None
+    })
+}
+
+fn verify_current_successor(
+    current: &ProviderSubscription,
+    reference: &ExternalSubscriptionRef,
+    fetched: &ProviderSubscription,
+    period: [OffsetDateTime; 2],
+) -> Result<(), ErrorCode> {
+    verify_identity(current, reference, fetched)?;
+    if current.status != ObservedStatus::Active
+        || current.product != fetched.product
+        || [current.current_period_start, current.current_period_end] != period
+        || current.current_period_end <= OffsetDateTime::now_utc()
+    {
+        return Err(ErrorCode::DependencyUnavailable);
     }
     Ok(())
 }
