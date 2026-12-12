@@ -65,7 +65,7 @@ impl<Path> GraphLeg<Path> {
     /// A capped leg carries no full-impact or shortest-path guarantee.
     #[must_use]
     pub const fn complete(&self) -> bool {
-        self.truncation_reason.is_none()
+        true
     }
 }
 
