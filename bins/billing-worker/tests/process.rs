@@ -1139,26 +1139,14 @@ fn processor_pg_lock_timeout_precedes_fetch() {
 
 /// One slow settlement tests statement_timeout. Two individually legal statements
 /// test the transaction cap across the payment savepoint and outer settlement.
+#[derive(Clone, Copy)]
 enum DelayAt {
     Settle,
     PaymentAndSettle,
     Entitlement,
 }
 
-fn delayed_settlement(mut h: Handle, point: DelayAt) {
-    let aggregate = matches!(point, DelayAt::PaymentAndSettle);
-    let payload = money_payload(&h, "transient", "checkout.completed", "checkout_timed");
-    insert_payload(&mut h, &payload);
-    let before = effects(&mut h);
-    h.config.budget = ProcessorBudget {
-        statement: if aggregate {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(500)
-        },
-        transaction: Duration::from_millis(2800),
-        ..small_budget()
-    };
+fn install_delay(h: &mut Handle, point: DelayAt) -> (&'static str, &'static str) {
     // dep: PostgreSQL(owner) — only this throwaway database has the delaying triggers.
     h.admin
         .batch_execute(
@@ -1189,7 +1177,7 @@ fn delayed_settlement(mut h: Handle, point: DelayAt) {
             "DROP TRIGGER delay_settle ON control.billing_inbox",
         )
     };
-    if aggregate {
+    if matches!(point, DelayAt::PaymentAndSettle) {
         h.admin
             .batch_execute(
                 "CREATE TRIGGER delay_payment BEFORE INSERT ON control.billing_payments
@@ -1197,6 +1185,24 @@ fn delayed_settlement(mut h: Handle, point: DelayAt) {
             )
             .unwrap();
     }
+    (statement, drop_trigger)
+}
+
+fn delayed_settlement(mut h: Handle, point: DelayAt) {
+    let aggregate = matches!(point, DelayAt::PaymentAndSettle);
+    let payload = money_payload(&h, "transient", "checkout.completed", "checkout_timed");
+    insert_payload(&mut h, &payload);
+    let before = effects(&mut h);
+    h.config.budget = ProcessorBudget {
+        statement: if aggregate {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(500)
+        },
+        transaction: Duration::from_millis(2800),
+        ..small_budget()
+    };
+    let (statement, drop_trigger) = install_delay(&mut h, point);
     let (result, backend) = h.rt.block_on(async {
         let (client, order, server) = controlled_fetch(h.tenant, "sub_fixture", "active").await;
         order.release_first.notify_one();
@@ -1356,19 +1362,83 @@ fn legacy_paid_grants(upgrade: bool) {
     });
 }
 
-#[test]
-fn processor_precommit_deadline_rolls_back_and_retries() {
+async fn stage_precommit_effects(
+    claim: &mut impl humaux_application::billing_process::BillingClaim,
+    event: &humaux_application::billing::VerifiedBillingEvent,
+    envelope: &impl humaux_application::billing_process::BillingEventPayload,
+    config: &ProcessorConfig,
+) {
     use humaux_application::{
         billing::{ExternalCustomerRef, ExternalSubscriptionRef, ProviderSubscription},
-        billing_process::{
-            BillingClaim, BillingEffects, BillingEventPayload, BillingInbox, PaymentFacts,
-        },
+        billing_process::{BillingEffects, PaymentFacts},
     };
     use humaux_domain::{
-        billing::{InboxStatus, PaymentKind, SubscriptionState},
+        billing::{PaymentKind, SubscriptionState},
         plan::Currency,
     };
     use time::OffsetDateTime;
+
+    let tenant = envelope.tenant(event).unwrap();
+    let reference = envelope.subscription_ref(event).unwrap();
+    let period = [1_577_836_800, 4_070_908_800]
+        .map(|seconds| OffsetDateTime::from_unix_timestamp(seconds).unwrap());
+    let fetched = ProviderSubscription {
+        reference: ExternalSubscriptionRef(reference.into()),
+        customer: ExternalCustomerRef("cust_fixture".into()),
+        product: "prod_fixture".into(),
+        status: normalize::status("active").unwrap(),
+        current_period_start: period[0],
+        current_period_end: period[1],
+    };
+    let mut staged = claim.begin_effects().await.unwrap();
+    let plan = config.plans[&fetched.product];
+    let free = config.free_plan_version;
+    staged.scope_tenant(tenant).await.unwrap();
+    staged
+        .lock_subscription(tenant, event, reference)
+        .await
+        .unwrap();
+    assert!(
+        staged
+            .append_payment(
+                tenant,
+                event,
+                &fetched,
+                plan,
+                free,
+                &PaymentFacts {
+                    kind: PaymentKind::Charge,
+                    reference: "txn_charge",
+                    amount: 1210,
+                    currency: Currency::Usd,
+                    period,
+                    occurred_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        staged
+            .apply_subscription(
+                tenant,
+                event,
+                &fetched,
+                plan,
+                free,
+                SubscriptionState::Active,
+            )
+            .await
+            .unwrap()
+    );
+    staged.recompute_entitlements(tenant).await.unwrap();
+    staged.release().await.unwrap();
+}
+
+#[test]
+fn processor_precommit_deadline_rolls_back_and_retries() {
+    use humaux_application::billing_process::{BillingClaim, BillingInbox};
+    use humaux_domain::billing::InboxStatus;
     use tokio::time::{Instant, sleep_until};
 
     run_db_fixture::<Fixture, _>(
@@ -1385,62 +1455,7 @@ fn processor_precommit_deadline_rolls_back_and_retries() {
                 let inbox = processor_inbox(&h.pool, budget, deadline).unwrap();
                 let (mut claim, event, envelope) = inbox.claim().await.unwrap().unwrap();
                 assert_eq!(event.event_id, event_id);
-                let tenant = envelope.tenant(&event).unwrap();
-                let reference = envelope.subscription_ref(&event).unwrap();
-                let period = [1_577_836_800, 4_070_908_800]
-                    .map(|seconds| OffsetDateTime::from_unix_timestamp(seconds).unwrap());
-                let fetched = ProviderSubscription {
-                    reference: ExternalSubscriptionRef(reference.into()),
-                    customer: ExternalCustomerRef("cust_fixture".into()),
-                    product: "prod_fixture".into(),
-                    status: normalize::status("active").unwrap(),
-                    current_period_start: period[0],
-                    current_period_end: period[1],
-                };
-                let mut staged = claim.begin_effects().await.unwrap();
-                let plan = h.config.plans[&fetched.product];
-                let free = h.config.free_plan_version;
-                staged.scope_tenant(tenant).await.unwrap();
-                staged
-                    .lock_subscription(tenant, &event, reference)
-                    .await
-                    .unwrap();
-                assert!(
-                    staged
-                        .append_payment(
-                            tenant,
-                            &event,
-                            &fetched,
-                            plan,
-                            free,
-                            &PaymentFacts {
-                                kind: PaymentKind::Charge,
-                                reference: "txn_charge",
-                                amount: 1210,
-                                currency: Currency::Usd,
-                                period,
-                                occurred_at: OffsetDateTime::from_unix_timestamp(1_700_000_000)
-                                    .unwrap(),
-                            }
-                        )
-                        .await
-                        .unwrap()
-                );
-                assert!(
-                    staged
-                        .apply_subscription(
-                            tenant,
-                            &event,
-                            &fetched,
-                            plan,
-                            free,
-                            SubscriptionState::Active,
-                        )
-                        .await
-                        .unwrap()
-                );
-                staged.recompute_entitlements(tenant).await.unwrap();
-                staged.release().await.unwrap();
+                stage_precommit_effects(&mut claim, &event, &envelope, &h.config).await;
 
                 // Wait for the injected absolute deadline with the savepoint already released.
                 assert!(
