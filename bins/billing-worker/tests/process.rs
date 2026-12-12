@@ -1,6 +1,6 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay], PostgreSQL(role_maintenance)]; env=[];
+//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments, control.billing_fixture_recompute_hit] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay, control.billing_fixture_recompute_fault], PostgreSQL(role_maintenance)]; env=[];
 //!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, application::billing, application::billing_process, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::normalize, billing-worker::tests::support::fixture_credential, domain::billing, domain::egress, domain::error, domain::ids, domain::plan, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [real maintenance identity; complete snapshot and effect counts; no mock PostgreSQL]
@@ -1305,6 +1305,7 @@ mod issue_292 {
     };
     use std::{
         future::Future,
+        pin::Pin,
         task::{Context, Wake, Waker},
     };
     use tokio::{
@@ -1357,6 +1358,36 @@ mod issue_292 {
         }
     }
 
+    async fn wait_for_subscription_lock(
+        admin: &mut Client,
+        key: &str,
+        mut attempt: Pin<&mut impl Future>,
+        waker: &Waker,
+    ) -> i32 {
+        loop {
+            let waiting = tokio::task::block_in_place(|| {
+                admin.query_opt(
+                "SELECT pid FROM pg_catalog.pg_locks
+                             WHERE locktype='advisory' AND objsubid=1 AND NOT granted
+                               AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+                               AND ((classid::bigint << 32) | objid::bigint)=hashtextextended($1,0)",
+                &[&key],
+            ).unwrap()
+            });
+            if let Some(row) = waiting {
+                return row.get::<_, i32>(0);
+            }
+            assert!(
+                attempt
+                    .as_mut()
+                    .poll(&mut Context::from_waker(waker))
+                    .is_pending(),
+                "processor completed before the subscription lock barrier"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
     #[test]
     fn expired_invocation_never_polls_ready_provider() {
         run_db_fixture::<Fixture, _>("expired_invocation_never_polls_ready_provider", |mut h| {
@@ -1368,6 +1399,7 @@ mod issue_292 {
                 ..small_budget()
             };
             let key = "billing-subscription:creem:sub_fixture";
+            // dep: PostgreSQL(owner) — hold the subscription lock from a separate fixture connection.
             let mut blocker_conn = Client::connect(&h._db.dsn(), NoTls).unwrap();
             let mut blocker = blocker_conn.transaction().unwrap();
             blocker
@@ -1382,42 +1414,48 @@ mod issue_292 {
                 let (signal, mut wakes) = watch::channel(());
                 let waker = Waker::from(Arc::new(AttemptWake(signal)));
                 let started = Instant::now();
-                assert!(attempt.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+                assert!(
+                    attempt
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
                 let expires_by = Instant::now() + h.config.budget.invocation;
                 let earliest_deadline = started + h.config.budget.invocation;
-                let pid = timeout_at(earliest_deadline, async {
-                    loop {
-                        let waiting = tokio::task::block_in_place(|| h.admin.query_opt(
-                            "SELECT pid FROM pg_catalog.pg_locks
-                             WHERE locktype='advisory' AND objsubid=1 AND NOT granted
-                               AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
-                               AND ((classid::bigint << 32) | objid::bigint)=hashtextextended($1,0)",
-                            &[&key],
-                        ).unwrap());
-                        if let Some(row) = waiting {
-                            return row.get::<_, i32>(0);
-                        }
-                        assert!(attempt.as_mut().poll(&mut Context::from_waker(&waker)).is_pending(),
-                            "processor completed before the subscription lock barrier");
-                        tokio::task::yield_now().await;
-                    }
-                }).await.expect("processor must reach the real subscription lock");
+                let pid = timeout_at(
+                    earliest_deadline,
+                    wait_for_subscription_lock(&mut h.admin, key, attempt.as_mut(), &waker),
+                )
+                .await
+                .expect("processor must reach the real subscription lock");
                 wakes.borrow_and_update();
                 // Release SQL under budget, then park the consumer with its response ready.
                 tokio::task::block_in_place(|| blocker.rollback()).unwrap();
-                timeout_at(earliest_deadline, wakes.changed()).await
+                timeout_at(earliest_deadline, wakes.changed())
+                    .await
                     .expect("lock response must wake the parked processor before the deadline")
                     .unwrap();
-                let lock_completed: bool = tokio::task::block_in_place(|| h.admin.query_one(
-                    "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity a
+                let lock_completed: bool = tokio::task::block_in_place(|| {
+                    h.admin
+                        .query_one(
+                            "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity a
                        JOIN pg_catalog.pg_locks l USING(pid)
                        WHERE a.pid=$1 AND a.state='idle in transaction'
                          AND l.locktype='advisory' AND l.objsubid=1 AND l.granted
                          AND ((l.classid::bigint << 32) | l.objid::bigint)=hashtextextended($2,0))",
-                    &[&pid, &key],
-                ).unwrap().get(0));
-                assert!(lock_completed, "subscription lock response must be ready for the next poll");
-                assert!(Instant::now() < earliest_deadline, "barrier must complete under budget");
+                            &[&pid, &key],
+                        )
+                        .unwrap()
+                        .get(0)
+                });
+                assert!(
+                    lock_completed,
+                    "subscription lock response must be ready for the next poll"
+                );
+                assert!(
+                    Instant::now() < earliest_deadline,
+                    "barrier must complete under budget"
+                );
                 sleep_until(expires_by).await;
                 attempt.await
             });
@@ -1432,6 +1470,27 @@ mod issue_292 {
                 json!([["txn_charge", "CHARGE", 1210, "USD"]])
             );
         });
+    }
+
+    fn install_recompute_fault(h: &mut Handle, sqlstate: &str) {
+        // A sequence records the fault even when the snapshot statement rolls back.
+        h.admin.batch_execute(&format!(
+            "CREATE SEQUENCE control.billing_fixture_recompute_hit;
+                     CREATE FUNCTION control.billing_fixture_recompute_fault() RETURNS trigger
+                     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+                     BEGIN
+                       PERFORM nextval('control.billing_fixture_recompute_hit')
+                       WHERE EXISTS (SELECT 1 FROM control.billing_payments WHERE provider_txn_ref='txn_charge')
+                         AND EXISTS (SELECT 1 FROM control.subscriptions WHERE tenant_id=NEW.tenant_id)
+                         AND EXISTS (SELECT 1 FROM control.subscription_events WHERE source_event_id='transient')
+                         AND EXISTS (SELECT 1 FROM control.entitlement_grants WHERE tenant_id=NEW.tenant_id);
+                       RAISE EXCEPTION USING ERRCODE='{sqlstate}', MESSAGE='fixture snapshot write fault';
+                     END $$;
+                     CREATE TRIGGER billing_fixture_recompute_fault AFTER INSERT OR UPDATE ON control.entitlement_snapshots
+                     FOR EACH ROW WHEN (NEW.tenant_id='{}')
+                     EXECUTE FUNCTION control.billing_fixture_recompute_fault()",
+            h.tenant
+        )).unwrap();
     }
 
     #[test]
@@ -1449,24 +1508,7 @@ mod issue_292 {
                         money_payload(&h, "transient", "checkout.completed", "checkout_recompute");
                     insert_payload(&mut h, &payload);
                     let before = effects(&mut h);
-                    // A sequence records the fault even when the snapshot statement rolls back.
-                    h.admin.batch_execute(&format!(
-                    "CREATE SEQUENCE control.billing_fixture_recompute_hit;
-                     CREATE FUNCTION control.billing_fixture_recompute_fault() RETURNS trigger
-                     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-                     BEGIN
-                       PERFORM nextval('control.billing_fixture_recompute_hit')
-                       WHERE EXISTS (SELECT 1 FROM control.billing_payments WHERE provider_txn_ref='txn_charge')
-                         AND EXISTS (SELECT 1 FROM control.subscriptions WHERE tenant_id=NEW.tenant_id)
-                         AND EXISTS (SELECT 1 FROM control.subscription_events WHERE source_event_id='transient')
-                         AND EXISTS (SELECT 1 FROM control.entitlement_grants WHERE tenant_id=NEW.tenant_id);
-                       RAISE EXCEPTION USING ERRCODE='{sqlstate}', MESSAGE='fixture snapshot write fault';
-                     END $$;
-                     CREATE TRIGGER billing_fixture_recompute_fault AFTER INSERT OR UPDATE ON control.entitlement_snapshots
-                     FOR EACH ROW WHEN (NEW.tenant_id='{}')
-                     EXECUTE FUNCTION control.billing_fixture_recompute_fault()",
-                    h.tenant
-                )).unwrap();
+                    install_recompute_fault(&mut h, sqlstate);
                     let result = process_with(&h, "active", "prod_fixture", false);
                     let hit: bool = h
                         .admin
