@@ -1,5 +1,5 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_migration_owner) x=[control.complete_scratch_erasure, control.prune_scratch_erasure_journal, control.scratch_erasure_copy_clear],
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head, private.memory_records, private.memory_evidence] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_migration_owner) x=[control.complete_scratch_erasure, control.prune_scratch_erasure_journal, control.scratch_erasure_copy_clear],
 //!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
 //!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
 //! Called-by: [maintenance::dr_serve, maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
@@ -1240,6 +1240,24 @@ fn scratch_check(
     audit_foreign_keys(&mut db, tables)?;
     if &counts(&mut db, tables)? != expected {
         return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    // The data-only restore disables the deferred §8.6 insert trigger.
+    let missing_provenance: bool = db
+        .query_one(
+            "SELECT EXISTS (
+                SELECT 1 FROM private.memory_records m
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM private.memory_evidence e WHERE e.memory_id = m.memory_id
+                )
+            )",
+            &[],
+        )
+        .map_err(|_| fail("cannot audit scratch memory provenance"))?
+        .get(0);
+    if missing_provenance {
+        return Err(fail(
+            "scratch memory provenance violation: no private.memory_evidence link",
+        ));
     }
     if let Some(credential) = credential {
         credential.import(&mut db)?;
