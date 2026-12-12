@@ -557,9 +557,18 @@ fn payments(h: &mut Handle) -> Value {
     h.admin.query_one("SELECT coalesce(jsonb_agg(jsonb_build_array(provider_txn_ref,kind,amount_cents,currency) ORDER BY kind,provider_txn_ref),'[]'::jsonb) FROM control.billing_payments", &[]).unwrap().get(0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandoverScenario {
+    Standard,
+    Recovered,
+    LostResponse,
+    Unknown,
+}
+
 struct HandoverProvider {
     subscriptions: BTreeMap<String, Value>,
     requests: Vec<(&'static str, String)>,
+    scenario: HandoverScenario,
 }
 
 async fn handover_get(
@@ -593,20 +602,31 @@ async fn handover_cancel(
     if !fake_creem::authenticated(&headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let mut provider = provider.lock().unwrap();
-    provider.requests.push(("POST", reference.clone()));
-    if serde_json::from_slice::<Value>(&body).ok() != Some(json!({"mode":"immediate"})) {
-        return Err(StatusCode::BAD_REQUEST);
+    let (scenario, canceled) = {
+        let mut provider = provider.lock().unwrap();
+        provider.requests.push(("POST", reference.clone()));
+        if serde_json::from_slice::<Value>(&body).ok() != Some(json!({"mode":"immediate"})) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let scenario = provider.scenario;
+        let subscription = provider
+            .subscriptions
+            .get_mut(&reference)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if !matches!(subscription["status"].as_str(), Some("past_due" | "unpaid")) {
+            return Err(StatusCode::CONFLICT);
+        }
+        if scenario == HandoverScenario::Unknown {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        subscription["status"] = json!("canceled");
+        (scenario, subscription.clone())
+    };
+    if scenario == HandoverScenario::LostResponse {
+        // The cancellation takes effect before the caller's provider deadline elapses without a reply.
+        return std::future::pending().await;
     }
-    let subscription = provider
-        .subscriptions
-        .get_mut(&reference)
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if !matches!(subscription["status"].as_str(), Some("past_due" | "unpaid")) {
-        return Err(StatusCode::CONFLICT);
-    }
-    subscription["status"] = json!("canceled");
-    Ok(Json(subscription.clone()))
+    Ok(Json(canceled))
 }
 
 const HANDOVER_A: &str = "sub_fixture";
@@ -658,7 +678,17 @@ fn handover_readback(h: &mut Handle) -> HandoverReadback {
     }
 }
 
-fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
+fn check_handover(h: Handle, gate: &str, a_status: &str, a_state: &str) {
+    check_handover_scenario(h, gate, a_status, a_state, HandoverScenario::Standard);
+}
+
+fn check_handover_scenario(
+    mut h: Handle,
+    gate: &str,
+    a_status: &str,
+    a_state: &str,
+    scenario: HandoverScenario,
+) {
     let tenant = h.tenant;
     let a_plan = h.config.plans["prod_fixture"];
     let b_paid = json!({"feature.byok":true});
@@ -722,9 +752,20 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
     transaction["period_end"] = json!(end.unix_timestamp() * 1000);
     insert_payload(&mut h, &payload);
 
+    let remote_status = if scenario == HandoverScenario::Recovered {
+        "active"
+    } else {
+        a_status
+    };
+    let mut remote_a = a;
+    remote_a["status"] = json!(remote_status);
+    if scenario == HandoverScenario::LostResponse {
+        h.config.budget.provider = Duration::from_secs(2);
+    }
     let remote = Arc::new(Mutex::new(HandoverProvider {
-        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        subscriptions: [(HANDOVER_A.into(), remote_a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
+        scenario,
     }));
     let router = Router::new()
         .route("/v1/subscriptions", get(handover_get))
@@ -753,6 +794,34 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
     let requests = remote.lock().unwrap().requests.clone();
     let remote_a_state = remote.lock().unwrap().subscriptions[HANDOVER_A]["status"].clone();
 
+    if scenario == HandoverScenario::Unknown {
+        server.abort();
+        assert_eq!(
+            result,
+            Err(ErrorCode::DependencyUnavailable),
+            "{gate}: retryable"
+        );
+        assert_eq!(
+            first.inbox,
+            json!(["RECEIVED", null]),
+            "{gate}: no settlement"
+        );
+        assert_eq!(first_effects, before_effects, "{gate}: zero local effects");
+        assert_eq!(first.charges, before.charges, "{gate}: no ledger change");
+        assert_eq!(remote_a_state, json!("past_due"), "{gate}: A unconfirmed");
+        assert_eq!(
+            requests,
+            [
+                ("GET", HANDOVER_B.into()),
+                ("GET", HANDOVER_A.into()),
+                ("POST", HANDOVER_A.into()),
+                ("GET", HANDOVER_A.into()),
+            ],
+            "{gate}: one POST and one readback before retry"
+        );
+        return;
+    }
+
     // Force a new claim of the exact event to exercise durable effects dedupe beyond inbox uniqueness.
     assert_eq!(h.admin.execute(
         "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL,error_class=NULL
@@ -774,7 +843,10 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
         expected_grants,
         expected_snapshot,
         expected_charges,
-    ) = if a_status == "active" {
+    ) = if remote_status == "active" {
+        if scenario == HandoverScenario::Recovered {
+            expected_requests.push(("GET", HANDOVER_A));
+        }
         (
             json!(["FAILED", "CONFLICT"]),
             before.subscriptions,
@@ -787,6 +859,9 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
         expected_requests.push(("GET", HANDOVER_A));
         if a_status == "past_due" {
             expected_requests.push(("POST", HANDOVER_A));
+        }
+        if scenario == HandoverScenario::LostResponse {
+            expected_requests.push(("GET", HANDOVER_A));
         }
         expected_requests.push(("GET", HANDOVER_B));
         (
@@ -824,10 +899,10 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
             expected_snapshot,
             expected_charges,
             expected_requests,
-            if a_status == "past_due" {
+            if a_status == "past_due" && remote_status == "past_due" {
                 "canceled"
             } else {
-                a_status
+                remote_status
             }
         ]),
         "{gate}: inbox, subscriptions, event sources, live PLAN grants, snapshot, charges, HTTP, remote A",
@@ -836,7 +911,7 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
         first.predecessor_grant_ids, before.predecessor_grant_ids,
         "{gate}: A grant history"
     );
-    if a_status == "active" {
+    if remote_status == "active" {
         assert_eq!(
             first_effects, before_effects,
             "{gate}: decline leaves all effects unchanged"
@@ -853,10 +928,12 @@ fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
         "{gate}: replay must preserve charges"
     );
     assert!(
-        replay_requests
-            .iter()
-            .all(|(method, reference)| *method == "GET" && reference == HANDOVER_B),
-        "{gate}: replay must skip A and never POST, got {replay_requests:?}",
+        replay_requests.iter().all(|(method, reference)| {
+            *method == "GET"
+                && (reference == HANDOVER_B
+                    || scenario == HandoverScenario::Recovered && reference == HANDOVER_A)
+        }),
+        "{gate}: replay must never POST (and successful replay skips A), got {replay_requests:?}",
     );
 }
 
@@ -878,6 +955,45 @@ fn m04_c2b_handover_scheduled_cancel() {
 fn m04_c2b_handover_active_conflict() {
     run_db_fixture::<Fixture, _>(stringify!(m04_c2b_handover_active_conflict), |h| {
         check_handover(h, "G-M04-29", "active", "ACTIVE");
+    });
+}
+
+#[test]
+fn m04_c2b_confirmation_recovered_a() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_confirmation_recovered_a), |h| {
+        check_handover_scenario(
+            h,
+            "recovered-A",
+            "past_due",
+            "PAST_DUE",
+            HandoverScenario::Recovered,
+        );
+    });
+}
+
+#[test]
+fn m04_c2b_confirmation_lost_response() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_confirmation_lost_response), |h| {
+        check_handover_scenario(
+            h,
+            "lost response",
+            "past_due",
+            "PAST_DUE",
+            HandoverScenario::LostResponse,
+        );
+    });
+}
+
+#[test]
+fn m04_c2b_confirmation_unknown_cancel() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_confirmation_unknown_cancel), |h| {
+        check_handover_scenario(
+            h,
+            "unknown cancel",
+            "past_due",
+            "PAST_DUE",
+            HandoverScenario::Unknown,
+        );
     });
 }
 

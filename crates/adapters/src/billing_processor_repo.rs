@@ -11,6 +11,7 @@ use humaux_application::billing::{
 use humaux_application::billing_process::{
     BillingClaim, BillingEffects, BillingEventPayload, BillingInbox, ProcessorBudget,
 };
+pub use humaux_application::billing_process::{SlotObservation, SlotOccupant};
 use humaux_domain::{
     billing::{BillingProviderId, InboxStatus, SubscriptionState},
     error::ErrorCode,
@@ -116,6 +117,38 @@ impl BillingEffects for PgBillingEffects<'_> {
     ) -> Result<(), ErrorCode> {
         acquire_billing_scope_in_txn(&mut self.0, tenant, event).await?;
         lock_subscription(&mut self.0, event.provider, reference).await
+    }
+
+    async fn observe_slot(
+        &mut self,
+        tenant: TenantId,
+        event: &VerifiedBillingEvent,
+        reference: &ExternalSubscriptionRef,
+        period: [OffsetDateTime; 2],
+    ) -> Result<SlotObservation, ErrorCode> {
+        prepare_slot_in_txn(&mut self.0, tenant, event, reference, period).await
+    }
+
+    async fn handover_subscription(
+        &mut self,
+        tenant: TenantId,
+        event: &VerifiedBillingEvent,
+        old: &SlotOccupant,
+        fetched: &ProviderSubscription,
+        plan: Uuid,
+        free_plan: Uuid,
+    ) -> Result<bool, ErrorCode> {
+        handover_subscription_in_txn(
+            &mut self.0,
+            tenant,
+            event,
+            old.id,
+            old.state,
+            fetched,
+            plan,
+            free_plan,
+        )
+        .await
     }
 
     async fn append_payment(
@@ -251,21 +284,6 @@ pub async fn lock_subscription(
         .map_err(db_error)?;
     Ok(())
 }
-/// The currently occupied slot, read through the owner door.
-pub struct SlotOccupant {
-    pub id: Uuid,
-    pub provider: BillingProviderId,
-    pub reference: ExternalSubscriptionRef,
-    pub state: SubscriptionState,
-}
-
-/// Replay and reversal facts must be checked before any external cancellation.
-pub struct SlotObservation {
-    pub replay: bool,
-    pub old: Option<SlotOccupant>,
-    pub reversed_b: bool,
-}
-
 /// Acquire the common event then quota locks before subscription locks or provider fetches.
 pub async fn acquire_billing_scope_in_txn(
     txn: &mut Txn<'_>,
