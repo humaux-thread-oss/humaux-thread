@@ -2509,7 +2509,7 @@ pub fn gateway_respond() {
         let exported = registry.iter().map(|row| row.family.clone()).collect();
         let mut failures = Vec::new();
         for (kind, name) in [
-            ("record", "capacity:additional_users"),
+            ("record", "capacity:additional_users_by_resource"),
             ("alert", "CapacityCpuBusyCritical"),
         ] {
             let (_, tail) = alerts.split_once(&format!("- {kind}: {name}\n")).unwrap();
