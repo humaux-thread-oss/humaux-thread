@@ -24,8 +24,8 @@ test-support = ["humaux-domain/test-support"]
 cloud-raw-pool = []
 
 [dependencies]
-# why: process-local bounded lease cache synchronization; used-by: [adapters::meter]
-tokio = { version = "1", features = ["sync"] }
+# why: lease cache synchronization and billing transaction deadlines; used-by: [adapters::meter, adapters::billing_processor_repo]
+tokio = { version = "1", features = ["sync", "time"] }
 # §6.2.3 Typed DB Pool: sole encapsulation point is postgres.rs; runtime-tokio matches the
 # workspace's async runtime (tokio, dev-dependency below drives it in tests via
 # `tokio::runtime::Runtime::block_on`). No tls-* feature enabled — dev DB (§6.2.3 test
