@@ -402,7 +402,7 @@ async fn apply(
         if slot.replay {
             return Ok(());
         }
-        if let Some(old) = slot.old.filter(|_| !slot.reversed_b) {
+        if let Some(old) = slot.old {
             if old.provider != event.provider
                 || !matches!(
                     old.state,
