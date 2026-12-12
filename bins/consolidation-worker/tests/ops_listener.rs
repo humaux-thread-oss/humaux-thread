@@ -88,21 +88,25 @@ fn boot_env(pg_port: u16, ops: SocketAddr) -> Vec<(&'static str, String)> {
     .into()
 }
 
-// §39 / ADR-0061: the dispatch stage is seeded before any database work.
+// §39 / ADR-0061: both dispatch stages are seeded before any database work.
 fn assert_stage_families(body: &str) {
     let samples: Vec<_> = body.lines().filter(|l| !l.starts_with('#')).collect();
-    assert_eq!(
-        samples,
-        [
-            "stage_last_run_timestamp_seconds{stage=\"consolidation_dispatch\"} 0",
-            "stage_last_success_timestamp_seconds{stage=\"consolidation_dispatch\"} 0",
-            "stage_last_output_timestamp_seconds{stage=\"consolidation_dispatch\"} 0",
-            "stage_last_error_class{stage=\"consolidation_dispatch\"} 0",
-            "stage_processed_count{stage=\"consolidation_dispatch\"} 0",
-            "stage_output_count{stage=\"consolidation_dispatch\"} 0",
-            "stage_state{stage=\"consolidation_dispatch\"} 0",
-        ]
-    );
+    let expected: Vec<_> = [
+        "stage_last_run_timestamp_seconds",
+        "stage_last_success_timestamp_seconds",
+        "stage_last_output_timestamp_seconds",
+        "stage_last_error_class",
+        "stage_processed_count",
+        "stage_output_count",
+        "stage_state",
+    ]
+    .into_iter()
+    .flat_map(|family| {
+        ["consolidation_dispatch", "grounding_recheck"]
+            .map(|stage| format!("{family}{{stage=\"{stage}\"}} 0"))
+    })
+    .collect();
+    assert_eq!(samples, expected);
 }
 
 /// T-W4 (consolidation half, E10): §39 stage families are seeded without env, exit 0.

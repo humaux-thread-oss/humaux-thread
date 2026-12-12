@@ -1,6 +1,6 @@
 //! `consolidation-worker::bootstrap` — `humaux-consolidation-worker` process assembly (§4.2 minimal process set; §4.4 admin
 //!   probe contract; §11.7/§11.8 T4.6+T4.7).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-telemetry, tokio, uuid]; services=[HTTP(loopback),
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-telemetry, tokio, uuid]; services=[HTTP(loopback),
 //!   PostgreSQL(role_consolidation_worker), UDS(private-worker)]; env=[HUMAUX_CONSOLIDATION_WORKER_PG_POOL_MAX_CONNECTIONS, CARGO_PKG_VERSION,
 //!   HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_CONSOLIDATION_WORKER_BATCH,
 //!   HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS, HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS,
@@ -58,12 +58,14 @@ use std::time::Duration;
 use humaux_adapters::postgres::{
     ConnectConsolidationPool, ConsolidationDbPool, ConsolidationPoolConnector,
 };
-use humaux_application::scheduler::dispatch_grounding_rechecks;
+use humaux_application::scheduler::{GroundingRecheckFailure, dispatch_grounding_rechecks};
 use humaux_consolidation_worker::{
     DispatchConfig, dispatch_pass, inference_client::inference_client_factory,
 };
 use humaux_domain::error::ErrorCode;
-use humaux_telemetry::metrics::{OpsListener, parse_ops_addr, process_routes, serve_loopback};
+use humaux_telemetry::metrics::{
+    OpsListener, parse_ops_addr, process_routes, serve_loopback, stage_recorded, stage_started,
+};
 use humaux_telemetry::{ModeFailure, start_line, version_mode};
 use uuid::Uuid;
 
@@ -84,7 +86,15 @@ fn usage() -> &'static str {
 /// §78.1 / ADR-0061 D-B: `--serve`'s own ops listener address (loopback only, no default).
 const SERVE_METRICS_ADDR: &str = "HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR";
 
-const STAGES: [&str; 1] = ["consolidation_dispatch"];
+const GROUNDING_RECHECK_STAGE: &str = "grounding_recheck";
+const STAGES: [&str; 2] = ["consolidation_dispatch", GROUNDING_RECHECK_STAGE];
+
+fn stage_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
 
 async fn dispatch_iteration(
     work: impl std::future::Future<
@@ -95,14 +105,7 @@ async fn dispatch_iteration(
     >,
 ) -> Result<humaux_consolidation_worker::DispatchReport, humaux_consolidation_worker::DispatchError>
 {
-    use humaux_telemetry::metrics::{stage_recorded, stage_started};
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs_f64()
-    };
-    stage_started(STAGES[0], now());
+    stage_started(STAGES[0], stage_now());
     let result = work.await;
     let (error, counts) = match &result {
         Ok(r) => (r.last_error, [u64::from(r.claimed), u64::from(r.published)]),
@@ -116,11 +119,30 @@ async fn dispatch_iteration(
             [0, 0],
         ),
     };
-    stage_recorded(STAGES[0], now(), error, counts);
+    stage_recorded(STAGES[0], stage_now(), error, counts);
     result
 }
 
-/// §39 / ADR-0061: the closed dispatch stage, shared by both metrics routes.
+async fn grounding_iteration<E>(
+    work: impl std::future::Future<Output = Result<(usize, usize), GroundingRecheckFailure<E>>>,
+) -> Result<(usize, usize), GroundingRecheckFailure<E>> {
+    stage_started(GROUNDING_RECHECK_STAGE, stage_now());
+    let result = work.await;
+    let (error, processed) = match &result {
+        Ok((deferred, lost)) => ((*lost > 0).then_some(ErrorCode::Conflict), deferred + lost),
+        Err(failure) => (Some(ErrorCode::DependencyUnavailable), failure.processed),
+    };
+    // §11.10: releasing a lease for retry produces no revalidated result.
+    stage_recorded(
+        GROUNDING_RECHECK_STAGE,
+        stage_now(),
+        error,
+        [processed as u64, 0],
+    );
+    result
+}
+
+/// §39 / ADR-0061: the closed dispatch stages, shared by both metrics routes.
 fn render_metrics(out: &mut String) {
     humaux_telemetry::metrics::render_stage_liveness(out, &STAGES);
 }
@@ -324,22 +346,25 @@ async fn dispatch_mode(
                 )));
             }
         }
-        match dispatch_grounding_rechecks(
+        match grounding_iteration(dispatch_grounding_rechecks(
             &pool,
             &config.lease_owner,
             config.lease_seconds,
             config.batch,
-        )
+        ))
         .await
         {
             Ok((0, 0)) => {}
             Ok((deferred, lost_lease)) => println!(
                 "{BIN}: grounding recheck pass deferred={deferred} lost_lease={lost_lease}"
             ),
-            Err(error) if resident => eprintln!("{BIN}: grounding recheck pass failed: {error}"),
-            Err(error) => {
+            Err(failure) if resident => {
+                eprintln!("{BIN}: grounding recheck pass failed: {}", failure.error)
+            }
+            Err(failure) => {
                 return Err(ModeFailure::runtime(format!(
-                    "grounding recheck pass failed: {error}"
+                    "grounding recheck pass failed: {}",
+                    failure.error
                 )));
             }
         }
@@ -448,9 +473,11 @@ mod stage_witness {
             .collect();
         assert_eq!(
             stages,
-            ["stage_last_run_timestamp_seconds{stage=\"consolidation_dispatch\"}"]
+            [
+                "stage_last_run_timestamp_seconds{stage=\"consolidation_dispatch\"}",
+                "stage_last_run_timestamp_seconds{stage=\"grounding_recheck\"}",
+            ]
         );
-        assert_eq!(stages.len(), 1);
         assert_eq!(
             out.lines().find(|l| l.starts_with("stage_state{")).unwrap(),
             "stage_state{stage=\"consolidation_dispatch\"} 3"
@@ -468,5 +495,67 @@ mod stage_witness {
             out.lines().find(|l| l.starts_with("stage_state{")).unwrap(),
             "stage_state{stage=\"consolidation_dispatch\"} 2"
         );
+    }
+
+    struct RecheckQueue(Vec<Result<bool, ()>>);
+
+    #[async_trait::async_trait]
+    impl humaux_application::scheduler::GroundingRecheckQueue for RecheckQueue {
+        type Lease<'a> = Result<bool, ()>;
+        type Error = ();
+
+        async fn claim_grounding_rechecks<'a>(
+            &'a self,
+            _: &'a str,
+            _: f64,
+            _: i64,
+        ) -> Result<Vec<Self::Lease<'a>>, ()> {
+            Ok(self.0.clone())
+        }
+
+        async fn defer_unresolved_recheck(&self, lease: &Self::Lease<'_>) -> Result<bool, ()> {
+            *lease
+        }
+    }
+
+    fn assert_failed_recheck_stage(error: ErrorCode, state: u64, processed: u64) {
+        let mut out = String::new();
+        render_metrics(&mut out);
+        let error_index = ErrorCode::ALL
+            .iter()
+            .position(|code| *code == error)
+            .unwrap()
+            + 1;
+        for (family, expected) in [
+            ("stage_state", state),
+            ("stage_last_error_class", error_index as u64),
+            ("stage_processed_count", processed),
+            ("stage_output_count", 0),
+            ("stage_last_success_timestamp_seconds", 0),
+            ("stage_last_output_timestamp_seconds", 0),
+        ] {
+            let line = format!("{family}{{stage=\"grounding_recheck\"}} {expected}");
+            assert!(
+                out.lines().any(|sample| sample == line),
+                "missing {line} in {out}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn d07_stage_distinguishes_lost_lease_and_partial_dependency_failure() {
+        let queue = RecheckQueue(vec![Ok(true), Ok(false)]);
+        let lost = grounding_iteration(dispatch_grounding_rechecks(&queue, "fixture", 60.0, 4))
+            .await
+            .expect("queue pass returned its settlements");
+        assert_eq!(lost, (1, 1));
+        assert_failed_recheck_stage(ErrorCode::Conflict, 3, 2);
+
+        let queue = RecheckQueue(vec![Ok(true), Ok(false), Err(()), Ok(true)]);
+        let failed = grounding_iteration(dispatch_grounding_rechecks(&queue, "fixture", 60.0, 4))
+            .await
+            .expect_err("settlement failure stops the pass");
+        assert_eq!(failed.processed, 3);
+        assert_failed_recheck_stage(ErrorCode::DependencyUnavailable, 5, 3);
     }
 }
