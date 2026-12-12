@@ -91,9 +91,6 @@ impl BillingClaim for PgBillingClaim<'_> {
     ) -> Result<(), ErrorCode> {
         inbox_settle(&mut self.0, event, status, error).await?;
         // timeout_at may poll a ready future after its limit. Never start a late commit.
-        if Instant::now() >= self.1 {
-            return Err(ErrorCode::DependencyUnavailable);
-        }
         // After sending COMMIT, a missing acknowledgement requires durable inbox readback.
         self.0
             .commit()
