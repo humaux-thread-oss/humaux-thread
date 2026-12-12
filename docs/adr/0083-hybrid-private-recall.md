@@ -59,8 +59,8 @@ Caveats that bound these numbers:
 1. The 198 questions are a **development set**: they tuned the old system. They justify building the leg; they do not
    confirm it. The sealed set of ADR-0081 (Experiments, common rules) re-measures later.
 2. The measured fusions took **200 points from each leg** and folded them to Memories on the client; the dense leg was
-   an exact search. Production asks Qdrant for grouped Memories, `leg_depth` (200) per leg, so both legs keep the measured
-   depth; the dense leg is an approximate (HNSW) search, which PB5 measured within one hit of exact (65 against 64).
+   an exact search. Production asks Qdrant for grouped Memories at `leg_depth` (200) per leg — at most 200 groups, and
+   fewer when the bounded search runs short, so this does not keep the measured point depth; the dense leg is an approximate (HNSW) search, which PB5 measured within one hit of exact (65 against 64).
 3. PB5 had one tenant, so cross-principal IDF scoping was not exercised there (G-RET-8 does).
 
 ## Qdrant v1.19.0: what was verified
