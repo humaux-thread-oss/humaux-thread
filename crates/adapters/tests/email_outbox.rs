@@ -1138,6 +1138,36 @@ fn drain_limit_keeps_the_send_slot_after_suppression() {
     );
 }
 
+#[test]
+fn rejected_attempt_consumes_the_last_send_slot() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "rejected_attempt_consumes_the_last_send_slot",
+        |mut handle| {
+            let [first, second, third] = queue_by_priority(&handle);
+            let provider = RecordingEmailProvider::new();
+            provider.push_outcome(ScriptedOutcome::Err(
+                EmailErrorKind::Rejected,
+                "550 mailbox unavailable".to_string(),
+            ));
+            let cap = u32::try_from(recent_sends(&mut handle) + 1).expect("small cap");
+            let policy = SendPolicy {
+                allowlist: RecipientAllowlist::allow_all(),
+                max_sends_per_minute: Some(cap),
+            };
+
+            assert_eq!(drain(&handle, &provider, &policy, 3), 1);
+            assert_eq!(state_of(&mut handle, &first), "FAILED");
+            assert_eq!(drain(&handle, &provider, &policy, 3), 0);
+            assert_eq!(state_of(&mut handle, &second), "QUEUED");
+            assert_eq!(state_of(&mut handle, &third), "QUEUED");
+            let attempts = provider.sent();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].to, first);
+        },
+    );
+}
+
 /// M22 D11: the per-minute cap bounds sends begun in the window; the rest stay QUEUED.
 #[test]
 fn send_cap_bounds_one_minute_window() {
