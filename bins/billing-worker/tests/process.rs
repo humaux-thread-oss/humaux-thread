@@ -20,7 +20,7 @@ use humaux_billing_worker::{
     creem_egress::CreemEgress,
     mode::BillingMode,
     normalize,
-    process::{ProcessorBudget, ProcessorConfig, process_one, processor_inbox},
+    process::{ProcessorBudget, ProcessorConfig, process_one, stored_envelope},
 };
 use humaux_domain::{egress::ProcessorId, error::ErrorCode, ids::TenantId};
 use humaux_infra_egress::http::HttpEgressConfig;
@@ -1452,7 +1452,13 @@ fn processor_precommit_deadline_rolls_back_and_retries() {
                 let budget = h.config.budget;
                 let started = Instant::now();
                 let deadline = started + budget.acquire;
-                let inbox = processor_inbox(&h.pool, budget, deadline).unwrap();
+                budget.validate().unwrap();
+                let inbox = billing_processor_repo::processor_inbox(
+                    &h.pool,
+                    stored_envelope,
+                    budget,
+                    deadline,
+                );
                 let (mut claim, event, envelope) = inbox.claim().await.unwrap().unwrap();
                 assert_eq!(event.event_id, event_id);
                 stage_precommit_effects(&mut claim, &event, &envelope, &h.config).await;

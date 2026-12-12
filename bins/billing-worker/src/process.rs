@@ -1,5 +1,5 @@
 //! `billing-worker::process` — assembly for the durable billing inbox use case (§71.3).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, tokio]; services=[]; env=[]; modules=[adapters::billing_processor_repo, adapters::postgres, application::billing, application::billing_process, billing-worker::normalize, domain::error]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, tokio]; services=[]; env=[]; modules=[adapters::billing_processor_repo, adapters::postgres, application::billing, application::billing_process, billing-worker::normalize, domain::error]
 //! Called-by: [tests]
 //! Invariants: [maintenance identity; processing policy and persistence live behind application ports]
 //! Spec: Baseline §71.3; ADR-0130 D2
@@ -24,19 +24,9 @@ fn provider_deadline(
     Ok(deadline.min(now + budget.provider))
 }
 
-/// Bind the private envelope decoder to a validated claim budget and its absolute deadline.
-pub fn processor_inbox(
-    pool: &MaintenanceDbPool,
-    budget: ProcessorBudget,
-    deadline: Instant,
-) -> Result<impl billing_process::BillingInbox + '_, ErrorCode> {
-    budget.validate()?;
-    Ok(billing_processor_repo::processor_inbox(
-        pool,
-        StoredEnvelope,
-        budget,
-        deadline,
-    ))
+/// Decode a stored delivery through the worker's authenticated envelope contract.
+pub fn stored_envelope(value: serde_json::Value) -> impl billing_process::BillingEventPayload {
+    StoredEnvelope(value)
 }
 
 /// §71.3: assemble the inbox adapter and process one verified event.
@@ -46,10 +36,11 @@ pub async fn process_one(
     config: &ProcessorConfig,
 ) -> Result<bool, ErrorCode> {
     let budget = config.budget;
+    budget.validate()?;
     let deadline = Instant::now()
         .checked_add(budget.invocation)
         .ok_or(ErrorCode::InvalidInput)?;
-    let inbox = processor_inbox(pool, budget, deadline)?;
+    let inbox = billing_processor_repo::processor_inbox(pool, stored_envelope, budget, deadline);
     let attempt = billing_process::process_one(
         &inbox,
         async |reference| {
