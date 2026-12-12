@@ -93,7 +93,7 @@ expect "T-E5 collector telemetry 0.0.0.0" 1 $? "$tmp/e5g" "host 0.0.0.0 is not 1
 derive "$here/otel-collector.yml" "$tmp/otel-default.yml" '/endpoint: 127.0.0.1:4318/d'
 sh "$here/check-compose.sh" "$compose" "$tmp/otel-default.yml" >"$tmp/e5h" 2>&1
 expect "T-E5 collector default endpoint" 1 $? "$tmp/e5h" "2 listener lines"
-derive "$here/alertmanager.yml" "$tmp/am-cluster.yml" 's#^  group_by: \[alertname\]#&\
+derive "$here/alertmanager.yml" "$tmp/am-cluster.yml" 's#^route:$#&\
   cluster_listen_address: 127.0.0.1:9094#'
 sh "$here/check-compose.sh" "$compose" "$here/otel-collector.yml" "$tmp/am-cluster.yml" >"$tmp/e5i" 2>&1
 expect "T-E5 alertmanager cluster listener" 1 $? "$tmp/e5i" "listener or cluster setting: cluster_listen_address"

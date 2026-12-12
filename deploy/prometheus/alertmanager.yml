@@ -5,7 +5,7 @@
 # (a healthchecks URL may carry a ping token). No URL is ever written here (`url_file`, since 0.27, W8).
 route:
   receiver: humaux-log-sink
-  group_by: [alertname]
+  group_by: [alertname, resource]
   # Explicit: the default group_interval (5m) also gates resolved notifications; 1m bounds the
   # rehearsal alert_drill and is harmless on a single node (D-E).
   group_wait: 10s
@@ -19,12 +19,14 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
-    # ADR-0064 10.11 F: the standing BackupNotOffsite notice (card 37 keeps every backup copy on this host) is sent
-    # once a week and never resolves, so it neither floods nor trains the owner to ignore the channel that carries
-    # the disk and backup alerts.
-    - matchers: ['alertname="BackupNotOffsite"']
+    # ADR-0064 10.11 F and M22 D4: standing notices take the weekly route before the severity routes.
+    - matchers: ['alertname=~"BackupNotOffsite|CapacityHeadroomReport"']
       receiver: humaux-log-sink-weekly
       repeat_interval: 168h
+    - matchers: ['severity="warning"']
+      repeat_interval: 24h
+    - matchers: ['severity="critical"']
+      repeat_interval: 1h
 
 receivers:
   - name: humaux-log-sink
