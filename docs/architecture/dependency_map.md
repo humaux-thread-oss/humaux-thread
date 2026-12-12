@@ -10253,6 +10253,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `maintenance::tests::backup`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::serve`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
@@ -10269,6 +10270,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `maintenance::tests::backup`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
@@ -11710,6 +11712,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::backup`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
 
 executed by:
@@ -21766,6 +21769,7 @@ modules naming it:
 - `maintenance::rls_check`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
@@ -21795,6 +21799,7 @@ modules naming it:
 - `maintenance::rls_check`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
