@@ -421,9 +421,13 @@ fn into_result<T>(
         grounding,
         ..
     } = materialized;
-    let freshness = bodies.freshness_summary();
+    let mut freshness = bodies.freshness_summary();
+    freshness.class = humaux_retrieval::completeness::FreshnessClass::Unknown;
     let recent_evidence = bodies.recent_evidence.into_iter().map(Into::into).collect();
-    let items = context_items(bodies.items, &bodies.freshness)?;
+    let mut items = context_items(bodies.items, &bodies.freshness)?;
+    for item in &mut items {
+        item.freshness.class = humaux_retrieval::completeness::FreshnessClass::Unknown;
+    }
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let (evidence, knowledge) = counts.blocks();
     let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);

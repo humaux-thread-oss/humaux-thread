@@ -1002,8 +1002,12 @@ fn accept_get_envelope<T, L>(
     accept: impl FnOnce(Envelope<MemoryItem, FrontierPipelineBlock>) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     const LANE: &str = "direct_get";
-    let freshness = materialized.bodies.freshness_summary();
-    let items = memory_items(&mut materialized, &mut affects, archived)?;
+    let mut freshness = materialized.bodies.freshness_summary();
+    freshness.class = humaux_retrieval::completeness::FreshnessClass::Unknown;
+    let mut items = memory_items(&mut materialized, &mut affects, archived)?;
+    for item in &mut items {
+        item.item.freshness.class = humaux_retrieval::completeness::FreshnessClass::Unknown;
+    }
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let provenance = provenance(request, binary_build, vec![LANE.to_owned()]);
     frontier_outcome_block(request, &provenance, |final_outcome| {
