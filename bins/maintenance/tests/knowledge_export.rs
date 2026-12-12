@@ -116,6 +116,7 @@ fi
 cat "$root/drift-out"
 grep -q 'scratch counts differ from exported snapshot' "$root/drift-out"
 assert_previous
+echo 'G-M23-6 separate snapshot rejected'
 # G-M23-2/4: a filtered dump or a changed data-table set must leave the prior export intact.
 mkdir "$root/scope"
 cat > "$root/scope/pg_dump" <<SH
@@ -140,6 +141,7 @@ refuse_dump() {
 refuse_dump 'dump TOC differs from catalog data relations' --table=projection.memory_vectors
 refuse_dump 'dump TOC differs from catalog data relations' --exclude-table=private.memory_evidence
 refuse_dump 'scratch counts differ from exported snapshot' --role=pg_read_all_data --enable-row-security
+echo 'G-M23-2 RLS-filtered dump rejected'
 real_restore=$(command -v pg_restore)
 mkdir "$root/truncate"
 cat > "$root/truncate/pg_restore" <<SH
@@ -245,12 +247,12 @@ test "$(provenance_counts)" = '1|1|1'
 export_seed > "$root/provenance-complete"
 grep -Fq '"outcome":"SCRATCH_CHECKED"' "$root/provenance-complete"
 cat "$root/provenance-complete"
-echo 'G-M23-4 complete seed: scratch checked (memory=1 evidence=1 links=1)'
+echo 'G-M23-4 complete seed: scratch checked (1|1|1)'
 manifests=$(find "$root/output" -name manifest.json | sort)
 assert_previous
 psql -Xqv ON_ERROR_STOP=1 -c 'DELETE FROM private.memory_evidence'
 test "$(provenance_counts)" = '1|1|0'
-echo 'G-M23-4 missing-link seed: memory=1 evidence=1 links=0'
+echo 'G-M23-4 missing-link seed: 1|1|0'
 rc=0
 export_seed > "$root/provenance-missing" 2>&1 || rc=$?
 cat "$root/provenance-missing"
@@ -268,6 +270,7 @@ if ! grep -Fq 'no private.memory_evidence link' "$root/provenance-missing"; then
     exit 1
 fi
 assert_previous
+echo 'G-M23-4 rejected candidate left no new manifest'
 psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01a IS NULL"
 if /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/guard-out" 2>&1; then
     exit 1
@@ -1729,12 +1732,19 @@ fn exports_consistent_knowledge_without_publishing() {
         ])
         .output()
         .expect("Docker required for isolated PG19 validation");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "isolated export failed\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "isolated export failed\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
+    for line in stdout.lines().filter(|line| {
+        line.starts_with("G-M23-")
+            || line.starts_with("humaux-maintenance: scratch ")
+            || *line == "humaux-maintenance: dump TOC differs from catalog data relations"
+    }) {
+        println!("{line}");
+    }
 }
 
 const IDENTITY_CUTOVER: &str = r#"
