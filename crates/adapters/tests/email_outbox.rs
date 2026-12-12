@@ -820,6 +820,107 @@ fn submission_unknown_is_never_resent() {
     });
 }
 
+#[test]
+fn enqueue_minimizes_payload_for_direct_suppression() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "enqueue_minimizes_payload_for_direct_suppression",
+        |mut handle| {
+            let allowed = unique_email("retention-allowed");
+            let denied = unique_email("retention-denied");
+            let allowlist = RecipientAllowlist::only([allowed.as_str()]);
+            let metadata = serde_json::json!({
+                "keep": "synthetic-metadata",
+                "count": 7,
+                "active": true,
+                "optional": null,
+                "labels": ["sample", 2],
+                "details": {"category": "example"},
+            });
+            for (to, outcome, state, reason, has_code) in [
+                (
+                    &allowed,
+                    outbox::EnqueueOutcome::Queued,
+                    "QUEUED",
+                    None,
+                    true,
+                ),
+                (
+                    &denied,
+                    outbox::EnqueueOutcome::Suppressed,
+                    "SUPPRESSED",
+                    Some(outbox::ALLOWLIST_SUPPRESSION_REASON),
+                    false,
+                ),
+            ] {
+                let mut request = req(&handle, to, EmailStream::Transactional);
+                request.from_email = "sender@example.invalid".to_string();
+                request.subject = "Synthetic notification".to_string();
+                request.payload = metadata.clone();
+                request.payload["code"] = serde_json::json!("synthetic-placeholder");
+                let key = format!("retention-{}", Uuid::new_v4());
+                if !has_code {
+                    request.idempotency_key = Some(key.clone());
+                }
+                let actual = handle
+                    .rt
+                    .block_on(outbox::enqueue(&handle.gateway, &request, &allowlist))
+                    .expect("enqueue synthetic notification");
+                assert_eq!(actual, outcome);
+                let row = handle
+                    .admin
+                    .query_one(
+                        "SELECT state, last_error, payload ? 'code', \
+                                (payload ->> 'keep') IS NOT DISTINCT FROM 'synthetic-metadata', \
+                                payload, to_jsonb(outbox) \
+                         FROM ops.email_outbox AS outbox WHERE user_id = $1 AND to_email = $2",
+                        &[&handle.user_id, to],
+                    )
+                    .expect("synthetic outbox row");
+                assert_eq!(row.get::<_, String>(0), state);
+                assert_eq!(row.get::<_, Option<&str>>(1), reason);
+                assert!(row.get::<_, bool>(3), "{state} row must retain metadata");
+                assert_eq!(
+                    row.get::<_, bool>(2),
+                    has_code,
+                    "{state} row has incorrect temporary field presence"
+                );
+                let expected_payload = if has_code {
+                    &request.payload
+                } else {
+                    &metadata
+                };
+                assert_eq!(
+                    &row.get::<_, serde_json::Value>(4),
+                    expected_payload,
+                    "{state} row must match the full typed payload"
+                );
+
+                if !has_code {
+                    let before = row.get::<_, serde_json::Value>(5);
+                    request.payload = serde_json::json!({"keep": "replay"});
+                    let allow_all = RecipientAllowlist::allow_all();
+                    let replay = handle
+                        .rt
+                        .block_on(outbox::enqueue(&handle.gateway, &request, &allow_all))
+                        .expect("replay synthetic notification");
+                    assert_eq!(replay, outbox::EnqueueOutcome::Duplicate);
+                    let after = handle
+                        .admin
+                        .query_one(
+                            "SELECT to_jsonb(outbox) FROM ops.email_outbox AS outbox \
+                             WHERE idempotency_key = $1",
+                            &[&key],
+                        )
+                        .expect("exactly one outbox row after replay")
+                        .get::<_, serde_json::Value>(0);
+                    assert_eq!(after, before, "replay must leave the row unchanged");
+                }
+            }
+        },
+    );
+}
+
 /// M02-5: the plaintext login code is scrubbed from `payload` at the earliest point it is not
 /// needed — in the in-flight UPDATE (covers the crash case) and in settle (SENT / FAILED /
 /// SUPPRESSED) — never left behind past the row's life.
