@@ -1,13 +1,13 @@
 //! `adapters::grep_repo` — ADR-0069 `memory.grep`: a literal, case-insensitive substring search over the caller's
 //!   authorized memories, one hit per matching line with ±1 line of context, true totals and a keyset page, all in one
 //!   snapshot.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.memory_records]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_materialize, application::recall_read, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.memory_records, private.memory_text_v]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_materialize, application::recall_read, domain::error, domain::identity, domain::ids]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [candidates, the final gate, the totals, the page and the context bodies come from ONE REPEATABLE READ
 //!   READ ONLY transaction; what a grep may count or show is exactly what the shared final gate admits
 //!   (`read_materialize::final_memory_ids_about_in_txn`: can_read, lifecycle, secret backing, tombstoned Evidence on
 //!   any stream), never a second predicate; a cancelled statement is a refusal, never a partial total]
-//! Spec: Baseline §33; §33.10; §22.1; §52; ADR-0069
+//! Spec: Baseline §33; §33.10; §22.1; §52; ADR-0069; ADR-0085
 
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::AuthorizationScope;
@@ -22,17 +22,12 @@ use crate::read_materialize::final_memory_ids_about_in_txn;
 /// Application-owned grep types and query validation (ADR-0069; ADR-0130).
 pub use humaux_application::recall_read::{GrepHit, GrepPage, GrepQuery, MAX_PATTERN_CHARS};
 
-/// ADR-0069 D-C: the text a grep searches, and the text its line numbers and context come from — a bare-string
-/// content (the `memory.correct` shape) whole, otherwise the title, key claim and evidence excerpt joined by line
-/// breaks (`concat_ws` skips an absent field). `{t}` = the `memory_records` alias. Key names, other keys and JSON
-/// escaping are never searched.
-const MEMORY_TEXT: &str = "(CASE jsonb_typeof({t}.content) WHEN 'string' THEN {t}.content #>> '{}' \
-     ELSE concat_ws(E'\\n', {t}.content ->> 'title', {t}.content ->> 'key_claim', \
-                    {t}.content ->> 'evidence_excerpt') END)";
+const MEMORY_TEXT_JOIN: &str = "LEFT JOIN private.memory_text_v mt \
+    ON mt.tenant_id = m.tenant_id AND mt.memory_id = m.memory_id";
 
-fn memory_text(alias: &str) -> String {
-    MEMORY_TEXT.replace("{t}", alias)
-}
+/// ADR-0069 D-C keeps scalar corrections and evidence excerpts. ADR-0085 supplies the title and body.
+const MEMORY_TEXT: &str = "(CASE jsonb_typeof(m.content) WHEN 'string' THEN m.content #>> '{}' \
+    ELSE concat_ws(E'\\n', mt.title, mt.body, m.content ->> 'evidence_excerpt') END)";
 
 /// ADR-0069 D-B (research R-41): `literal` as an `ILIKE … ESCAPE '!'` operand that matches it as a substring — `!`,
 /// `%` and `_` escaped, so none of them is a wildcard.
@@ -60,7 +55,7 @@ fn read_error(error: &sqlx::Error) -> ErrorCode {
 fn hits_sql() -> String {
     format!(
         "WITH docs AS NOT MATERIALIZED ( \
-           SELECT m.memory_id, {text} AS body FROM private.memory_records m \
+           SELECT m.memory_id, {MEMORY_TEXT} AS body FROM private.memory_records m {MEMORY_TEXT_JOIN} \
             WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)), \
          hits AS MATERIALIZED ( \
            SELECT d.memory_id, l.line_no FROM docs d \
@@ -78,8 +73,7 @@ fn hits_sql() -> String {
                          '{{}}'::bigint[]) AS page_lines, \
                 COALESCE((SELECT array_agg((SELECT count(*) FROM hits h2 WHERE h2.memory_id = p.memory_id) \
                                            ORDER BY p.memory_id, p.line_no) FROM page p), \
-                         '{{}}'::bigint[]) AS page_counts",
-        text = memory_text("m"),
+                         '{{}}'::bigint[]) AS page_counts"
     )
 }
 
@@ -94,8 +88,8 @@ async fn admitted_candidates(
 ) -> Result<Vec<Uuid>, ErrorCode> {
     // $1 tenant, $2 workspace, $3 pattern.
     let candidates_sql = format!(
-        "SELECT memory_id FROM {ENUMERATION_SCOPE} AND {} ILIKE $3 ESCAPE '!'",
-        memory_text("memory_records"),
+        "SELECT m.memory_id FROM (SELECT tenant_id, memory_id, content FROM {ENUMERATION_SCOPE}) m \
+         {MEMORY_TEXT_JOIN} WHERE {MEMORY_TEXT} ILIKE $3 ESCAPE '!'"
     );
     let candidates: Vec<Uuid> = sqlx::query_scalar(&candidates_sql)
         .bind(authorization.tenant_id().0)
@@ -173,9 +167,8 @@ pub async fn grep(
     page_counts.truncate(usize::from(query.page_size()));
 
     let bodies = sqlx::query(&format!(
-        "SELECT m.memory_id, {} AS body, m.status, m.archived_at IS NOT NULL AS archived \
-           FROM private.memory_records m WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)",
-        memory_text("m"),
+        "SELECT m.memory_id, {MEMORY_TEXT} AS body, m.status, m.archived_at IS NOT NULL AS archived \
+           FROM private.memory_records m {MEMORY_TEXT_JOIN} WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)"
     ))
     .bind(tenant)
     .bind(&page_memories)

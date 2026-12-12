@@ -2277,6 +2277,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::grep_repo`
 - reads `private.memory_records`
+- reads `private.memory_text_v`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::independent_audit`
@@ -13913,6 +13914,7 @@ read by:
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-gateway): `adapters::grep_repo`
 - process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::memory_repo`

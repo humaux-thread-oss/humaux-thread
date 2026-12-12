@@ -457,18 +457,20 @@ pub async fn search(
             input,
             project_context,
             startup: None,
+            execution_deadline: None,
         },
     )
     .await
 }
 
-struct RecallReadRequest {
-    input: RecallSearchRequest,
-    project_context: Option<RecallProjectContext>,
-    startup: Option<StartupRecall>,
+pub(crate) struct RecallReadRequest {
+    pub(crate) input: RecallSearchRequest,
+    pub(crate) project_context: Option<RecallProjectContext>,
+    pub(crate) startup: Option<StartupRecall>,
+    pub(crate) execution_deadline: Option<Instant>,
 }
 
-async fn search_with_reference(
+pub(crate) async fn search_with_reference(
     reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
     catalog: Arc<CanonicalCatalog>,
@@ -481,6 +483,7 @@ async fn search_with_reference(
         input,
         project_context,
         startup,
+        execution_deadline,
     } = request;
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
@@ -514,6 +517,7 @@ async fn search_with_reference(
         embedding_version: &runtime.embedding_version,
         embedding_dimension: runtime.dimension,
         handler_timeout: runtime.handler_timeout,
+        execution_deadline,
         rerank: runtime.rerank.as_ref(),
         text_processing_allowed,
         startup,
@@ -698,6 +702,7 @@ pub(crate) async fn startup_reference(
             RecallReadRequest {
                 input,
                 project_context: None,
+                execution_deadline: None,
                 startup: Some(StartupRecall {
                     target,
                     candidate_multiplier: requested
