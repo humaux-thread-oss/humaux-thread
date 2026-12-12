@@ -721,6 +721,7 @@ pub async fn finish_distill(
 
 /// Every settle fences on owner and attempt. Only WAITING_KEY also requires a live lease
 /// because it disables reclaim (§11.7). Publication keeps its atomic DONE fence (ADR-0036 D4).
+/// While parked, next_retry_at marks the rejection for the operator bind in 0361.
 async fn settle_derived_in_txn(
     txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     lease: &DerivedLease<'_>,
@@ -735,6 +736,7 @@ async fn settle_derived_in_txn(
              lease_expires_at = CASE WHEN $5 = 'DONE' THEN lease_expires_at ELSE NULL END, \
              next_retry_at = CASE WHEN $5 = 'PENDING' \
                                   THEN clock_timestamp() + make_interval(secs => $6) \
+                                  WHEN $5 = 'WAITING_KEY' THEN clock_timestamp() \
                                   ELSE next_retry_at END \
          WHERE job_id = $1 AND tenant_id = $2 AND lease_owner = $3 AND attempt = $4 \
            AND status = 'PROCESSING' AND job_type = 'DERIVED_CONSOLIDATE' \
