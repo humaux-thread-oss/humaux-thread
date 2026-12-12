@@ -1107,6 +1107,27 @@ fn m04_c2b_different_b_serializes_handover() {
         |mut h| {
             let tenant = h.tenant;
             let (a, b) = seed_handover(&mut h, "different-B", "past_due");
+            // Negative control: suppress this fixture tenant's quota lock only.
+            let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+            h.admin
+                .batch_execute(&format!(
+                    "CREATE FUNCTION pg_catalog.hashtextextended(text, integer)
+                 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $negative_quota$
+                   SELECT CASE WHEN $1 = '{quota}' THEN NULL
+                               ELSE pg_catalog.hashtextextended($1, $2::bigint) END
+                 $negative_quota$"
+                ))
+                .unwrap();
+            let disabled: bool = h
+                .admin
+                .query_one(
+                    "SELECT pg_catalog.hashtextextended($1,0) IS NULL AND
+                        pg_catalog.hashtextextended('billing-event:creem:order_b',0) IS NOT NULL",
+                    &[&quota],
+                )
+                .unwrap()
+                .get(0);
+            assert!(disabled, "fixture fault must bypass only the quota key");
             let before = handover_readback(&mut h);
             let other: Uuid = h.admin.query_one(
             "INSERT INTO control.tenants(name,state) VALUES ('independent','ACTIVE') RETURNING tenant_id",
