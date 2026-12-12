@@ -802,13 +802,13 @@ tests:
   # the 15m window still has queue_full as its leading reason.
   - interval: 1m
     input_series:
-      - series: 'admission_rejected_total{class="gateway_inbound",reason="queue_full"}'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="queue_full"}'
         values: '0+6x14 84x12'
-      - series: 'admission_rejected_total{class="gateway_inbound",reason="wait_timeout"}'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="wait_timeout"}'
         values: '0x14 3+3x12'
-      - series: 'admission_rejected_total{class="gateway_inbound",reason="key_limit"}'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="key_limit"}'
         values: '0+100x27'
-      - series: 'humaux_mcp_requests_total{tool="recall",result="ok",plan_class="unclassified"}'
+      - series: 'humaux_mcp_requests_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",tool="recall",result="ok",plan_class="unclassified"}'
         values: '0+40x27'
     alert_rule_test:
       - eval_time: 16m
