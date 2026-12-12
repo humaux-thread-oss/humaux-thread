@@ -574,6 +574,7 @@ enum HandoverScenario {
     ConfirmReadbackTimeout,
     InflightPost,
     TerminalReplay,
+    BeforeCancel,
     CancelError(StatusCode),
 }
 
@@ -664,10 +665,13 @@ async fn handover_get(
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)?;
         let hold = match provider.scenario {
+            HandoverScenario::BeforeCancel if reference == HANDOVER_A => provider.order.take(),
             HandoverScenario::TerminalReplay if reference == HANDOVER_B && terminal_a => {
                 provider.order.take()
             }
-            HandoverScenario::InflightPost | HandoverScenario::TerminalReplay => None,
+            HandoverScenario::InflightPost
+            | HandoverScenario::TerminalReplay
+            | HandoverScenario::BeforeCancel => None,
             _ => order.filter(|_| first && reference == HANDOVER_B),
         };
         (
@@ -1805,6 +1809,129 @@ fn m04_c2b_late_predecessor_events_preserve_successor() {
 }
 
 #[test]
+fn m04_c2b_before_cancel_interrupted_replay() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_before_cancel_interrupted_replay),
+        |mut h| {
+            let gate = "before cancel interrupted replay";
+            let (a, b) = seed_handover(&mut h, gate, "past_due");
+            let before = handover_readback(&mut h);
+            let before_effects = effects(&mut h);
+            let before_ledger = handover_ledger(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let inbox = |h: &mut Handle| -> Value {
+                h.admin
+                    .query_one(
+                        "SELECT to_jsonb(i) FROM control.billing_inbox i
+                     WHERE provider='creem' AND event_id=$1",
+                        &[&HANDOVER_EVENT],
+                    )
+                    .unwrap()
+                    .get(0)
+            };
+            let inbox_before = inbox(&mut h);
+            assert_eq!(inbox_before["status"], "RECEIVED");
+            let order = Arc::new(HandoverOrder::default());
+            let subscriptions = BTreeMap::from([(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)]);
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: subscriptions.clone(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::BeforeCancel,
+                cancel_failed_at: None,
+                final_b: None,
+                order: Some(order.clone()),
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let mut expected: Vec<(&str, String)> =
+                vec![("GET", HANDOVER_B.into()), ("GET", HANDOVER_A.into())];
+            interrupt_at_predecessor_get(&mut h, &provider, &order, &remote, &expected);
+            {
+                let remote = remote.lock().unwrap();
+                assert_eq!(
+                    remote.requests, expected,
+                    "{gate}: interruption emitted no POST"
+                );
+                assert_eq!(
+                    remote.subscriptions, subscriptions,
+                    "{gate}: no remote mutation"
+                );
+            }
+            assert_eq!(inbox(&mut h), inbox_before, "{gate}: inbox unchanged");
+            assert_eq!(
+                effects(&mut h),
+                before_effects,
+                "{gate}: no business mutation"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                before_ledger,
+                "{gate}: no ledger mutation"
+            );
+
+            assert_eq!(
+                h.rt.block_on(process_one(&h.pool, &provider, &h.config)),
+                Ok(true)
+            );
+            expected.extend([
+                ("GET", HANDOVER_B.into()),
+                ("GET", HANDOVER_A.into()),
+                ("POST", HANDOVER_A.into()),
+                ("GET", HANDOVER_B.into()),
+            ]);
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                expected,
+                "{gate}: full fresh query and one POST"
+            );
+            assert_eq!(
+                remote.lock().unwrap().subscriptions[HANDOVER_A]["status"],
+                "canceled"
+            );
+            assert_past_due_handover(&mut h, &before);
+            assert!(
+                !inbox(&mut h)["processed_at"].is_null(),
+                "{gate}: durable settlement"
+            );
+            server.abort();
+        },
+    );
+}
+
+fn interrupt_at_predecessor_get(
+    h: &mut Handle,
+    provider: &CreemClient,
+    order: &HandoverOrder,
+    remote: &Mutex<HandoverProvider>,
+    expected: &[(&str, String)],
+) {
+    h.rt.block_on(async {
+        let attempt = process_one(&h.pool, provider, &h.config);
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => panic!("completed before A GET barrier: {result:?}"),
+            arrived = tokio::time::timeout(Duration::from_secs(10), order.first_arrived.notified()) => {
+                arrived.expect("fresh A GET must arrive before interruption");
+                assert_eq!(remote.lock().unwrap().requests, expected, "zero POST before A GET returns");
+            }
+        }
+    });
+    order.release_first.notify_one();
+
+    let event_lock = format!("billing-event:creem:{HANDOVER_EVENT}");
+    let mut observer = h.admin.transaction().unwrap();
+    observer
+        .batch_execute("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='6s'")
+        .unwrap();
+    observer
+        .query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            &[&event_lock],
+        )
+        .expect("interrupted processor must release the event lock");
+    observer.rollback().unwrap();
+}
+
+#[test]
 fn m04_c2b_terminal_confirmation_interrupted_replay() {
     run_db_fixture::<Fixture, _>(
         stringify!(m04_c2b_terminal_confirmation_interrupted_replay),
@@ -2663,6 +2790,82 @@ fn m04_c2b_replay_keeps_successor_source() {
                     ("GET", HANDOVER_B.into()),
                 ],
                 "dedupe: replay only fetches B",
+            );
+            server.abort();
+        },
+    );
+}
+
+#[test]
+fn m04_c2b_distinct_paid_event_reuses_successor() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_distinct_paid_event_reuses_successor),
+        |mut h| {
+            let gate = "distinct paid event for successor";
+            let (a, b) = seed_handover(&mut h, gate, "past_due");
+            let before = handover_readback(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b.clone())].into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::Standard,
+                cancel_failed_at: None,
+                final_b: None,
+                order: None,
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+            assert_eq!(run(&h), Ok(true));
+            assert_past_due_handover(&mut h, &before);
+            let predecessor = handover_predecessor_rows(&mut h);
+            let ledger = handover_ledger(&mut h);
+            let successor_id = late_event_successor_rows(&mut h)[0]["subscription_id"].clone();
+            let followup = "evt_successor_paid_followup";
+            deliver_successor(&mut h, followup, "txn_successor", &b);
+            assert_eq!(run(&h), Ok(true), "{gate}: claim distinct delivery");
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                [
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", HANDOVER_A.into()),
+                    ("POST", HANDOVER_A.into()),
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", HANDOVER_B.into()),
+                ],
+                "{gate}: followup only fetches B",
+            );
+            let source: Value = h.admin.query_one(
+            "SELECT jsonb_build_array(i.status,i.error_class,i.processed_at IS NOT NULL,
+                   s.provider_subscription_ref,s.subscription_id,e.from_state,e.to_state)
+             FROM control.billing_inbox i
+             JOIN control.subscription_events e ON (e.source_provider,e.source_event_id)=(i.provider,i.event_id)
+             JOIN control.subscriptions s USING (subscription_id)
+             WHERE i.provider='creem' AND i.event_id=$1 AND e.tenant_id=$2 AND s.tenant_id=$2",
+            &[&followup, &h.tenant],
+        ).unwrap().get(0);
+            assert_eq!(
+                source,
+                json!([
+                    "PROCESSED",
+                    null,
+                    true,
+                    HANDOVER_B,
+                    successor_id,
+                    "ACTIVE",
+                    "ACTIVE"
+                ]),
+                "{gate}: followup source belongs to the existing B",
+            );
+            assert_past_due_handover(&mut h, &before);
+            assert_eq!(
+                handover_predecessor_rows(&mut h),
+                predecessor,
+                "{gate}: A unchanged"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                ledger,
+                "{gate}: same transaction charged once"
             );
             server.abort();
         },
