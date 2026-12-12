@@ -302,6 +302,49 @@ pub async fn list_subjects(
     Ok(rows)
 }
 
+async fn insert_subject_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    kind: SubjectKind,
+    display_name: &str,
+) -> Result<Uuid, ErrorCode> {
+    sqlx::query_scalar(
+        "INSERT INTO private.subjects (tenant_id, kind, display_name) \
+         VALUES ($1, $2, $3) RETURNING subject_id",
+    )
+    .bind(tenant_id)
+    .bind(kind.as_str())
+    .bind(display_name)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)
+}
+
+/// Ensures the subject for an exact CRM key inside the caller's write transaction.
+pub async fn ensure_subject_by_key_in_txn(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    kind: SubjectKind,
+    display_name: &str,
+    key: &SubjectKey,
+) -> Result<SubjectId, ErrorCode> {
+    confirm_token_repo::set_write_authorization_local(txn, auth).await?;
+    let tenant_id = auth.tenant_id().0;
+    let subject_id = insert_subject_in_txn(txn, tenant_id, kind, display_name).await?;
+    sqlx::query_scalar(
+        "INSERT INTO private.subject_keys (tenant_id, subject_id, key_kind, key_value) \
+         VALUES ($1, $2, $3, $4) RETURNING subject_id",
+    )
+    .bind(tenant_id)
+    .bind(subject_id)
+    .bind(key.kind.as_str())
+    .bind(&key.value)
+    .fetch_one(&mut **txn)
+    .await
+    .map(SubjectId)
+    .map_err(db_error)
+}
+
 /// `memory.subject_register` (ADR-0028 D-F): one `private.subjects` row (+ one
 /// `subject_roles` row per role) under the request's authenticated tenant, through
 /// `role_gateway`'s own INSERT grant and RLS `WITH CHECK`. Returns the registered subject as
@@ -319,16 +362,7 @@ pub async fn register_subject(
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     // ADR-0054 D-B: the write-scope recheck (principal + its one workspace) inside this txn.
     confirm_token_repo::set_write_authorization_local(&mut txn, auth).await?;
-    let subject_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO private.subjects (tenant_id, kind, display_name) \
-         VALUES ($1, $2, $3) RETURNING subject_id",
-    )
-    .bind(tenant_id)
-    .bind(kind.as_str())
-    .bind(display_name)
-    .fetch_one(&mut *txn)
-    .await
-    .map_err(db_error)?;
+    let subject_id = insert_subject_in_txn(&mut txn, tenant_id, kind, display_name).await?;
     for role in roles {
         sqlx::query(
             "INSERT INTO private.subject_roles (tenant_id, subject_id, role) VALUES ($1, $2, $3)",
