@@ -6,6 +6,11 @@ migrations = ["0357_memory_get_lease_slots.sql"]
 rust = "crates/adapters/src/audited_read_quota.rs::MemoryGetLeaseState::as_str"
 fixture = "crates/adapters/tests/operation_receipts.rs::memory_get_deployed_state_check_matches_rust"
 
+[contract."ops.backup_receipts/backup_receipts_backup_type_check"]
+migrations = ["0360_knowledge_backup_receipts.sql"]
+rust = "crates/application/src/knowledge_backup.rs::BackupReceiptKind::as_str"
+fixture = "crates/adapters/tests/rebuild.rs::backup_receipt_kinds_match_the_deployed_check"
+
 [contract."projection.stream_log/stream_log_state_check"]
 migrations = ["0167_retired_failed_ticket.sql"]
 rust = "crates/application/src/recall_read.rs::ProcessingState::as_db_str"
