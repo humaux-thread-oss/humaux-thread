@@ -2582,6 +2582,67 @@ pub fn gateway_respond() {
     }
 
     #[test]
+    fn d8_accepts_recording_rules_aligned_with_rules_key() {
+        let content = "groups:\n- name: capacity\n  rules:\n  - record: capacity:aligned\n    expr: projection_lag_events\n  - alert: CapacityCheck\n    expr: capacity:aligned < 1\n";
+        let result = check_d8(
+            &real_registry(),
+            &[("aligned.rules.yml".into(), content.into())],
+            &BTreeSet::from(["projection_lag_events".into()]),
+        );
+        assert_eq!(result.status, GateStatus::Pass, "{}", result.detail);
+    }
+
+    #[test]
+    fn d8_alert_items_cannot_declare_recording_series() {
+        let content = r#"groups:
+  - name: capacity
+    rules:
+      - alert: AlertFirst
+        record: capacity:alert_first
+        expr: capacity:alert_first < 1
+      - record: capacity:record_first
+        expr: capacity:record_first < 1
+        alert: RecordFirst
+"#;
+        let result = check_d8(
+            &real_registry(),
+            &[("mixed.rules.yml".into(), content.into())],
+            &BTreeSet::new(),
+        );
+        assert_eq!(result.status, GateStatus::Fail, "{}", result.detail);
+        for name in ["capacity:alert_first", "capacity:record_first"] {
+            assert!(
+                result.detail.contains(&format!("`{name}` is not a §41.2 family")),
+                "{}",
+                result.detail
+            );
+        }
+    }
+
+    #[test]
+    fn d8_resolves_unquoted_records_across_groups_and_files() {
+        let mut rules = read_rule_files(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(RULES_DIR),
+        );
+        rules.extend(rule("capacity:additional_users < 1"));
+        let registry = real_registry();
+        let exported = registry.iter().map(|row| row.family.clone()).collect();
+        let result = check_d8(&registry, &rules, &exported);
+        assert_eq!(result.status, GateStatus::Pass, "{}", result.detail);
+
+        *rules.last_mut().unwrap() = rule("capacity:undeclared_cross_file < 1").remove(0);
+        let result = check_d8(&registry, &rules, &exported);
+        assert_eq!(result.status, GateStatus::Fail, "{}", result.detail);
+        assert!(
+            result.detail.contains("t.rules.yml: `capacity:undeclared_cross_file` is not a §41.2 family"),
+            "{}",
+            result.detail
+        );
+    }
+
+    #[test]
     fn d8_reads_scrape_labels_from_section_42_for_grouping_only() {
         let spec = fs::read_to_string(spec_path()).expect("spec must be readable");
         let registry = parse_registry(&spec);
