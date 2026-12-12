@@ -6,13 +6,13 @@
 //!   control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings,
 //!   control.reasoning_route_candidates, control.reasoning_route_policies, control.tenants, control.users, ops.jobs,
 //!   private.events, private.evidence_objects, private.memory_evidence,
-//!   private.memory_records] x=[ops.claim_derived_work], UDS(serve),
+//!   private.memory_records] x=[ops.claim_derived_work], PostgreSQL(role_maintenance), UDS(serve),
 //!   subprocess(humaux-consolidation-worker), subprocess(kill)]; env=[CARGO_BIN_EXE_humaux-consolidation-worker,
 //!   CONSOLIDATION_WORKER_PG_DSN, HUMAUX_CONSOLIDATION_WORKER_BATCH, HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS,
 //!   HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS, HUMAUX_CONSOLIDATION_WORKER_LEASE_SECS,
 //!   HUMAUX_CONSOLIDATION_WORKER_MAX_ATTEMPTS, HUMAUX_CONSOLIDATION_WORKER_MAX_INPUTS,
 //!   HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS, HUMAUX_CONSOLIDATION_WORKER_RPC_SERVER_UID, HUMAUX_CONSOLIDATION_WORKER_RPC_SOCKET_PATH,
-//!   HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR, HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidate_repo, adapters::jobs, adapters::postgres, application::consolidate, application::consolidation_execution, humaux-testkit, testkit::fixture_purge, testkit::reaped]
+//!   HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR, HUMAUX_TEST_PG_DSN]; modules=[adapters::consolidate_repo, adapters::jobs, adapters::postgres, adapters::reasoning_route_onboarding, application::consolidate, application::consolidation_execution, application::membership_admin, humaux-testkit, testkit::fixture_purge, testkit::reaped]
 //! Called-by: [cargo-test]
 //! Invariants: [one tenant-less pass completes both tenants' work, claims each job exactly once under RLS, and a
 //!   killed worker's expired lease is re-claimed with the result written once; an isolation-setup failure is a
@@ -44,13 +44,15 @@
 use humaux_adapters::consolidate_repo::PublishOutcome;
 use humaux_adapters::consolidate_repo::{build_rollup, resolve_consolidate_binding};
 use humaux_adapters::jobs::{self, DerivedJobType};
-use humaux_adapters::postgres::ConsolidationDbPool;
+use humaux_adapters::postgres::{ConsolidationDbPool, MaintenanceDbPool};
+use humaux_adapters::reasoning_route_onboarding::{attest_health, bind_domain};
 use humaux_application::consolidate::{
-    ContentSha256, PrivateReasoningError, PrivateReasoningPort, PrivateReasoningResult,
-    ProviderTraceRef, ReasoningRouteBindingId, ReasoningRouteBindingVersion,
-    SealedPrivateReasoningRequest,
+    ContentSha256, PrivateReasoningError, PrivateReasoningPort, PrivateReasoningPurpose,
+    PrivateReasoningResult, ProviderTraceRef, ReasoningRouteBindingId,
+    ReasoningRouteBindingVersion, SealedPrivateReasoningRequest,
 };
 use humaux_application::consolidation_execution::ConsolidationDispatchRoute;
+use humaux_application::membership_admin::AdminAction;
 use humaux_consolidation_worker::{DispatchConfig, dispatch_pass, run_once_bound};
 use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::reaped::SpawnReaped;
@@ -331,7 +333,7 @@ fn seed_reasoning_profile(
                (tenant_id, owner_user_id, provider_account_id, endpoint_id, processor_model_id, \
                 credential_ref, billing_account_id, default_billing_instrument_id, capabilities, \
                 processing_region) \
-             VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, ARRAY['TEXT'], $7) RETURNING profile_id",
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, ARRAY['TEXT','STRUCTURED_OUTPUT'], $7) RETURNING profile_id",
             &[
                 &tenant_id,
                 &user_id,
@@ -703,6 +705,219 @@ fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
             assert_eq!(rollup_count(&mut handle, 0), 0);
         },
     );
+}
+
+struct RecoveryPort<'a> {
+    fake: &'a FakePort,
+    pool: &'a ConsolidationDbPool,
+    stale: jobs::DerivedLease<'a>,
+}
+
+#[async_trait::async_trait]
+impl PrivateReasoningPort for RecoveryPort<'_> {
+    async fn infer(
+        &self,
+        req: SealedPrivateReasoningRequest,
+    ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
+        // The same owner holds attempt two. Only the attempt distinguishes this stale DONE.
+        let stale = jobs::settle_derived_consolidation(
+            self.pool,
+            &self.stale,
+            jobs::DerivedWorkOutcome::Done,
+            60.0,
+        )
+        .await
+        .expect("settle old claim");
+        assert!(!stale, "previous attempt must not complete a reclaimed job");
+        self.fake.infer(req).await
+    }
+}
+
+fn recovery_fixture(handle: &mut Handle) -> (Uuid, Uuid, MaintenanceDbPool) {
+    let tenant = handle.tenants[0].tenant_id;
+    let profile: Uuid = handle
+        .admin
+        .query_one(
+            "SELECT profile_id FROM control.reasoning_profiles WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .expect("fixture profile")
+        .get(0);
+    let other: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO control.private_reasoning_domains (tenant_id, name, owner_user_id, status) \
+             VALUES ($1, 'other scope', $2, 'ACTIVE') RETURNING reasoning_domain_id",
+            &[&tenant, &handle.user_id],
+        )
+        .expect("second domain")
+        .get(0);
+    // dep: PostgreSQL(role_maintenance) — audited ADR-0060 operator commands
+    let pool = handle
+        .rt
+        .block_on(MaintenanceDbPool::connect(&dsn_as_role(
+            &handle.dsn,
+            "role_maintenance",
+        )))
+        .expect("maintenance fixture");
+    (profile, other, pool)
+}
+
+fn assert_job_state(handle: &mut Handle, job: Uuid, status: &str, attempt: i32) {
+    assert_eq!(job_ids(handle, 0), [job]);
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT status, attempt, lease_owner IS NULL AND lease_expires_at IS NULL \
+             FROM ops.jobs WHERE job_id = $1",
+            &[&job],
+        )
+        .expect("read original job");
+    assert_eq!(
+        (row.get::<_, &str>(0), row.get::<_, i32>(1)),
+        (status, attempt),
+        "original consolidation job {job}"
+    );
+    if status != "DONE" {
+        assert!(row.get::<_, bool>(2));
+    }
+}
+
+#[test]
+fn waiting_key_recovers_only_after_scoped_confirmation() {
+    check_wait_recovery("waiting_key_recovers_only_after_scoped_confirmation", None);
+}
+
+#[test]
+fn waiting_key_rechecks_disabled_policy() {
+    check_wait_recovery(
+        "waiting_key_rechecks_disabled_policy",
+        Some(&ConsolidationDispatchRoute::SkipDisabled),
+    );
+}
+
+#[test]
+fn waiting_key_rechecks_empty_budget() {
+    check_wait_recovery(
+        "waiting_key_rechecks_empty_budget",
+        Some(&ConsolidationDispatchRoute::SkipBudget),
+    );
+}
+
+fn check_wait_recovery(name: &'static str, skip: Option<&ConsolidationDispatchRoute>) {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(name, |mut handle| {
+        let tenant = handle.tenants[0].tenant_id;
+        let domain = handle.tenants[0].reasoning_domain_id;
+        let (profile, other, pool) = recovery_fixture(&mut handle);
+        let admin = AdminAction {
+            actor: "m15-fixture",
+            reason: "confirm restored route",
+            ticket: "M15-7",
+            trace_id: name,
+            step_up_auth_context: "test-fixture:maintenance",
+        };
+        let attest = |h: &Handle| {
+            h.rt.block_on(attest_health(&pool, tenant, (profile, 1), 600, &admin))
+                .expect("operator attestation")
+        };
+        let bind = |h: &Handle, scope, purpose| {
+            h.rt.block_on(bind_domain(
+                &pool,
+                tenant,
+                scope,
+                purpose,
+                (profile, 1),
+                &admin,
+            ))
+            .expect("operator binding")
+        };
+        let purpose = PrivateReasoningPurpose::Consolidate;
+        seed_memory(&mut handle, 0);
+        let old = attest(&handle);
+        assert_eq!(bind(&handle, domain, purpose).outcome, "existing");
+        let job = job_ids(&mut handle, 0)[0];
+        let port = FakePort {
+            calls: AtomicUsize::new(0),
+        };
+        let mut cfg = config("m15-recovery", 60.0);
+        cfg.max_attempts = 1;
+        let rejected = handle
+            .rt
+            .block_on(dispatch_pass(
+                &handle.consolidation,
+                |_, _| RejectedKey(&port.calls),
+                &cfg,
+            ))
+            .expect("reject key");
+        assert_eq!((rejected.claimed, rejected.waiting_key), (1, 1));
+        let pass = |h: &Handle| {
+            h.rt.block_on(dispatch_pass(
+                &h.consolidation,
+                |_, _| RecoveryPort {
+                    fake: &port,
+                    pool: &h.consolidation,
+                    stale: jobs::DerivedLease {
+                        tenant_id: tenant,
+                        job_id: job,
+                        lease_owner: &cfg.lease_owner,
+                        attempt: 1,
+                    },
+                },
+                &cfg,
+            ))
+            .expect("recovery dispatch")
+        };
+        assert_job_state(&mut handle, job, "WAITING_KEY", 1);
+        assert_eq!(pass(&handle).claimed, 0);
+        bind(&handle, domain, purpose);
+        assert_eq!(pass(&handle).claimed, 0, "old attestation");
+        let fresh = attest(&handle);
+        assert_eq!(pass(&handle).claimed, 0, "profile alone has no domain");
+        assert_ne!(fresh.account_observation_id, old.account_observation_id);
+        assert_ne!(fresh.provider_observation_id, old.provider_observation_id);
+        bind(&handle, other, purpose);
+        bind(&handle, domain, PrivateReasoningPurpose::Distill);
+        assert_eq!(pass(&handle).claimed, 0, "unrelated bindings");
+        assert_job_state(&mut handle, job, "WAITING_KEY", 1);
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rollup_count(&mut handle, 0), 0);
+        bind(&handle, domain, purpose);
+        assert_job_state(&mut handle, job, "PENDING", 1);
+        bind(&handle, domain, purpose);
+        assert_job_state(&mut handle, job, "PENDING", 1);
+        restrict_recovered_policy(&mut handle, skip);
+        let resumed = pass(&handle);
+        let expected = u32::from(skip.is_none());
+        eprintln!(
+            "{name} job={job} fresh={} previous={} resumed={resumed:?}",
+            fresh.account_observation_id, old.account_observation_id
+        );
+        assert_eq!((resumed.claimed, resumed.published), (1, expected));
+        assert_job_state(&mut handle, job, "DONE", 2);
+        bind(&handle, domain, purpose);
+        assert_eq!(pass(&handle).claimed, 0);
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1 + expected as usize);
+        assert_eq!(rollup_count(&mut handle, 0), i64::from(expected));
+        assert_job_state(&mut handle, job, "DONE", 2);
+    });
+}
+
+fn restrict_recovered_policy(handle: &mut Handle, skip: Option<&ConsolidationDispatchRoute>) {
+    let tenant = handle.tenants[0].tenant_id;
+    match skip {
+        Some(ConsolidationDispatchRoute::SkipDisabled) => {
+            assert_eq!(handle.admin.execute(
+                "UPDATE control.memory_automation_policies SET auto_consolidate_enabled = false \
+                 WHERE tenant_id = $1 AND user_id = $2", &[&tenant, &handle.user_id],
+            ).expect("owner disables consolidation"), 1);
+        }
+        Some(ConsolidationDispatchRoute::SkipBudget) => {
+            set_budget(&mut handle.admin, tenant, handle.user_id, None).expect("unset budget");
+        }
+        None => {}
+        _ => panic!("unsupported policy"),
+    }
 }
 
 #[test]
