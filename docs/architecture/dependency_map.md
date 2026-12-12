@@ -16711,6 +16711,7 @@ executed by:
 - `adapters::tests::support::operation_receipt_fixture`
 - `adapters::tests::visible_index_count`
 - `billing-worker::tests::process`
+- `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
