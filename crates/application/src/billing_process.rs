@@ -428,7 +428,7 @@ async fn apply(
             effect
                 .lock_subscription(tenant, event, &old.reference.0)
                 .await?;
-            confirm_predecessor(&old.reference, &fetched, &fetch, cancel).await?;
+            confirm_predecessor(&old.reference, old.state, &fetched, &fetch, cancel).await?;
             let current = fetch(&reference).await?;
             verify_identity(&current, &reference, &fetched)?;
             if current.status != ObservedStatus::Active
@@ -504,6 +504,7 @@ fn verify_identity(
 
 async fn confirm_predecessor(
     reference: &ExternalSubscriptionRef,
+    local_state: SubscriptionState,
     successor: &ProviderSubscription,
     fetch: impl AsyncFn(&ExternalSubscriptionRef) -> Result<ProviderSubscription, ErrorCode>,
     cancel: impl AsyncFnOnce(&ExternalSubscriptionRef) -> Result<ProviderSubscription, ErrorCode>,
@@ -515,6 +516,7 @@ async fn confirm_predecessor(
     match predecessor.status {
         Canceled | Expired | ScheduledCancel => return Ok(()),
         PastDue | Unpaid => {}
+        Active if local_state == SubscriptionState::PastDue => {}
         _ => return Err(ErrorCode::Conflict),
     }
 
