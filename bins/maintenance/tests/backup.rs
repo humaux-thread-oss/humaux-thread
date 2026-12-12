@@ -3,11 +3,12 @@
 //!   refuse-before-write budget, verification and label identity, expire only after VERIFIED, retention 2, the
 //!   repository on its own filesystem, the weak-subkey check and the env-file wrapper. Each test names the fault that
 //!   turns it red.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
-//!   PostgreSQL(role_maintenance), PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, serde_json, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
+//!   PostgreSQL(role_maintenance) w=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures],
+//!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
 //!   CARGO_BIN_EXE_humaux-maintenance, HOME,
 //!   HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_PG_PORT, PATH];
-//!   modules=[adapters::postgres, application::knowledge_backup, maintenance::tests::support::containers, maintenance::tests::support::throwaway]
+//!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, humaux-testkit, maintenance::tests::support::containers, maintenance::tests::support::throwaway]
 //! Called-by: [cargo-test]
 //! Invariants: [receipts go to a throwaway database humaux_thread_c37_bk_<pid>_<n> on the dev cluster, the backed-up
 //!   cluster is a scratch project humaux-c37-<purpose>-<pid>-<n> from deploy/compose/backup.yml; both are removed by
@@ -300,7 +301,8 @@ fn backup_run_records_a_verified_local_receipt() {
         .client()
         .query_one(
             "SELECT backup_label, outcome, verify_exit, repo_bytes, repo_free_bytes, set_repo_bytes, estimate_bytes, \
-                    repo_max_bytes, min_free_bytes, manifest_sha256 = verified_manifest_sha256 FROM ops.backup_receipts",
+                    repo_max_bytes, min_free_bytes, manifest_sha256 = verified_manifest_sha256, backup_type \
+             FROM ops.backup_receipts",
             &[],
         )
         .expect("exactly one receipt");
@@ -319,6 +321,7 @@ fn backup_run_records_a_verified_local_receipt() {
     assert_eq!(row.get::<_, Option<i64>>(7), Some(8 << 30));
     assert_eq!(row.get::<_, Option<i64>>(8), Some(1 << 20));
     assert_eq!(row.get::<_, Option<bool>>(9), Some(true));
+    assert_eq!(row.get::<_, &str>(10), "full");
     let sets: Vec<String> = db
         .client()
         .query("SELECT backup_label FROM ops.backup_sets", &[])
@@ -384,6 +387,206 @@ fn backup_estimate_uses_the_latest_verified_receipt_with_bytes() {
                 Some(7)
             );
         });
+}
+
+#[test]
+fn backup_receipt_kind_matches_postgres_contract() {
+    use humaux_adapters::maintenance_repo::{dr_evidence, newest_verified_set};
+    use humaux_adapters::postgres::MaintenanceDbPool;
+    use humaux_application::knowledge_backup::{
+        BackupEvidencePort, BackupReceipt, BackupReceiptKind, record_receipt,
+    };
+    use humaux_testkit::disposable::require_disposable;
+    use time::OffsetDateTime;
+
+    let Some(mut db) = throwaway::db_through(
+        "backup_receipt_kind_matches_postgres_contract",
+        RECEIPTS,
+        Some("0359"),
+    ) else {
+        return;
+    };
+    require_disposable(db.client()).expect("synthetic receipt database");
+    let version: i32 = db
+        .client()
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 190000);
+    db.sql(
+        "BEGIN; SET LOCAL ROLE role_maintenance; \
+         INSERT INTO ops.backup_sets (backup_label, manifest_sha256) \
+           SELECT 'legacy-' || kind, decode(repeat('01', 32), 'hex') \
+           FROM (VALUES ('full'), ('diff'), ('incr')) AS kinds(kind); \
+         INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
+           manifest_sha256, verify_exit, verified_manifest_sha256, outcome, repo_bytes, set_repo_bytes, recorded_at) \
+           SELECT 'legacy-' || kind, kind, to_timestamp(1700000000 + n), to_timestamp(1700000000 + n), \
+             decode(repeat('01', 32), 'hex'), 0, decode(repeat('01', 32), 'hex'), 'VERIFIED', 400, 40 * n, \
+             to_timestamp(1700000000 + n) \
+           FROM (VALUES ('full', 1), ('diff', 2), ('incr', 3)) AS kinds(kind, n); \
+         INSERT INTO ops.wal_archive_failures (observed_at) VALUES (to_timestamp(1700000004)); COMMIT;",
+    );
+    let legacy_rows = |db: &mut throwaway::Db| {
+        db.client()
+            .query(
+                "SELECT to_jsonb(r)::text FROM ops.backup_receipts r ORDER BY receipt_id",
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<_, String>(0))
+            .collect::<Vec<_>>()
+    };
+    let before = legacy_rows(&mut db);
+    assert_eq!(before.len(), 3);
+    db.sql(include_str!(
+        "../../../migrations/0360_knowledge_backup_receipts.sql"
+    ));
+    assert_eq!(legacy_rows(&mut db), before, "0360 changed existing rows");
+    let check: String = db
+        .client()
+        .query_one(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+         WHERE conrelid = 'ops.backup_receipts'::regclass \
+           AND conname = 'backup_receipts_backup_type_check' AND convalidated",
+            &[],
+        )
+        .expect("validated backup_type CHECK")
+        .get(0);
+    let kinds = BackupReceiptKind::ALL.map(|kind| format!("'{}'::text", kind.as_str()));
+    assert_eq!(
+        check,
+        format!("CHECK ((backup_type = ANY (ARRAY[{}])))", kinds.join(", "))
+    );
+    println!("G-M23-19 PG{version} {check}; 3 pre-existing rows preserved");
+
+    db.sql("SET ROLE role_maintenance");
+    let unknown = db.client().execute(
+        "INSERT INTO ops.backup_receipts (backup_type, outcome, failure) VALUES ('unknown', 'FAILED', 'test')",
+        &[],
+    ).unwrap_err();
+    let unknown = unknown.as_db_error().unwrap();
+    assert_eq!(unknown.code().code(), "23514");
+    assert_eq!(
+        unknown.constraint(),
+        Some("backup_receipts_backup_type_check")
+    );
+    db.sql("RESET ROLE");
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let port = runtime
+        .block_on(MaintenanceDbPool::connect(&db.maintenance_dsn))
+        .unwrap();
+    let stopped = OffsetDateTime::from_unix_timestamp(1_700_000_005).unwrap();
+    let failure = OffsetDateTime::from_unix_timestamp(1_700_000_004).unwrap();
+    let digest = vec![2; 32];
+    runtime.block_on(async {
+        for kind in [
+            BackupReceiptKind::Full,
+            BackupReceiptKind::Diff,
+            BackupReceiptKind::Incr,
+        ] {
+            record_receipt(
+                &port,
+                &BackupReceipt {
+                    kind,
+                    failure: Some("synthetic".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let mut candidate = BackupReceipt {
+            kind: BackupReceiptKind::Knowledge,
+            backup_label: Some("synthetic-knowledge".into()),
+            backup_started_at: Some(stopped),
+            backup_stopped_at: Some(stopped),
+            manifest_sha256: Some(digest.clone()),
+            verify_exit: Some(0),
+            verified_manifest_sha256: Some(digest.clone()),
+            repo_bytes: Some(800),
+            set_repo_bytes: Some(800),
+            ..Default::default()
+        };
+        let assert_rejected =
+            |error: <MaintenanceDbPool as BackupEvidencePort>::Error, code, constraint| {
+                let pg = error.as_database_error().expect("PostgreSQL rejection");
+                assert_eq!(pg.code().as_deref(), Some(code));
+                assert_eq!(pg.constraint(), Some(constraint));
+            };
+        assert_rejected(
+            record_receipt(&port, &candidate).await.unwrap_err(),
+            "23503",
+            "backup_receipts_verified_set_fk",
+        );
+        port.bind_backup_set("synthetic-knowledge", &digest)
+            .await
+            .unwrap();
+        candidate.backup_stopped_at = None;
+        assert_rejected(
+            record_receipt(&port, &candidate).await.unwrap_err(),
+            "23514",
+            "backup_receipts_shape",
+        );
+        candidate.backup_stopped_at = Some(stopped);
+        candidate.verify_exit = Some(1);
+        assert_rejected(
+            record_receipt(&port, &candidate).await.unwrap_err(),
+            "23514",
+            "backup_receipts_verified_derived",
+        );
+        candidate.verify_exit = Some(0);
+        record_receipt(&port, &candidate)
+            .await
+            .expect("G-M23-19 knowledge VERIFIED");
+
+        record_receipt(
+            &port,
+            &BackupReceipt {
+                kind: BackupReceiptKind::Knowledge,
+                backup_label: Some("legacy-incr".into()),
+                failure: Some("synthetic collision".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let stored: Vec<(String, String)> = db.client().query(
+        "SELECT backup_type, outcome FROM ops.backup_receipts WHERE recorded_at >= to_timestamp(1700000005) \
+         ORDER BY backup_type, outcome", &[],
+    ).unwrap().iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert_eq!(
+        stored
+            .iter()
+            .map(|(kind, outcome)| (kind.as_str(), outcome.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("diff", "FAILED"),
+            ("full", "FAILED"),
+            ("incr", "FAILED"),
+            ("knowledge", "FAILED"),
+            ("knowledge", "VERIFIED"),
+        ]
+    );
+
+    runtime.block_on(async {
+        let status = port.status_snapshot().await.unwrap();
+        let evidence = dr_evidence(&port, Some(failure), Some(stopped)).await.unwrap();
+        let status_sets = status.sets.iter().map(|set| (set.label.as_str(), set.verified)).collect::<Vec<_>>();
+        let selected = newest_verified_set(&port).await.unwrap().unwrap();
+        let physical = (status_sets, status.latched_since, evidence.backup_last_success, evidence.wal_archive_failing,
+            evidence.budget.map(|budget| (budget.repo_bytes, budget.estimate_bytes)),
+            port.newest_verified_set_repo_bytes().await.unwrap(), selected.label.as_str());
+        println!("G-M23-19 physical consumers: {physical:?}");
+        assert_eq!(physical, (vec![("legacy-full", true), ("legacy-diff", true), ("legacy-incr", true)],
+            Some(failure), Some(1_700_000_003.0), true, Some((400, Some(150))), Some(120), "legacy-incr"),
+            "G-M23-19 mixed knowledge receipts changed physical status, WAL, budget or PITR selection");
+    });
 }
 
 #[test]

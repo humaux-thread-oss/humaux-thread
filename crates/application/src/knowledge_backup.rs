@@ -61,11 +61,34 @@ pub struct DrEvidence {
     pub wal_archive_failing: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackupReceiptKind {
+    #[default]
+    Full,
+    Diff,
+    Incr,
+    Knowledge,
+}
+
+impl BackupReceiptKind {
+    pub const ALL: [Self; 4] = [Self::Full, Self::Diff, Self::Incr, Self::Knowledge];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Diff => "diff",
+            Self::Incr => "incr",
+            Self::Knowledge => "knowledge",
+        }
+    }
+}
+
 /// One `ops.backup_receipts` row as a backup arm writes it. The arm CLAIMS `VERIFIED` by leaving `failure` empty;
 /// the table refuses the claim unless verify exited 0 and the verified manifest is the label's first-verified one
 /// (`backup_receipts_verified_derived`, FK to `ops.backup_sets`) and the row is shaped (`backup_receipts_shape`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackupReceipt {
+    pub kind: BackupReceiptKind,
     /// pgBackRest's set label; `None` for a refusal before any write (10.11 A).
     pub backup_label: Option<String>,
     /// The set's start / stop as pgBackRest's `info` reports them.

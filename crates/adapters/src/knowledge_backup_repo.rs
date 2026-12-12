@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use crate::postgres::MaintenanceDbPool;
 
-/// Appends one receipt (`backup_type` is always `full` in card 37, D-V); returns its id. A VERIFIED claim the table
+/// Appends one receipt and returns its id. A VERIFIED claim the table
 /// refuses comes back as the database error (23514 / 23503), never as a quietly FAILED row.
 pub(crate) async fn insert_backup_receipt(
     pool: &MaintenanceDbPool,
@@ -32,7 +32,7 @@ pub(crate) async fn insert_backup_receipt(
         "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
            manifest_sha256, verify_exit, verified_manifest_sha256, outcome, failure, repo_bytes, repo_free_bytes, \
            set_repo_bytes, repo_max_bytes, min_free_bytes, estimate_bytes) \
-         VALUES ($1, 'full', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
+         VALUES ($1, $15, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING receipt_id",
     )
     .bind(&receipt.backup_label)
     .bind(receipt.backup_started_at)
@@ -48,6 +48,7 @@ pub(crate) async fn insert_backup_receipt(
     .bind(receipt.repo_max_bytes)
     .bind(receipt.min_free_bytes)
     .bind(receipt.estimate_bytes)
+    .bind(receipt.kind.as_str())
     .fetch_one(pool.pool())
     .await
 }
