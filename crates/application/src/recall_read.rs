@@ -2188,6 +2188,7 @@ pub struct SearchRecallConfig<'a> {
     pub embedding_version: &'a str,
     pub embedding_dimension: u32,
     pub handler_timeout: Duration,
+    pub execution_deadline: Option<Instant>,
     pub rerank: Option<&'a RerankLane>,
     pub text_processing_allowed: bool,
     pub startup: Option<StartupRecall>,
@@ -3007,6 +3008,7 @@ where
         candidates.len()
     };
     clock.lap(Stage::Hydrate);
+    let reserve = Duration::from_millis(u64::from(config.profile.sparse_timeout_ms()));
     let rerank = rerank_stage(
         async_support,
         &RerankStageInput {
@@ -3018,8 +3020,11 @@ where
                 Duration::from_millis(u64::from(config.profile.rerank_timeout_ms())),
                 config.handler_timeout,
                 clock.elapsed(),
-                Duration::from_millis(u64::from(config.profile.sparse_timeout_ms())),
+                reserve,
             ),
+            wait_until: config
+                .execution_deadline
+                .map(|deadline| deadline.checked_sub(reserve).unwrap_or_else(Instant::now)),
             call_id: request_id,
             query: trusted_query.text(),
         },
@@ -3228,6 +3233,7 @@ struct RerankStageInput<'a> {
     depth: usize,
     max_len: u32,
     wait: Duration,
+    wait_until: Option<Instant>,
     call_id: Uuid,
     query: &'a str,
 }
@@ -3318,7 +3324,8 @@ async fn rerank_stage(
         });
         return report(unavailable(&visible));
     };
-    if input.wait.is_zero() {
+    let wait = input.wait_until.map_or(input.wait, |_| input.wait);
+    if wait.is_zero() {
         async_support.record_diagnostic(RecallDiagnostic::RerankFailedClass {
             call_id: input.call_id,
             class: "no_budget",
@@ -3327,7 +3334,7 @@ async fn rerank_stage(
     }
     let answered = async_support
         .timeout_rerank(
-            input.wait,
+            wait,
             Box::pin(lane.port().rerank(RerankCall {
                 call_id: input.call_id,
                 query: input.query,
@@ -3901,6 +3908,7 @@ mod recall_tests {
             depth,
             max_len: 256,
             wait: Duration::from_millis(500),
+            wait_until: None,
             call_id: Uuid::from_u128(1),
             query: "the query",
         }
@@ -4142,6 +4150,32 @@ mod recall_tests {
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
         assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+    }
+
+    #[tokio::test]
+    async fn an_elapsed_rerank_deadline_degrades_without_calling_the_worker() {
+        let support = StubSupport {
+            timeout_rerank: false,
+        };
+        let port = reversing();
+        let lane = RerankLane::new(port.clone(), pin());
+        let (slots, texts) = hydrated(&[1, 2, 3]);
+        let mut items = vec![memory(1), memory(2), memory(3)];
+        let mut stage = input(Some(&lane), true, 25);
+        assert!(!stage.wait.is_zero());
+        stage.wait_until = Some(Instant::now());
+
+        let report = rerank_stage(&support, &stage, &mut items, &slots, &texts).await;
+
+        assert_eq!(
+            port.calls.load(Ordering::SeqCst),
+            0,
+            "expired deadline, no call"
+        );
+        assert_eq!(ids(&items), [1, 2, 3], "the fused order");
+        assert_eq!(report.failure, Some(RerankFailure::Unavailable));
+        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.reranked_count, 0);
     }
 
     #[test]
