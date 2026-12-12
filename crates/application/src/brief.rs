@@ -1,5 +1,5 @@
 //! `application::brief` — Read a project or user brief from one closed snapshot.
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde_json]; services=[]; env=[]; modules=[retrieval::envelope, application::continuity, domain::context, domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::brief]
+//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde_json]; services=[]; env=[]; modules=[retrieval::envelope, application::continuity, domain::context, domain::continuity, domain::coordination, domain::error, domain::ids, projection::serving, projection::stream, retrieval::brief]
 //! Called-by: [adapters::brief_read, tests]
 //! Invariants: [prefix carries no clock, score or map; order is fixed by retrieval::brief]
 //! Spec: §25.3; §25.4; ADR-0093
@@ -13,7 +13,6 @@ use humaux_domain::{
     continuity::{ContinuityFacetKind, ProjectId},
     coordination::{FencingToken, TaskRunId},
     error::ErrorCode,
-    identity::AuthorizationScope,
     ids::WorkspaceId,
 };
 use humaux_projection::{serving::StreamFamily, stream::StreamKey};
@@ -24,8 +23,8 @@ use humaux_retrieval::envelope::FreshnessBlock;
 use serde_json::json;
 
 /// The gateway supplies route-narrowed authority, stream identity and a registered budget.
-pub struct BriefRequest<'a> {
-    pub authorization: &'a AuthorizationScope,
+pub struct BriefRequest<'a, Authorization> {
+    pub authorization: &'a Authorization,
     pub workspace: WorkspaceId,
     pub project: Option<ProjectId>,
     pub run: Option<(TaskRunId, FencingToken)>,
@@ -45,13 +44,16 @@ pub struct BriefResult {
 }
 
 #[async_trait::async_trait]
-pub trait BriefReadPort: Send + Sync {
-    async fn read_snapshot(&self, request: BriefRequest<'_>) -> Result<BriefSnapshot, ErrorCode>;
+pub trait BriefReadPort<Authorization: Sync>: Send + Sync {
+    async fn read_snapshot(
+        &self,
+        request: BriefRequest<'_, Authorization>,
+    ) -> Result<BriefSnapshot, ErrorCode>;
 }
 
-pub async fn read_brief(
-    port: &dyn BriefReadPort,
-    request: BriefRequest<'_>,
+pub async fn read_brief<Authorization: Sync>(
+    port: &dyn BriefReadPort<Authorization>,
+    request: BriefRequest<'_, Authorization>,
     budget: BriefBudget,
 ) -> Result<BriefResult, ErrorCode> {
     let snapshot = port.read_snapshot(request).await?;

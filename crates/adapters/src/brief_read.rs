@@ -7,13 +7,15 @@
 use crate::{
     attribution_repo::{read_memory_attribution, resolve_declared_project_in_txn},
     context_repo::fetch_frozen_in_txn,
-    continuity_read::{begin_read, project_inputs_in_txn},
+    continuity_read::{ContinuityReadAuthorization, begin_read, project_inputs_in_txn},
     postgres::RuntimeDbPool,
-    read_materialize::{context_customer_in_txn, materialize_context_bodies_in_txn},
+    read_materialize::{
+        CustomerContext, context_customer_in_txn, materialize_context_bodies_in_txn,
+    },
 };
 use humaux_application::{
     brief::{BriefReadPort, BriefRequest, BriefSnapshot, brief_item, project_sections},
-    continuity::SourceFacetState,
+    continuity::{SourceFacetInput, SourceFacetState},
     recall_read::MaterializedItem,
 };
 use humaux_domain::{
@@ -29,9 +31,9 @@ pub struct PostgresBriefReader(pub Arc<RuntimeDbPool>);
 
 async fn resolve_project(
     tx: &mut Transaction<'_, Postgres>,
-    req: &BriefRequest<'_>,
+    req: &BriefRequest<'_, impl ContinuityReadAuthorization>,
 ) -> Result<Option<ProjectId>, ErrorCode> {
-    let auth = req.authorization;
+    let auth = req.authorization.read_gate_scope();
     if let Some(project) = req.project {
         return resolve_declared_project_in_txn(tx, auth, project)
             .await
@@ -80,8 +82,13 @@ async fn resolve_project(
 }
 
 #[async_trait::async_trait]
-impl BriefReadPort for PostgresBriefReader {
-    async fn read_snapshot(&self, req: BriefRequest<'_>) -> Result<BriefSnapshot, ErrorCode> {
+impl<Authorization: ContinuityReadAuthorization> BriefReadPort<Authorization>
+    for PostgresBriefReader
+{
+    async fn read_snapshot(
+        &self,
+        req: BriefRequest<'_, Authorization>,
+    ) -> Result<BriefSnapshot, ErrorCode> {
         let narrowed = req.authorization.narrow(req.workspace)?;
         let req = BriefRequest {
             authorization: &narrowed,
@@ -109,7 +116,7 @@ impl BriefReadPort for PostgresBriefReader {
             sections: std::array::from_fn(|_| Vec::new()),
             availability: [SectionAvailability::NotDelivered; 13],
         };
-        let customer = context_customer_in_txn(&mut tx, &narrowed, None).await?;
+        let customer = context_customer_in_txn(&mut tx, narrowed.read_gate_scope(), None).await?;
         let FrozenReads {
             mandatory, pinned, ..
         } = frozen;
@@ -144,7 +151,7 @@ impl BriefReadPort for PostgresBriefReader {
         let ids = lanes.keys().copied().collect::<Vec<_>>();
         let bodies = materialize_context_bodies_in_txn(
             &mut tx,
-            &narrowed,
+            narrowed.read_gate_scope(),
             req.family,
             req.key,
             &ids,
@@ -169,21 +176,7 @@ impl BriefReadPort for PostgresBriefReader {
             return Err(ErrorCode::CannotEstablishCompleteness);
         }
         if let Some(facets) = facets {
-            for facet in &facets {
-                if let SourceFacetState::Current(current) = &facet.state {
-                    let (memories, evidence) = current.source_ids();
-                    for (ids, memory) in [(memories, true), (evidence, false)] {
-                        if customer
-                            .eligible(&mut tx, narrowed.tenant_id().0, ids, memory)
-                            .await?
-                            .len()
-                            != ids.len()
-                        {
-                            return Err(ErrorCode::CannotEstablishCompleteness);
-                        }
-                    }
-                }
-            }
+            validate_facet_sources(&mut tx, &customer, narrowed.tenant_id().0, &facets).await?;
             project_sections(&mut input, &facets, &freshness)?;
         }
         tx.commit()
@@ -191,4 +184,25 @@ impl BriefReadPort for PostgresBriefReader {
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
         Ok(BriefSnapshot { project, input })
     }
+}
+
+/// Recheck backing sources against the same customer and disclosure closure as the rule bodies.
+async fn validate_facet_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    customer: &CustomerContext,
+    tenant: Uuid,
+    facets: &[SourceFacetInput],
+) -> Result<(), ErrorCode> {
+    for facet in facets {
+        let SourceFacetState::Current(current) = &facet.state else {
+            continue;
+        };
+        let (memories, evidence) = current.source_ids();
+        for (ids, memory) in [(memories, true), (evidence, false)] {
+            if customer.eligible(tx, tenant, ids, memory).await?.len() != ids.len() {
+                return Err(ErrorCode::CannotEstablishCompleteness);
+            }
+        }
+    }
+    Ok(())
 }
