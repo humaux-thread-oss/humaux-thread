@@ -548,6 +548,8 @@ async fn confirm_predecessor(
                 _ => {}
             }
         }
+    } else if permanent.is_none() {
+        return Ok(());
     }
     Err(permanent.unwrap_or(ErrorCode::DependencyUnavailable))
 }
