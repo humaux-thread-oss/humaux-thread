@@ -7539,10 +7539,10 @@ fn check_recall_rerank_window(mut handle: Handle, short: bool) {
     });
     let lane = humaux_application::recall_read::RerankLane::new(scorer.clone(), model);
     let mut harness = recall_harness_with_lanes(&mut handle, "outer_budget", None, Some(lane));
-    let (_, _, points) = seed_recall_project_fixture(
-        &mut handle,
-        |i| json!({"key_claim": ["fixture alpha", "fixture bravo", "fixture charlie", "fixture delta"][i]}),
-    );
+    let (_, _, points) = seed_recall_project_fixture(&mut handle, |i| {
+        let claim = ["fixture alpha", "fixture bravo", "fixture charlie", "fixture delta"][i];
+        json!({"key_claim":claim})
+    });
     let runtime = handle.rt.handle().clone();
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime.block_on(async {
