@@ -422,6 +422,7 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
+      - --data.retention=192h
       - --web.listen-address=127.0.0.1:9093
       - --cluster.listen-address=
     volumes:
