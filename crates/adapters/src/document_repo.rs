@@ -458,6 +458,7 @@ impl DocumentUploadPort for PostgresDocumentUpload {
         session_id: Uuid,
     ) -> Result<DocumentUploadSessionStatus, ErrorCode> {
         let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
+        // dep: PostgreSQL(role_gateway) — rechecks the upload scope in the metadata read transaction.
         let mut transaction = self.pool.pool().begin().await.map_err(intake_error)?;
         let workspace = set_write_authorization_local(&mut transaction, scope).await?;
         // dep: PostgreSQL(role_gateway) — reads metadata from the owner's scoped quarantine row.
