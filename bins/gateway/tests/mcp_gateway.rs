@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.quota_leases, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, ops.usage_journal] w=[control.entitlement_grants, control.entitlement_snapshots, control.quota_leases, control.quota_windows, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -5008,7 +5008,7 @@ fn recall_harness_with(
     tag: &str,
     probe: Option<Arc<RecallFailureProbe>>,
 ) -> RecallHarness {
-    recall_harness_with_lanes(handle, tag, probe, None)
+    recall_harness_with_lanes(handle, tag, probe, None, guard_settings())
 }
 
 fn recall_harness_with_lanes(
@@ -5016,6 +5016,7 @@ fn recall_harness_with_lanes(
     tag: &str,
     probe: Option<Arc<RecallFailureProbe>>,
     rerank: Option<humaux_application::recall_read::RerankLane>,
+    settings: GuardSettings,
 ) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
@@ -5090,7 +5091,7 @@ fn recall_harness_with_lanes(
         rerank,
     )
     .expect("trusted semantic runtime");
-    let app = recall_fixture_app(handle, runtime, probe.as_deref(), rerank_enabled)
+    let app = recall_fixture_app(handle, runtime, probe.as_deref(), rerank_enabled, settings)
         .with_semantic_recall(recall_probe_policy(semantic, probe.as_deref()));
     RecallHarness {
         transport,
@@ -5139,6 +5140,7 @@ fn recall_fixture_app(
     runtime: RuntimeDbPool,
     probe: Option<&RecallFailureProbe>,
     rerank_enabled: bool,
+    settings: GuardSettings,
 ) -> GatewayMcpApplication {
     let pool = Arc::new(runtime);
     let app_pool = probe
@@ -5160,18 +5162,11 @@ fn recall_fixture_app(
             "true".to_owned(),
         );
     }
-    let guard = probe
-        .and_then(|probe| probe.oauth_keys.as_ref())
-        .map_or_else(
-            || guard(pool.clone()),
-            |keys| {
-                Arc::new(
-                    build_gateway_guard(pool.clone(), guard_settings())
-                        .unwrap()
-                        .with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
-                )
-            },
-        );
+    let guard = build_gateway_guard(pool, settings).expect("explicit guard settings");
+    let guard = Arc::new(match probe.and_then(|probe| probe.oauth_keys.as_ref()) {
+        Some(keys) => guard.with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
+        None => guard,
+    });
     application_for_family(
         handle,
         guard,
@@ -7471,6 +7466,472 @@ impl humaux_application::recall_read::RerankPort for RecallRerankBarrier {
     }
 }
 
+struct RecallBudgetScorer {
+    barrier: RecallRerankBarrier,
+    fail_immediately: AtomicBool,
+    entries: std::sync::Mutex<Vec<RecallBudgetEntry>>,
+}
+
+struct RecallBudgetEntry {
+    request_id: Uuid,
+    entered: Instant,
+    dropped: Arc<std::sync::OnceLock<Instant>>,
+    documents: Vec<String>,
+    completed: tokio::sync::oneshot::Receiver<()>,
+}
+
+struct RecallScorerDrop(Arc<std::sync::OnceLock<Instant>>);
+
+impl Drop for RecallScorerDrop {
+    fn drop(&mut self) {
+        self.0.set(Instant::now()).unwrap();
+    }
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RerankPort for RecallBudgetScorer {
+    async fn rerank(
+        &self,
+        call: humaux_application::recall_read::RerankCall<'_>,
+    ) -> humaux_application::recall_read::RerankAnswer {
+        use humaux_application::recall_read::RerankAnswer;
+
+        let (completion, completed) = tokio::sync::oneshot::channel();
+        let lifetime = RecallScorerDrop(Arc::default());
+        self.entries.lock().unwrap().push(RecallBudgetEntry {
+            request_id: call.call_id,
+            entered: Instant::now(),
+            dropped: lifetime.0.clone(),
+            documents: call.documents.to_vec(),
+            completed,
+        });
+        let answer = if self.fail_immediately.swap(false, Ordering::Relaxed) {
+            RerankAnswer::Failed { class: "transport" }
+        } else {
+            humaux_application::recall_read::RerankPort::rerank(&self.barrier, call).await
+        };
+        let _ = completion.send(());
+        answer
+    }
+}
+
+#[test]
+fn recall_rerank_outer_budget_preserves_fused_answer() {
+    run_db_fixture::<Fixture, _>("recall_outer_budget_long_window", |handle| {
+        check_recall_rerank_window(handle, false);
+    });
+    run_db_fixture::<Fixture, _>("recall_outer_budget_short_window", |handle| {
+        check_recall_rerank_window(handle, true);
+    });
+}
+
+fn check_recall_rerank_window(mut handle: Handle, short: bool) {
+    let model = humaux_retrieval::rerank::ModelIdentity::new(
+        "org/model",
+        "rev1",
+        "recipe-v1",
+        &"a".repeat(64),
+        &"b".repeat(64),
+    )
+    .expect("pinned fixture reranker");
+    let scorer = Arc::new(RecallBudgetScorer {
+        barrier: RecallRerankBarrier {
+            model: model.clone(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        },
+        fail_immediately: AtomicBool::new(short),
+        entries: Default::default(),
+    });
+    let lane = humaux_application::recall_read::RerankLane::new(scorer.clone(), model);
+    let mut settings = guard_settings();
+    if !short {
+        // Leave room for the full local wait and the post-rerank reserve.
+        settings.handler_timeout = Duration::from_secs(7);
+    }
+    let handler_timeout = settings.handler_timeout;
+    let probe = (!short).then(|| {
+        Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            ..RecallFailureProbe::new(false)
+        })
+    });
+    let mut harness = recall_harness_with_lanes(
+        &mut handle,
+        "outer_budget",
+        probe.clone(),
+        Some(lane),
+        settings,
+    );
+    let (_, _, points) = seed_recall_project_fixture(&mut handle, |i| {
+        let claim = [
+            "fixture alpha",
+            "fixture bravo",
+            "fixture charlie",
+            "fixture delta",
+        ][i];
+        json!({"key_claim":claim})
+    });
+    let runtime = handle.rt.handle().clone();
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
+            upsert_recall_points(&harness, &handle, &points).await;
+            let (address, server) = start(harness.app.take().expect("one fixture gateway")).await;
+            let wire = RecallProjectWire {
+                address,
+                bearer: &harness.bearer,
+                workspace: handle.workspace_id,
+            };
+            if short {
+                issue_short_recall_window(&mut handle).await;
+                let (reply, documents, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-immediate", handler_timeout).await;
+                let fused = assert_recall_budget_fallback(&reply);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
+                let (reply, stalled_documents, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-stalled", handler_timeout).await;
+                assert_eq!(stalled_documents, documents, "same authorized scorer input");
+                assert_ne!(
+                    reply["result"]["isError"], true,
+                    "#217 short-stalled: optional rerank must leave time to return the fused answer; settlement={status}, reply={reply}"
+                );
+                assert_eq!(assert_recall_budget_fallback(&reply), fused);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 2));
+                check_exhausted_rerank_budget(&mut handle, &wire, &scorer, fused).await;
+            } else {
+                let (reply, _, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "long-stalled", handler_timeout).await;
+                assert_recall_budget_fallback(&reply);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
+                check_required_recall_timeout(
+                    &mut handle,
+                    &wire,
+                    &scorer,
+                    probe.as_deref().expect("long-window dense probe"),
+                    handler_timeout,
+                ).await;
+            }
+            stop_server(server).await.expect("stop recall fixture");
+        });
+    }));
+    runtime.block_on(delete_semantic_collection(
+        &harness.transport,
+        &harness.registry,
+        &harness.collection,
+    ));
+    finish_recall_project_fixture(&mut handle, run);
+}
+
+async fn check_required_recall_timeout(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    scorer: &RecallBudgetScorer,
+    probe: &RecallFailureProbe,
+    handler_timeout: Duration,
+) {
+    *probe.pause_after_dense.lock().unwrap() = Some(Arc::new((
+        tokio::sync::Notify::new(),
+        tokio::sync::Notify::new(),
+    )));
+    let started = Instant::now();
+    let (http, reply) = tokio::time::timeout(
+        Duration::from_secs(9),
+        recall_call(wire.address, Some(wire.bearer), wire.args()),
+    )
+    .await
+    .expect("required stage answered within the fixture watchdog");
+    let elapsed = started.elapsed();
+    assert_eq!(http, 200, "{reply}");
+    assert_tool_error(&reply, "DEPENDENCY_UNAVAILABLE");
+    assert!(elapsed >= handler_timeout, "guard timed out at {elapsed:?}");
+    assert!(
+        probe.pause_after_dense.lock().unwrap().is_none(),
+        "dense response reached the hold point"
+    );
+    assert!(
+        scorer.entries.lock().unwrap().is_empty(),
+        "required stage timed out before scoring"
+    );
+    let (request_id, status, before_expiry, counts) =
+        tokio::task::block_in_place(|| {
+            let row = handle.admin.query_one(
+            "SELECT request_id, status, finished_at<expires_at FROM control.usage_reservations
+             WHERE tenant_id=$1 AND operation='recall.search' AND status<>'CONSUMED'",
+            &[&handle.tenant_id],
+        ).expect("one unsettled-or-released recall reservation");
+            (
+                row.get::<_, Uuid>(0),
+                row.get::<_, String>(1),
+                row.get::<_, Option<bool>>(2),
+                read_window_counts(handle),
+            )
+        });
+    println!(
+        "#217 required-dense: request={request_id} elapsed={elapsed:?} settlement={status} \
+         before_expiry={before_expiry:?} counts={counts:?} reply={reply}"
+    );
+    assert_eq!(status, "RELEASED");
+    assert_eq!(before_expiry, Some(true));
+    assert_eq!(counts, (0, 1));
+}
+
+async fn issue_short_recall_window(handle: &mut Handle) {
+    tokio::task::block_in_place(|| {
+        let mut fixture = handle
+            .admin
+            .transaction()
+            .expect("shape synthetic quota period");
+        assert_eq!(
+            fixture.execute(
+                "DELETE FROM control.quota_windows WHERE tenant_id=$1 AND reserved=0 AND consumed=0",
+                &[&handle.tenant_id],
+            ).expect("remove unused seed window"),
+            1
+        );
+        // #217: with the fixture's 2s finalize reserve, 5.5s leaves less than the 4s local wait.
+        assert_eq!(
+            fixture
+                .execute(
+                    "UPDATE control.entitlement_snapshots SET effective=jsonb_set(effective,
+                 '{mcp.billable_operations.per_period,period_end}',
+                 to_jsonb(to_char((clock_timestamp()+interval '5.5 seconds') AT TIME ZONE 'UTC',
+                                  'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')))
+                 WHERE tenant_id=$1",
+                    &[&handle.tenant_id],
+                )
+                .expect("seed a short projected period"),
+            1
+        );
+        fixture
+            .commit()
+            .expect("publish synthetic period to fixture");
+    });
+    humaux_adapters::quota_repo::issue_window(&handle.maintenance, TenantId(handle.tenant_id))
+        .await
+        .expect("normal quota issuer accepts the short synthetic period");
+}
+
+fn recall_tail_reserve() -> Duration {
+    let profile =
+        humaux_contracts::retrieval_config::resolve_registered_retrieval_profile(&BTreeMap::new())
+            .expect("registered fixture defaults");
+    Duration::from_millis(u64::from(profile.sparse_timeout_ms()))
+}
+
+async fn check_exhausted_rerank_budget(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    scorer: &RecallBudgetScorer,
+    fused: &Value,
+) {
+    let finalize = guard_settings().finalize_timeout;
+    let tail = recall_tail_reserve();
+    // The preceding cancellation normally leaves only the two reserves in this window.
+    let remaining: f64 = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT extract(epoch FROM window_end-clock_timestamp())::float8
+             FROM control.quota_windows WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .unwrap()
+            .get(0)
+    });
+    let excess = remaining - (finalize + tail).as_secs_f64();
+    if excess > 0.0 {
+        tokio::time::sleep(Duration::from_secs_f64(excess)).await;
+    }
+    let (http, reply) = tokio::time::timeout(
+        Duration::from_secs(9),
+        recall_call(wire.address, Some(wire.bearer), wire.args()),
+    )
+    .await
+    .expect("MCP answered within the fixture watchdog");
+    assert_eq!(http, 200, "{reply}");
+    assert_eq!(assert_recall_budget_fallback(&reply), fused);
+    let calls = scorer.entries.lock().unwrap().len();
+    assert_eq!(calls, 0, "no optional budget at reservation");
+    let (row, counts) = tokio::task::block_in_place(|| {
+        let row = handle
+            .admin
+            .query_one(
+                "SELECT request_id, extract(epoch FROM expires_at-created_at)::float8,
+                    status, finished_at<expires_at
+             FROM control.usage_reservations WHERE tenant_id=$1 AND operation='recall.search'
+             ORDER BY created_at OFFSET 2",
+                &[&handle.tenant_id],
+            )
+            .expect("exactly one additional recall reservation");
+        (row, read_window_counts(handle))
+    });
+    let request: Uuid = row.get(0);
+    let valid_for: f64 = row.get(1);
+    let status: String = row.get(2);
+    let before_expiry: Option<bool> = row.get(3);
+    println!(
+        "#297 short-exhausted: request={request} valid_for={valid_for}s calls={calls} \
+         settlement={status} before_expiry={before_expiry:?} counts={counts:?} reply={reply}"
+    );
+    assert!(finalize.as_secs_f64() < valid_for && valid_for < (finalize + tail).as_secs_f64());
+    assert_eq!(status, "CONSUMED");
+    assert_eq!(before_expiry, Some(true));
+    assert_eq!(counts, (0, 3));
+}
+
+fn assert_short_rerank_drop(started: Instant, entry: &RecallBudgetEntry, outer: Duration) {
+    // With a window cap, the guard subtracts the reservation round trip exactly.
+    // Reservation starts between request start and scorer entry.
+    let tail = recall_tail_reserve();
+    let optional = outer - tail;
+    let earliest = started + optional;
+    let latest = entry.entered + optional;
+    let dropped = *entry.dropped.get().expect("scorer dropped before reply");
+    let waited = dropped.duration_since(entry.entered);
+    let minimum = earliest.duration_since(entry.entered);
+    println!(
+        "#297 short-stalled: request={} tail={tail:?} waited={waited:?} \
+         bounds={minimum:?}..={optional:?}",
+        entry.request_id
+    );
+    assert!(entry.entered < earliest && latest < started + outer);
+    assert!(
+        (earliest..=latest).contains(&dropped),
+        "scorer cancelled outside the reserved interval"
+    );
+}
+
+async fn observe_recall_rerank_budget(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    scorer: &RecallBudgetScorer,
+    case: &str,
+    handler_timeout: Duration,
+) -> (Value, Vec<String>, String) {
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    let immediate = scorer.fail_immediately.load(Ordering::Relaxed);
+    let started = Instant::now();
+    let (http, reply) = tokio::time::timeout(
+        Duration::from_secs(9),
+        recall_call(wire.address, Some(wire.bearer), wire.args()),
+    )
+    .await
+    .expect("MCP answered within the fixture watchdog");
+    let returned = Instant::now();
+    assert_eq!(http, 200, "{case}: {reply}");
+    let mut entry = {
+        let mut entries = scorer.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1, "{case}: one scorer entry; reply={reply}");
+        entries.pop().unwrap()
+    };
+    assert_eq!(entry.documents.len(), 4, "{case}: authorized scorer input");
+    assert_eq!(
+        entry.completed.try_recv(),
+        if immediate {
+            Ok(())
+        } else {
+            Err(TryRecvError::Closed)
+        },
+        "{case}: immediate failure completed or held scorer was cancelled"
+    );
+    let row = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT r.status, extract(epoch FROM r.expires_at-r.created_at)::float8,
+                    r.expires_at=w.window_end, r.finished_at<r.expires_at, w.reserved, w.consumed
+             FROM control.usage_reservations r JOIN control.quota_windows w
+             USING(tenant_id,entitlement_key,window_start)
+             WHERE r.tenant_id=$1 AND r.request_id=$2 AND r.operation='recall.search'",
+                &[&handle.tenant_id, &entry.request_id],
+            )
+            .expect("real recall reservation and settlement for the scorer request")
+    });
+    let status: String = row.get(0);
+    let valid_for: f64 = row.get(1);
+    let window_capped: bool = row.get(2);
+    let settled_before_expiry: Option<bool> = row.get(3);
+    let reserved: i64 = row.get(4);
+    let consumed: i64 = row.get(5);
+    let settings = guard_settings();
+    let outer_ceiling =
+        (valid_for - settings.finalize_timeout.as_secs_f64()).min(handler_timeout.as_secs_f64());
+    let scorer_to_reply = returned.duration_since(entry.entered);
+    println!(
+        "#217 {case}: request={} valid_for={valid_for:.3}s outer_ceiling={outer_ceiling:.3}s \
+         window_capped={window_capped} scorer_entry={:?} scorer_to_reply={scorer_to_reply:?} \
+         elapsed={:?} completed={immediate} settlement={status} before_expiry={settled_before_expiry:?} \
+         reserved={reserved} consumed={consumed} reply={reply}",
+        entry.request_id,
+        entry.entered.duration_since(started),
+        returned.duration_since(started),
+    );
+    if case == "long-stalled" {
+        assert!(!window_capped && outer_ceiling > 4.0);
+        assert!(scorer_to_reply >= Duration::from_secs(4));
+    } else {
+        assert!(
+            window_capped && (2.0..4.0).contains(&outer_ceiling),
+            "{case}"
+        );
+        assert!(scorer_to_reply < Duration::from_secs(4), "{case}");
+        if case == "short-stalled" {
+            assert_short_rerank_drop(started, &entry, Duration::from_secs_f64(outer_ceiling));
+        }
+    }
+    assert_eq!(settled_before_expiry, Some(true), "{case}");
+    assert_eq!(reserved, 0, "{case}");
+    (reply, entry.documents, status)
+}
+
+fn assert_recall_budget_fallback(reply: &Value) -> &Value {
+    let result = assert_tool_response(reply, ToolName::Recall);
+    assert_eq!(
+        recalled_memory_ids(result).len(),
+        4,
+        "fused answer: {result}"
+    );
+    assert_eq!(
+        result["items"]
+            .as_array()
+            .expect("fused items")
+            .iter()
+            .map(|item| item["content"]["key_claim"]
+                .as_str()
+                .expect("fixture claim"))
+            .collect::<Vec<_>>(),
+        [
+            "fixture alpha",
+            "fixture bravo",
+            "fixture charlie",
+            "fixture delta"
+        ]
+    );
+    let completeness = &result["completeness"];
+    assert_eq!(completeness["candidate_count"], 4);
+    assert_eq!(completeness["reranked_count"], 0);
+    assert_eq!(
+        result["provenance"]["rerank_model_id"],
+        json!({"status":"cannot_establish"})
+    );
+    assert_eq!(
+        completeness["degradations"]
+            .as_array()
+            .expect("runtime degradations")
+            .iter()
+            .filter(|code| code.as_str() == Some("RERANK_PROVIDER_TIMEOUT"))
+            .count(),
+        1
+    );
+    &result["items"]
+}
+
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn recall_rerank_releases_body_transaction_before_fresh_project_attribution() {
@@ -7489,8 +7950,13 @@ fn recall_rerank_releases_body_transaction_before_fresh_project_attribution() {
             release: tokio::sync::Notify::new(),
         });
         let lane = humaux_application::recall_read::RerankLane::new(barrier.clone(), model);
-        let mut harness =
-            recall_harness_with_lanes(&mut handle, "reuse_r1_rerank", None, Some(lane));
+        let mut harness = recall_harness_with_lanes(
+            &mut handle,
+            "reuse_r1_rerank",
+            None,
+            Some(lane),
+            guard_settings(),
+        );
         let (projects, _, points) = seed_recall_project_fixture(&mut handle, |i| {
             let claim = [
                 "fixture alpha",
@@ -13614,7 +14080,8 @@ fn recall_customer_context_isolates_bodies_before_rerank() {
             documents: Default::default(),
         });
         let lane = humaux_application::recall_read::RerankLane::new(probe.clone(), model);
-        let mut harness = recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane));
+        let mut harness =
+            recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane), guard_settings());
         let labels = [
             "approved alpha",
             "unregistered Charlie context",
