@@ -572,6 +572,7 @@ enum HandoverScenario {
     DisconnectedResponse,
     Unknown,
     ConfirmReadbackTimeout,
+    InflightPost,
     TerminalReplay,
     CancelError(StatusCode),
 }
@@ -629,7 +630,9 @@ async fn handover_get(
         let terminal_a = provider.subscriptions[HANDOVER_A]["status"] == "canceled";
         let method = if matches!(
             provider.scenario,
-            HandoverScenario::DisconnectedResponse | HandoverScenario::TerminalReplay
+            HandoverScenario::DisconnectedResponse
+                | HandoverScenario::InflightPost
+                | HandoverScenario::TerminalReplay
         ) && reference == HANDOVER_A
             && terminal_a
         {
@@ -664,7 +667,7 @@ async fn handover_get(
             HandoverScenario::TerminalReplay if reference == HANDOVER_B && terminal_a => {
                 provider.order.take()
             }
-            HandoverScenario::TerminalReplay => None,
+            HandoverScenario::InflightPost | HandoverScenario::TerminalReplay => None,
             _ => order.filter(|_| first && reference == HANDOVER_B),
         };
         (
@@ -693,7 +696,7 @@ async fn handover_cancel(
     if !fake_creem::authenticated(&headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let (scenario, canceled) = {
+    let (scenario, canceled, hold) = {
         let mut provider = provider.lock().unwrap();
         provider.requests.push(("POST", reference.clone()));
         if serde_json::from_slice::<Value>(&body).ok() != Some(json!({"mode":"immediate"})) {
@@ -718,21 +721,38 @@ async fn handover_cancel(
             provider.cancel_failed_at = Some(Instant::now());
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        subscription["status"] = json!("canceled");
-        let canceled = subscription.clone();
+        if scenario != HandoverScenario::InflightPost {
+            subscription["status"] = json!("canceled");
+        }
+        let mut canceled = subscription.clone();
+        let hold = if scenario == HandoverScenario::InflightPost {
+            canceled["status"] = json!("canceled");
+            Some(provider.order.take().expect("first cancellation POST"))
+        } else {
+            None
+        };
         if scenario == HandoverScenario::DisconnectedResponse {
             let Some(Extension(ConnectInfo(HandoverSocket(socket)))) = connection else {
                 panic!("disconnect scenario requires the accepted socket");
             };
             // Shut down the POST socket before Axum can write response headers.
             socket.shutdown(std::net::Shutdown::Both).unwrap();
-            provider.requests.push(("SHUTDOWN", reference));
+            provider.requests.push(("SHUTDOWN", reference.clone()));
         }
-        (scenario, canceled)
+        (scenario, canceled, hold)
     };
     if scenario == HandoverScenario::LostResponse {
         // The cancellation takes effect before the caller's provider deadline elapses without a reply.
         return std::future::pending().await;
+    }
+    if let Some(order) = hold {
+        order.first_arrived.notify_one();
+        order.release_first.notified().await;
+        let mut provider = provider.lock().unwrap();
+        provider
+            .subscriptions
+            .insert(reference.clone(), canceled.clone());
+        provider.requests.push(("RETURN canceled", reference));
     }
     Ok(Json(canceled))
 }
@@ -1939,6 +1959,136 @@ fn check_terminal_confirmation_replay(
         handover_ledger(h),
         committed_ledger,
         "{gate}: no replay ledger writes"
+    );
+}
+
+fn terminate_inflight_processor(admin: &mut Client, db: &str, tenant: Uuid) {
+    let event = format!("billing-event:creem:{HANDOVER_EVENT}");
+    let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+    // dep: PostgreSQL(owner) — identify the single fixture backend holding both transaction locks.
+    let target = admin
+        .query_one(
+            "WITH target AS MATERIALIZED (
+               SELECT a.pid,a.backend_xid::text AS xid
+                 FROM pg_catalog.pg_stat_activity a
+                WHERE a.datname=current_database() AND a.datname::text=$1
+                  AND a.pid<>pg_backend_pid() AND a.backend_type='client backend'
+                  AND a.state='idle in transaction' AND a.backend_xid IS NOT NULL
+                  AND (SELECT count(DISTINCT (l.classid,l.objid)) FROM pg_catalog.pg_locks l
+                       WHERE l.pid=a.pid AND l.database=a.datid AND l.granted
+                         AND l.locktype='advisory' AND l.objsubid=1
+                         AND ((l.classid::bigint << 32) | l.objid::bigint)
+                             IN (hashtextextended($2,0),hashtextextended($3,0)))=2
+             )
+             SELECT pid,xid,pg_terminate_backend(pid,3000) FROM target
+             WHERE (SELECT count(*) FROM target)=1",
+            &[&db, &event, &quota],
+        )
+        .expect("exactly one backend owns the disposable event and quota locks during POST");
+    let pid: i32 = target.get(0);
+    let xid: String = target.get(1);
+    assert!(target.get::<_, bool>(2), "fixture backend must exit");
+    let status: String = admin
+        .query_one("SELECT pg_xact_status($1::text::xid8)", &[&xid])
+        .unwrap()
+        .get(0);
+    assert_eq!(status, "aborted", "original POST transaction must abort");
+    eprintln!("POST held before response: fixture PG backend {pid} exited, xid {xid} {status}");
+}
+
+#[test]
+fn m04_c2b_inflight_post_backend_loss_replay() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_inflight_post_backend_loss_replay),
+        |mut h| {
+            let gate = "in-flight POST backend loss";
+            let (a, b) = seed_handover(&mut h, gate, "past_due");
+            h.pool = one_connection(&h);
+            let before = handover_readback(&mut h);
+            let before_effects = effects(&mut h);
+            let before_ledger = handover_ledger(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let inbox_sql = "SELECT to_jsonb(i) FROM control.billing_inbox i
+                             WHERE provider='creem' AND event_id=$1";
+            let inbox_before: Value = h
+                .admin
+                .query_one(inbox_sql, &[&HANDOVER_EVENT])
+                .unwrap()
+                .get(0);
+            assert_eq!(inbox_before["status"], "RECEIVED");
+
+            let order = Arc::new(HandoverOrder::default());
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::InflightPost,
+                cancel_failed_at: None,
+                final_b: None,
+                order: Some(order.clone()),
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let mut expected = vec![
+                ("GET", HANDOVER_B.into()),
+                ("GET", HANDOVER_A.into()),
+                ("POST", HANDOVER_A.into()),
+            ];
+            let result = h.rt.block_on(async {
+                let attempt = process_one(&h.pool, &provider, &h.config);
+                tokio::pin!(attempt);
+                tokio::select! {
+                    result = &mut attempt => panic!("{gate}: completed before POST barrier: {result:?}"),
+                    arrived = tokio::time::timeout(Duration::from_secs(5), order.first_arrived.notified()) => {
+                        arrived.expect("authenticated POST must reach the barrier");
+                    }
+                }
+                {
+                    let remote = remote.lock().unwrap();
+                    assert_eq!(remote.requests, expected);
+                    assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "past_due");
+                }
+                tokio::task::block_in_place(|| {
+                    terminate_inflight_processor(&mut h.admin, &h._db.name, h.tenant);
+                });
+                order.release_first.notify_one();
+                tokio::time::timeout(Duration::from_secs(5), attempt)
+                    .await
+                    .expect("first processor invocation must finish after POST release")
+            });
+            expected.extend([
+                ("RETURN canceled", HANDOVER_A.into()),
+                ("GET", HANDOVER_B.into()),
+            ]);
+            assert_eq!(remote.lock().unwrap().requests, expected);
+            let inbox_after: Value = h
+                .admin
+                .query_one(inbox_sql, &[&HANDOVER_EVENT])
+                .unwrap()
+                .get(0);
+            assert_eq!(
+                inbox_after, inbox_before,
+                "{gate}: full inbox row unchanged"
+            );
+            assert_eq!(
+                effects(&mut h),
+                before_effects,
+                "{gate}: zero business writes"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                before_ledger,
+                "{gate}: zero ledger writes"
+            );
+            assert_eq!(
+                result,
+                Err(ErrorCode::DependencyUnavailable),
+                "{gate}: original attempt cannot commit"
+            );
+
+            check_terminal_confirmation_replay(
+                &mut h, gate, &provider, &remote, expected, &before, inbox_sql,
+            );
+            server.abort();
+        },
     );
 }
 
