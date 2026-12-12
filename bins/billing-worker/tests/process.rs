@@ -1,5 +1,5 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
+//! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay], PostgreSQL(role_maintenance)]; env=[];
 //!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, application::billing, application::billing_process, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::normalize, billing-worker::tests::support::fixture_credential, domain::billing, domain::egress, domain::error, domain::ids, domain::plan, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
@@ -11,6 +11,13 @@ mod fake_creem;
 mod fixture_credential;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
 use humaux_adapters::{
     billing_processor_repo, entitlement_repo,
     postgres::{MaintenanceDbPool, load_pool_settings},
@@ -27,8 +34,9 @@ use humaux_infra_egress::http::HttpEgressConfig;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -548,6 +556,331 @@ fn insert_payload(h: &mut Handle, payload: &Value) {
 fn payments(h: &mut Handle) -> Value {
     h.admin.query_one("SELECT coalesce(jsonb_agg(jsonb_build_array(provider_txn_ref,kind,amount_cents,currency) ORDER BY kind,provider_txn_ref),'[]'::jsonb) FROM control.billing_payments", &[]).unwrap().get(0)
 }
+
+struct HandoverProvider {
+    subscriptions: BTreeMap<String, Value>,
+    requests: Vec<(&'static str, String)>,
+}
+
+async fn handover_get(
+    State(provider): State<Arc<Mutex<HandoverProvider>>>,
+    headers: HeaderMap,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    if !fake_creem::authenticated(&headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let reference = query
+        .get("subscription_id")
+        .filter(|_| query.len() == 1)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let mut provider = provider.lock().unwrap();
+    provider.requests.push(("GET", reference.clone()));
+    provider
+        .subscriptions
+        .get(reference)
+        .cloned()
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn handover_cancel(
+    State(provider): State<Arc<Mutex<HandoverProvider>>>,
+    headers: HeaderMap,
+    Path(reference): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    if !fake_creem::authenticated(&headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut provider = provider.lock().unwrap();
+    provider.requests.push(("POST", reference.clone()));
+    if serde_json::from_slice::<Value>(&body).ok() != Some(json!({"mode":"immediate"})) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let subscription = provider
+        .subscriptions
+        .get_mut(&reference)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !matches!(subscription["status"].as_str(), Some("past_due" | "unpaid")) {
+        return Err(StatusCode::CONFLICT);
+    }
+    subscription["status"] = json!("canceled");
+    Ok(Json(subscription.clone()))
+}
+
+const HANDOVER_A: &str = "sub_fixture";
+const HANDOVER_B: &str = "sub_successor";
+const HANDOVER_EVENT: &str = "evt_successor_paid";
+
+struct HandoverReadback {
+    subscriptions: Value,
+    events: Value,
+    live_grants: Value,
+    predecessor_grant_ids: Value,
+    inbox: Value,
+    snapshot: Value,
+    charges: Value,
+}
+
+fn handover_readback(h: &mut Handle) -> HandoverReadback {
+    let row = h.admin.query_one(
+        "SELECT
+          (SELECT jsonb_agg(jsonb_build_array(provider_subscription_ref,state,plan_version_id)
+                           ORDER BY provider_subscription_ref)
+             FROM control.subscriptions WHERE tenant_id=$1 AND provider='creem'),
+          (SELECT COALESCE(jsonb_agg(jsonb_build_array(s.provider_subscription_ref,e.from_state,
+                    e.to_state,e.source_provider,e.source_event_id) ORDER BY s.provider_subscription_ref),'[]')
+             FROM control.subscription_events e JOIN control.subscriptions s USING (subscription_id)
+            WHERE e.tenant_id=$1 AND (e.source_event_id IS NULL OR e.source_event_id=$2)),
+          (SELECT COALESCE(jsonb_agg(jsonb_build_array(s.provider_subscription_ref,g.feature,g.value)
+                           ORDER BY s.provider_subscription_ref,g.feature),'[]')
+             FROM control.entitlement_grants g JOIN control.subscriptions s
+               ON s.subscription_id=g.source_ref_id AND s.tenant_id=g.tenant_id
+            WHERE g.tenant_id=$1 AND g.source='PLAN' AND g.revoked_at IS NULL
+              AND g.valid_from<=clock_timestamp() AND (g.valid_until IS NULL OR g.valid_until>clock_timestamp())),
+          (SELECT jsonb_agg(g.grant_id ORDER BY g.grant_id)
+             FROM control.entitlement_grants g JOIN control.subscriptions s
+               ON s.subscription_id=g.source_ref_id AND s.tenant_id=g.tenant_id
+            WHERE g.tenant_id=$1 AND g.source='PLAN' AND s.provider_subscription_ref=$3),
+          (SELECT jsonb_build_array(status,error_class) FROM control.billing_inbox
+            WHERE provider='creem' AND event_id=$2)",
+        &[&h.tenant, &HANDOVER_EVENT, &HANDOVER_A],
+    ).unwrap();
+    HandoverReadback {
+        subscriptions: row.get(0),
+        events: row.get(1),
+        live_grants: row.get(2),
+        predecessor_grant_ids: row.get(3),
+        inbox: row.get::<_, Option<Value>>(4).unwrap_or(Value::Null),
+        snapshot: snapshot(h),
+        charges: payments(h),
+    }
+}
+
+fn check_handover(mut h: Handle, gate: &str, a_status: &str, a_state: &str) {
+    let tenant = h.tenant;
+    let a_plan = h.config.plans["prod_fixture"];
+    let b_paid = json!({"feature.byok":true});
+    let b_plan: Uuid = h.admin.query_one(
+        "INSERT INTO control.plan_versions(plan_id,version,price_cents,billing_interval,entitlement_template,lease_block)
+         SELECT plan_id,3,1000,'month',$1,1 FROM control.plan_versions WHERE plan_version_id=$2
+         RETURNING plan_version_id",
+        &[&b_paid, &a_plan],
+    ).unwrap().get(0);
+    h.config.plans.insert("prod_successor".into(), b_plan);
+    let start = (time::OffsetDateTime::now_utc() - time::Duration::days(1))
+        .date()
+        .with_hms(0, 0, 0)
+        .unwrap()
+        .assume_utc();
+    let end = start + time::Duration::days(30);
+    let fetched = |reference, product, status| {
+        let mut object = fetched_subscription(status, product);
+        object["id"] = json!(reference);
+        object["current_period_start_date"] = json!(format!("{}T00:00:00Z", start.date()));
+        object["current_period_end_date"] = json!(format!("{}T00:00:00Z", end.date()));
+        object
+    };
+    let a = fetched(HANDOVER_A, "prod_fixture", a_status);
+    let b = fetched(HANDOVER_B, "prod_successor", "active");
+    deliver(&mut h, "evt_predecessor_active", "active", tenant);
+    assert_eq!(
+        process_fetched(&h, fetched(HANDOVER_A, "prod_fixture", "active"), None),
+        Ok(true),
+    );
+    assert_eq!(snapshot(&mut h), paid(), "{gate}: predecessor paid seed");
+    if a_status != "active" {
+        deliver(&mut h, "evt_predecessor_update", a_status, tenant);
+        assert_eq!(process_fetched(&h, a.clone(), None), Ok(true));
+    }
+    let before = handover_readback(&mut h);
+    assert_eq!(before.subscriptions, json!([[HANDOVER_A, a_state, a_plan]]));
+    assert_eq!(
+        before.snapshot,
+        if a_status == "past_due" {
+            free()
+        } else {
+            paid()
+        }
+    );
+    assert!(
+        before
+            .live_grants
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    assert_eq!(before.charges, json!([]));
+    let before_effects = effects(&mut h);
+
+    let mut payload = money_payload(&h, HANDOVER_EVENT, "subscription.paid", HANDOVER_B);
+    payload["created_at"] = json!(time::OffsetDateTime::now_utc().unix_timestamp() * 1000);
+    let transaction = &mut payload["object"]["last_transaction"];
+    transaction["id"] = json!("txn_successor");
+    transaction["subscription"] = json!(HANDOVER_B);
+    transaction["period_start"] = json!(start.unix_timestamp() * 1000);
+    transaction["period_end"] = json!(end.unix_timestamp() * 1000);
+    insert_payload(&mut h, &payload);
+
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+    }));
+    let router = Router::new()
+        .route("/v1/subscriptions", get(handover_get))
+        .route(
+            "/v1/subscriptions/{reference}/cancel",
+            post(handover_cancel),
+        )
+        .with_state(remote.clone());
+    let (base, server) = h.rt.block_on(fake_creem::serve(router));
+    let provider = CreemClient::new(
+        &base,
+        &BillingMode::parse(Some("fake"), None).unwrap(),
+        Arc::new(CreemEgress::new(
+            TenantId(tenant),
+            ProcessorId(Uuid::new_v4()),
+            HttpEgressConfig::default(),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+        )),
+    )
+    .unwrap();
+    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let result = run(&h);
+    let first = handover_readback(&mut h);
+    let first_effects = effects(&mut h);
+    let requests = remote.lock().unwrap().requests.clone();
+    let remote_a_state = remote.lock().unwrap().subscriptions[HANDOVER_A]["status"].clone();
+
+    // Force a new claim of the exact event to exercise durable effects dedupe beyond inbox uniqueness.
+    assert_eq!(h.admin.execute(
+        "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL,error_class=NULL
+          WHERE provider='creem' AND event_id=$1",
+        &[&HANDOVER_EVENT],
+    ).unwrap(), 1);
+    let replay = run(&h);
+    let replayed = handover_readback(&mut h);
+    let replay_effects = effects(&mut h);
+    server.abort();
+    let provider_replay = remote.lock().unwrap();
+    let replay_requests = &provider_replay.requests[requests.len()..];
+
+    let mut expected_requests = vec![("GET", HANDOVER_B)];
+    let (
+        expected_inbox,
+        expected_subscriptions,
+        expected_events,
+        expected_grants,
+        expected_snapshot,
+        expected_charges,
+    ) = if a_status == "active" {
+        (
+            json!(["FAILED", "CONFLICT"]),
+            before.subscriptions,
+            before.events,
+            before.live_grants,
+            before.snapshot,
+            before.charges,
+        )
+    } else {
+        expected_requests.push(("GET", HANDOVER_A));
+        if a_status == "past_due" {
+            expected_requests.push(("POST", HANDOVER_A));
+        }
+        expected_requests.push(("GET", HANDOVER_B));
+        (
+            json!(["PROCESSED", null]),
+            json!([
+                [HANDOVER_A, "CANCELED", a_plan],
+                [HANDOVER_B, "ACTIVE", b_plan]
+            ]),
+            json!([
+                [HANDOVER_A, a_state, "CANCELED", null, null],
+                [HANDOVER_B, null, "ACTIVE", "creem", HANDOVER_EVENT]
+            ]),
+            json!([[HANDOVER_B, "feature.byok", true]]),
+            b_paid,
+            json!([["txn_successor", "CHARGE", 1210, "USD"]]),
+        )
+    };
+    assert_eq!(result, Ok(true), "{gate}: claimed successor event");
+    assert_eq!(
+        json!([
+            first.inbox,
+            first.subscriptions,
+            first.events,
+            first.live_grants,
+            first.snapshot,
+            first.charges,
+            requests,
+            remote_a_state
+        ]),
+        json!([
+            expected_inbox,
+            expected_subscriptions,
+            expected_events,
+            expected_grants,
+            expected_snapshot,
+            expected_charges,
+            expected_requests,
+            if a_status == "past_due" {
+                "canceled"
+            } else {
+                a_status
+            }
+        ]),
+        "{gate}: inbox, subscriptions, event sources, live PLAN grants, snapshot, charges, HTTP, remote A",
+    );
+    assert_eq!(
+        first.predecessor_grant_ids, before.predecessor_grant_ids,
+        "{gate}: A grant history"
+    );
+    if a_status == "active" {
+        assert_eq!(
+            first_effects, before_effects,
+            "{gate}: decline leaves all effects unchanged"
+        );
+    }
+    assert_eq!(replay, Ok(true), "{gate}: reclaimed successor event");
+    assert_eq!(replayed.inbox, expected_inbox, "{gate}: replay settlement");
+    assert_eq!(
+        replay_effects, first_effects,
+        "{gate}: replay must preserve persisted rows"
+    );
+    assert_eq!(
+        replayed.charges, expected_charges,
+        "{gate}: replay must preserve charges"
+    );
+    assert!(
+        replay_requests
+            .iter()
+            .all(|(method, reference)| *method == "GET" && reference == HANDOVER_B),
+        "{gate}: replay must skip A and never POST, got {replay_requests:?}",
+    );
+}
+
+#[test]
+fn m04_c2b_handover_past_due() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_handover_past_due), |h| {
+        check_handover(h, "G-M04-21b", "past_due", "PAST_DUE");
+    });
+}
+
+#[test]
+fn m04_c2b_handover_scheduled_cancel() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_handover_scheduled_cancel), |h| {
+        check_handover(h, "G-M04-28", "scheduled_cancel", "CANCEL_AT_PERIOD_END");
+    });
+}
+
+#[test]
+fn m04_c2b_handover_active_conflict() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_handover_active_conflict), |h| {
+        check_handover(h, "G-M04-29", "active", "ACTIVE");
+    });
+}
+
 /// §71.3: a settlement error rolls back payment, subscription and C2 effects.
 #[test]
 fn settlement_failure_rolls_back_billing_effects() {
