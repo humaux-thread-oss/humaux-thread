@@ -14,7 +14,7 @@ builder=$(sed -n 's/.*1\.100\.0) BUILDER=\([^ ]*\) .*/\1/p' deploy/release/build
 test "$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)" = 1.100.0
 git archive --output="$stage/source.tar" "$sha" -- \
   Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates bins xtask migrations contracts config \
-  docs/architecture deploy/images deploy/env/example
+  docs/architecture docs/decisions/columns.md deploy/images deploy/env/example
 mkdir "$stage/source" "$stage/bin" "$stage/target"
 tar -xf "$stage/source.tar" -C "$stage/source"
 
