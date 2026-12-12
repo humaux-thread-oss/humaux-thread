@@ -6893,6 +6893,7 @@ modules:
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::visible_index_count`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::ops_listener`
