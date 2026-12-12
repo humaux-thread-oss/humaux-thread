@@ -889,10 +889,6 @@ fn check_wait_recovery(name: &'static str, skip: Option<&ConsolidationDispatchRo
         restrict_recovered_policy(&mut handle, skip);
         let resumed = pass(&handle);
         let expected = u32::from(skip.is_none());
-        eprintln!(
-            "{name} job={job} fresh={} previous={} resumed={resumed:?}",
-            fresh.account_observation_id, old.account_observation_id
-        );
         assert_eq!((resumed.claimed, resumed.published), (1, expected));
         assert_job_state(&mut handle, job, "DONE", 2);
         bind(&handle, domain, purpose);
