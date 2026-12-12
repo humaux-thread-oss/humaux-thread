@@ -8,7 +8,7 @@
 //!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
 //!   CARGO_BIN_EXE_humaux-maintenance, HOME,
 //!   HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_PG_PORT, PATH];
-//!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, humaux-testkit, maintenance::tests::support::containers, maintenance::tests::support::throwaway]
+//!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, maintenance::tests::support::containers, maintenance::tests::support::throwaway, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [receipts go to a throwaway database humaux_thread_c37_bk_<pid>_<n> on the dev cluster, the backed-up
 //!   cluster is a scratch project humaux-c37-<purpose>-<pid>-<n> from deploy/compose/backup.yml; both are removed by
@@ -401,7 +401,7 @@ fn backup_receipt_kind_matches_postgres_contract() {
 
     let Some(mut db) = throwaway::db_through(
         "backup_receipt_kind_matches_postgres_contract",
-        RECEIPTS,
+        "ci_m23_dr04",
         Some("0359"),
     ) else {
         return;
