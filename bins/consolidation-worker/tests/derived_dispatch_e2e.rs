@@ -874,8 +874,14 @@ fn check_wait_recovery(name: &'static str, skip: Option<&ConsolidationDispatchRo
         assert_eq!(pass(&handle).claimed, 0, "old attestation");
         let fresh = attest(&handle);
         assert_eq!(pass(&handle).claimed, 0, "profile alone has no domain");
-        assert_ne!(fresh.account_observation_id, old.account_observation_id);
-        assert_ne!(fresh.provider_observation_id, old.provider_observation_id);
+        assert!(
+            fresh.account_observation_id != old.account_observation_id,
+            "expected a fresh account observation"
+        );
+        assert!(
+            fresh.provider_observation_id != old.provider_observation_id,
+            "expected a fresh provider observation"
+        );
         bind(&handle, other, purpose);
         bind(&handle, domain, PrivateReasoningPurpose::Distill);
         assert_eq!(pass(&handle).claimed, 0, "unrelated bindings");
