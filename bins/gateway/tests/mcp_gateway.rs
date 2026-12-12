@@ -7475,8 +7475,17 @@ struct RecallBudgetScorer {
 struct RecallBudgetEntry {
     request_id: Uuid,
     entered: Instant,
+    dropped: Arc<std::sync::OnceLock<Instant>>,
     documents: Vec<String>,
     completed: tokio::sync::oneshot::Receiver<()>,
+}
+
+struct RecallScorerDrop(Arc<std::sync::OnceLock<Instant>>);
+
+impl Drop for RecallScorerDrop {
+    fn drop(&mut self) {
+        self.0.set(Instant::now()).unwrap();
+    }
 }
 
 #[async_trait::async_trait]
@@ -7488,9 +7497,11 @@ impl humaux_application::recall_read::RerankPort for RecallBudgetScorer {
         use humaux_application::recall_read::RerankAnswer;
 
         let (completion, completed) = tokio::sync::oneshot::channel();
+        let lifetime = RecallScorerDrop(Arc::default());
         self.entries.lock().unwrap().push(RecallBudgetEntry {
             request_id: call.call_id,
             entered: Instant::now(),
+            dropped: lifetime.0.clone(),
             documents: call.documents.to_vec(),
             completed,
         });
@@ -7590,6 +7601,7 @@ fn check_recall_rerank_window(mut handle: Handle, short: bool) {
                 assert_eq!(assert_recall_budget_fallback(&reply), fused);
                 assert_eq!(status, "CONSUMED");
                 assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 2));
+                check_exhausted_rerank_budget(&mut handle, &wire, &scorer, fused).await;
             } else {
                 let (reply, _, status) =
                     observe_recall_rerank_budget(&mut handle, &wire, &scorer, "long-stalled", handler_timeout).await;
@@ -7704,6 +7716,96 @@ async fn issue_short_recall_window(handle: &mut Handle) {
         .expect("normal quota issuer accepts the short synthetic period");
 }
 
+fn recall_tail_reserve() -> Duration {
+    let profile =
+        humaux_contracts::retrieval_config::resolve_registered_retrieval_profile(&BTreeMap::new())
+            .expect("registered fixture defaults");
+    Duration::from_millis(u64::from(profile.sparse_timeout_ms()))
+}
+
+async fn check_exhausted_rerank_budget(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    scorer: &RecallBudgetScorer,
+    fused: &Value,
+) {
+    let finalize = guard_settings().finalize_timeout;
+    let tail = recall_tail_reserve();
+    // The preceding cancellation normally leaves only the two reserves in this window.
+    let remaining: f64 = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT extract(epoch FROM window_end-clock_timestamp())::float8
+             FROM control.quota_windows WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .unwrap()
+            .get(0)
+    });
+    let excess = remaining - (finalize + tail).as_secs_f64();
+    if excess > 0.0 {
+        tokio::time::sleep(Duration::from_secs_f64(excess)).await;
+    }
+    let (http, reply) = tokio::time::timeout(
+        Duration::from_secs(9),
+        recall_call(wire.address, Some(wire.bearer), wire.args()),
+    )
+    .await
+    .expect("MCP answered within the fixture watchdog");
+    assert_eq!(http, 200, "{reply}");
+    assert_eq!(assert_recall_budget_fallback(&reply), fused);
+    let calls = scorer.entries.lock().unwrap().len();
+    assert_eq!(calls, 0, "no optional budget at reservation");
+    let (row, counts) = tokio::task::block_in_place(|| {
+        let row = handle
+            .admin
+            .query_one(
+                "SELECT request_id, extract(epoch FROM expires_at-created_at)::float8,
+                    status, finished_at<expires_at
+             FROM control.usage_reservations WHERE tenant_id=$1 AND operation='recall.search'
+             ORDER BY created_at OFFSET 2",
+                &[&handle.tenant_id],
+            )
+            .expect("exactly one additional recall reservation");
+        (row, read_window_counts(handle))
+    });
+    let request: Uuid = row.get(0);
+    let valid_for: f64 = row.get(1);
+    let status: String = row.get(2);
+    let before_expiry: Option<bool> = row.get(3);
+    println!(
+        "#297 short-exhausted: request={request} valid_for={valid_for}s calls={calls} \
+         settlement={status} before_expiry={before_expiry:?} counts={counts:?} reply={reply}"
+    );
+    assert!(finalize.as_secs_f64() < valid_for && valid_for < (finalize + tail).as_secs_f64());
+    assert_eq!(status, "CONSUMED");
+    assert_eq!(before_expiry, Some(true));
+    assert_eq!(counts, (0, 3));
+}
+
+fn assert_short_rerank_drop(started: Instant, entry: &RecallBudgetEntry, outer: Duration) {
+    // With a window cap, the guard subtracts the reservation round trip exactly.
+    // Reservation starts between request start and scorer entry.
+    let tail = recall_tail_reserve();
+    let optional = outer - tail;
+    let earliest = started + optional;
+    let latest = entry.entered + optional;
+    let dropped = *entry.dropped.get().expect("scorer dropped before reply");
+    let waited = dropped.duration_since(entry.entered);
+    let minimum = earliest.duration_since(entry.entered);
+    println!(
+        "#297 short-stalled: request={} tail={tail:?} waited={waited:?} \
+         bounds={minimum:?}..={optional:?}",
+        entry.request_id
+    );
+    assert!(entry.entered < earliest && latest < started + outer);
+    assert!(
+        (earliest..=latest).contains(&dropped),
+        "scorer cancelled outside the reserved interval"
+    );
+}
+
 async fn observe_recall_rerank_budget(
     handle: &mut Handle,
     wire: &RecallProjectWire<'_>,
@@ -7779,6 +7881,9 @@ async fn observe_recall_rerank_budget(
             "{case}"
         );
         assert!(scorer_to_reply < Duration::from_secs(4), "{case}");
+        if case == "short-stalled" {
+            assert_short_rerank_drop(started, &entry, Duration::from_secs_f64(outer_ceiling));
+        }
     }
     assert_eq!(settled_before_expiry, Some(true), "{case}");
     assert_eq!(reserved, 0, "{case}");
