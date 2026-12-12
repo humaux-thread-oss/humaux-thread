@@ -365,6 +365,12 @@ pub async fn handover_subscription_in_txn(
     plan: Uuid,
     free: Uuid,
 ) -> Result<bool, ErrorCode> {
+    if old_state == SubscriptionState::CancelAtPeriodEnd {
+        return apply_subscription_in_txn(
+            txn, tenant, event, new, plan, free, SubscriptionState::Active,
+        )
+        .await;
+    }
     sqlx::query_scalar("SELECT control.billing_handover_subscription($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp())")
         .bind(tenant.0).bind(event.provider.wire()).bind(&event.event_id).bind(old_id)
         .bind(old_state.wire()).bind(&new.reference.0).bind(plan).bind(free)
