@@ -2364,6 +2364,7 @@ modules:
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
 - `adapters::tests::request_guard`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
 - `gateway::bootstrap`
@@ -6785,6 +6786,7 @@ modules:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
