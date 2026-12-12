@@ -970,6 +970,16 @@ fn g_m15_2_decide_accept_never_applies_and_payload_cas() {
             )),
             Ok(CandidateState::Accepted)
         );
+        {
+            let mut client = h.gateway_client().expect("synthetic fault gateway login");
+            let mut txn = session(&mut client, &a, h.workspace_id);
+            txn.query_one(
+                "UPDATE private.memory_records SET status='revoked' WHERE tenant_id=$1 AND memory_id=$2 RETURNING memory_id",
+                &[&h.tenant_id, &target],
+            )
+            .expect("inject formal status change for exactly one synthetic target");
+            txn.commit().expect("commit synthetic status fault");
+        }
         let after = snapshot(&h, &a, id);
         assert_eq!(
             (&after[0], &after[2..]),
