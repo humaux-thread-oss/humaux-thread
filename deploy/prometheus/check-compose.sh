@@ -14,7 +14,7 @@
 #     HUMAUX_TEST_{PROMETHEUS,ALERTMANAGER,OTELCOL}_VERSION, or HUMAUX_TEST_PROMTOOL_VERSION !=
 #     HUMAUX_TEST_PROMETHEUS_VERSION (rules are tested on the version that is deployed);
 #   - any `0.0.0.0`; a Prometheus or Alertmanager command without `--web.listen-address=127.0.0.1:`;
-#     an Alertmanager command without an empty `--cluster.listen-address=`;
+#     an Alertmanager command without an empty `--cluster.listen-address=` or exactly one `--data.retention=192h`;
 #   - any of --web.enable-remote-write-receiver, --web.enable-otlp-receiver, --web.enable-admin-api,
 #     --web.enable-lifecycle (an unauthenticated write path could mute INV-1 or BackupFailure);
 #   - an otel-collector.yml listener (`endpoint:` of a receiver protocol, `host:` of the telemetry
@@ -88,6 +88,10 @@ for name, svc in sorted(d.get("services", {}).items()):
         fails.append("%s: no --web.listen-address=127.0.0.1:<port>" % name)
     if repo == "prom/alertmanager" and "--cluster.listen-address=" not in cmd:
         fails.append("%s: no empty --cluster.listen-address= (gossip would bind 0.0.0.0:9094)" % name)
+    if repo == "prom/alertmanager":
+        retention = [arg for arg in cmd if arg.split("=", 1)[0] == "--data.retention"]
+        if retention != ["--data.retention=192h"]:
+            fails.append("%s: expected exactly one --data.retention=192h for the 168h weekly route; found %r" % (name, retention))
 for repo in pins:
     if not any(svc.get("image", "").startswith(repo + ":") for svc in d.get("services", {}).values()):
         fails.append("pinned observability image %s is the image of no service" % repo)
