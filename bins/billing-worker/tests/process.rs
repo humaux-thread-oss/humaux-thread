@@ -39,7 +39,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use uuid::Uuid;
 struct Fixture;
@@ -569,12 +569,14 @@ enum HandoverScenario {
     Recovered,
     LostResponse,
     Unknown,
+    ConfirmReadbackTimeout,
 }
 
 struct HandoverProvider {
     subscriptions: BTreeMap<String, Value>,
     requests: Vec<(&'static str, String)>,
     scenario: HandoverScenario,
+    cancel_failed_at: Option<Instant>,
     final_b: Option<Value>,
     order: Option<Arc<HandoverOrder>>,
 }
@@ -598,7 +600,7 @@ async fn handover_get(
         .get("subscription_id")
         .filter(|_| query.len() == 1)
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let (object, hold) = {
+    let (object, hold, hang_readback) = {
         let mut provider = provider.lock().unwrap();
         let first = provider.requests.is_empty();
         provider.requests.push(("GET", reference.clone()));
@@ -619,8 +621,15 @@ async fn handover_get(
             .get(reference)
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)?;
-        (object, order.filter(|_| first && reference == HANDOVER_B))
+        (
+            object,
+            order.filter(|_| first && reference == HANDOVER_B),
+            reference == HANDOVER_A && provider.cancel_failed_at.is_some(),
+        )
     };
+    if hang_readback {
+        return std::future::pending().await;
+    }
     if let Some(order) = hold {
         order.first_arrived.notify_one();
         order.release_first.notified().await;
@@ -652,6 +661,10 @@ async fn handover_cancel(
             return Err(StatusCode::CONFLICT);
         }
         if scenario == HandoverScenario::Unknown {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if scenario == HandoverScenario::ConfirmReadbackTimeout {
+            provider.cancel_failed_at = Some(Instant::now());
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         subscription["status"] = json!("canceled");
@@ -838,6 +851,8 @@ fn check_handover_scenario(
     );
     assert_eq!(before.charges, json!([]));
     let before_effects = effects(&mut h);
+    let readback_timeout = scenario == HandoverScenario::ConfirmReadbackTimeout;
+    let before_ledger = readback_timeout.then(|| handover_ledger(&mut h));
 
     deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
 
@@ -848,26 +863,66 @@ fn check_handover_scenario(
     };
     let mut remote_a = a;
     remote_a["status"] = json!(remote_status);
-    if scenario == HandoverScenario::LostResponse {
+    if scenario == HandoverScenario::LostResponse || readback_timeout {
         h.config.budget.provider = Duration::from_secs(2);
     }
     let remote = Arc::new(Mutex::new(HandoverProvider {
         subscriptions: [(HANDOVER_A.into(), remote_a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
         scenario,
+        cancel_failed_at: None,
         final_b: None,
         order: None,
     }));
     let (provider, server) = handover_server(&h, remote.clone());
     let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
-    let result = run(&h);
+    let watchdog = Duration::from_secs(8);
+    let started_at = Instant::now();
+    let result = if readback_timeout {
+        h.rt.block_on(async {
+            tokio::time::timeout(watchdog, process_one(&h.pool, &provider, &h.config))
+                .await
+                .expect("confirmation GET must time out at the provider cap")
+        })
+    } else {
+        run(&h)
+    };
+    let returned_at = Instant::now();
     let first = handover_readback(&mut h);
     let first_effects = effects(&mut h);
     let requests = remote.lock().unwrap().requests.clone();
     let remote_a_state = remote.lock().unwrap().subscriptions[HANDOVER_A]["status"].clone();
 
-    if scenario == HandoverScenario::Unknown {
+    if scenario == HandoverScenario::Unknown || readback_timeout {
         server.abort();
+    }
+    if let Some(before_ledger) = before_ledger {
+        let failed_at = remote.lock().unwrap().cancel_failed_at.unwrap();
+        let elapsed_after_post = returned_at.duration_since(failed_at);
+        assert!(
+            elapsed_after_post >= h.config.budget.provider
+                && returned_at.duration_since(started_at) < watchdog,
+            "{gate}: processor must hit the readback cap before the attempt watchdog, waited {elapsed_after_post:?} after POST 503"
+        );
+        let inbox: Value = h.admin.query_one(
+            "SELECT jsonb_build_array(status,error_class,processed_at) FROM control.billing_inbox
+             WHERE provider='creem' AND event_id=$1",
+            &[&HANDOVER_EVENT],
+        ).unwrap().get(0);
+        let ledger = handover_ledger(&mut h);
+        assert_eq!(
+            (result, inbox, first_effects == before_effects, &ledger),
+            (
+                Err(ErrorCode::DependencyUnavailable),
+                json!(["RECEIVED", null, null]),
+                true,
+                &before_ledger
+            ),
+            "{gate}: retryable, no settlement, no changes to subscriptions/events/grants/snapshot or ledger; HTTP {requests:?}"
+        );
+    }
+
+    if scenario == HandoverScenario::Unknown || readback_timeout {
         assert_eq!(
             result,
             Err(ErrorCode::DependencyUnavailable),
@@ -1069,6 +1124,19 @@ fn m04_c2b_confirmation_unknown_cancel() {
     });
 }
 
+#[test]
+fn m04_c2b_confirmation_readback_timeout() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_confirmation_readback_timeout), |h| {
+        check_handover_scenario(
+            h,
+            "confirmation GET A timeout",
+            "past_due",
+            "PAST_DUE",
+            HandoverScenario::ConfirmReadbackTimeout,
+        );
+    });
+}
+
 fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
     let a_plan = h.config.plans["prod_fixture"];
     let b_plan = h.config.plans["prod_successor"];
@@ -1130,6 +1198,7 @@ fn m04_c2b_different_b_serializes_handover() {
                 .into(),
                 requests: Vec::new(),
                 scenario: HandoverScenario::Standard,
+                cancel_failed_at: None,
                 final_b: None,
                 order: Some(order.clone()),
             }));
@@ -1204,6 +1273,7 @@ fn check_final_b(mut h: Handle, field: &str, changed: Value) {
         subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
         scenario: HandoverScenario::Standard,
+        cancel_failed_at: None,
         final_b: Some(final_b),
         order: None,
     }));
@@ -1296,6 +1366,7 @@ fn process_initial_b(h: &mut Handle, a: Value, b: Value, gate: &str) -> Handover
         subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
         scenario: HandoverScenario::Standard,
+        cancel_failed_at: None,
         final_b: None,
         order: None,
     }));
@@ -1493,6 +1564,7 @@ fn check_handover_recompute_rollback(mut h: Handle, retryable: bool) {
         subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
         scenario: HandoverScenario::Standard,
+        cancel_failed_at: None,
         final_b: None,
         order: None,
     }));
@@ -1609,6 +1681,7 @@ fn m04_c2b_replay_keeps_successor_source() {
                 subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
                 requests: Vec::new(),
                 scenario: HandoverScenario::Standard,
+                cancel_failed_at: None,
                 final_b: None,
                 order: None,
             }));
