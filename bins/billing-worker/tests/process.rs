@@ -1193,6 +1193,57 @@ fn m04_c2b_different_b_serializes_handover() {
     );
 }
 
+use humaux_application::billing::{
+    BillingProvider, CheckoutRequest, CheckoutSession, ExternalCustomerRef,
+    ExternalSubscriptionRef, PortalSession, ProviderSubscription, VerifiedBillingEvent,
+};
+
+struct StaleFinalB(CreemClient, Mutex<Option<ProviderSubscription>>);
+
+#[async_trait::async_trait]
+impl BillingProvider for StaleFinalB {
+    async fn create_checkout(
+        &self,
+        request: CheckoutRequest,
+    ) -> Result<CheckoutSession, ErrorCode> {
+        self.0.create_checkout(request).await
+    }
+
+    async fn create_portal(
+        &self,
+        customer: &ExternalCustomerRef,
+    ) -> Result<PortalSession, ErrorCode> {
+        self.0.create_portal(customer).await
+    }
+
+    async fn fetch_subscription(
+        &self,
+        reference: &ExternalSubscriptionRef,
+    ) -> Result<ProviderSubscription, ErrorCode> {
+        let current = self.0.fetch_subscription(reference).await?;
+        if reference.0 == HANDOVER_B {
+            let mut first = self.1.lock().unwrap();
+            return Ok(first.get_or_insert(current).clone());
+        }
+        Ok(current)
+    }
+
+    async fn cancel_subscription_now(
+        &self,
+        reference: &ExternalSubscriptionRef,
+    ) -> Result<ProviderSubscription, ErrorCode> {
+        self.0.cancel_subscription_now(reference).await
+    }
+
+    async fn verify_webhook(
+        &self,
+        headers: &[(&str, &str)],
+        raw_body: &[u8],
+    ) -> Result<VerifiedBillingEvent, ErrorCode> {
+        self.0.verify_webhook(headers, raw_body).await
+    }
+}
+
 fn check_final_b(mut h: Handle, field: &str, changed: Value) {
     let (a, b) = seed_handover(&mut h, "final-B", "past_due");
     let before = handover_readback(&mut h);
@@ -1208,6 +1259,7 @@ fn check_final_b(mut h: Handle, field: &str, changed: Value) {
         order: None,
     }));
     let (provider, server) = handover_server(&h, remote.clone());
+    let provider = StaleFinalB(provider, Mutex::new(None));
     let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
     let result = run(&h);
     let first = handover_readback(&mut h);
