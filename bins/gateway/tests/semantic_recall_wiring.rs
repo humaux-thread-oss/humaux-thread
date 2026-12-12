@@ -2683,6 +2683,62 @@ fn hybrid_recall_returns_a_lexical_only_memory_only_with_the_sparse_leg_on() {
     });
 }
 
+/// With sparse configured and readiness intact, the tenant text policy selects whether the real BM25 leg runs.
+/// `SkippedByPolicy` is an internal branch decision; the current public lane encoding remains `not_required`.
+#[test]
+fn sparse_ready_recall_runs_bm25_only_when_text_policy_allows_it() {
+    run_db_fixture::<Fixture, _>("semantic_recall_wiring_sparse_policy", |mut handle| {
+        handle.assert_gateway_login();
+        let env = HybridEnv::seed(&mut handle, "sparse_policy");
+        let target = env.memories[4].to_string();
+        let nearest = [env.memories[0].to_string(), env.memories[1].to_string()];
+
+        let allowed = env
+            .recall_under(&handle, Shape::Real, Some(true), None, &[], None)
+            .expect("allowed sparse recall");
+        assert_eq!(returned_ids(&allowed), [target, nearest[0].clone()]);
+        assert_eq!(allowed["completeness"]["lanes"]["sparse"], "ok");
+        assert_eq!(
+            env.sparse_bodies.lock().unwrap().len(),
+            1,
+            "real BM25 request"
+        );
+
+        env.sparse_bodies.lock().unwrap().clear();
+        let restricted = env
+            .recall_under(
+                &handle,
+                Shape::Real,
+                Some(true),
+                None,
+                &[],
+                Some(text_processing_forbidden),
+            )
+            .expect("policy-skipped sparse recall still answers densely");
+        env.teardown(&handle);
+
+        assert_eq!(
+            returned_ids(&restricted),
+            nearest,
+            "dense answer is intact: {restricted}"
+        );
+        assert_eq!(restricted["completeness"]["lanes"]["dense"], "ok");
+        assert_eq!(
+            restricted["completeness"]["lanes"]["sparse"],
+            "not_required"
+        );
+        assert_eq!(
+            restricted["provenance"]["profile"]["lanes"],
+            serde_json::json!(["dense"])
+        );
+        assert!(!has_degradation(&restricted, "SPARSE_LANE_UNAVAILABLE"));
+        assert!(
+            env.sparse_bodies.lock().unwrap().is_empty(),
+            "policy skip sends no BM25 request"
+        );
+    });
+}
+
 #[test]
 fn grouped_hybrid_recall_reaches_qdrant_with_gateway_read_only_permit() {
     run_db_fixture::<Fixture, _>("semantic_recall_wiring_grouped_hybrid", |mut handle| {
