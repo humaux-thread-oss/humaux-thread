@@ -363,6 +363,8 @@ pub enum DerivedWorkOutcome {
     /// `next_retry_at` pushed out by [`retry_backoff_seconds`] so the release is a backoff and
     /// not a spin.
     Retry,
+    /// The owner must replace a rejected credential before another claim.
+    WaitingKey,
     /// Retry budget exhausted; park the row so the loop stops spending on it.
     Dead,
 }
@@ -372,6 +374,7 @@ impl DerivedWorkOutcome {
         match self {
             Self::Done => "DONE",
             Self::Retry => "PENDING",
+            Self::WaitingKey => "WAITING_KEY",
             Self::Dead => "DEAD",
         }
     }
@@ -809,6 +812,7 @@ impl ConsolidationJobPort for ConsolidationDbPool {
         let outcome = match outcome {
             JobOutcome::Done => DerivedWorkOutcome::Done,
             JobOutcome::Retry => DerivedWorkOutcome::Retry,
+            JobOutcome::WaitingKey => DerivedWorkOutcome::WaitingKey,
             JobOutcome::Dead => DerivedWorkOutcome::Dead,
         };
         Ok(settle_derived_consolidation(self, lease, outcome, seconds).await?)

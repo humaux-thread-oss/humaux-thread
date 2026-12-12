@@ -42,7 +42,7 @@
 //! visible SKIP and return — same fixture shape as `tests/run_once_e2e.rs`.
 
 use humaux_adapters::consolidate_repo::PublishOutcome;
-use humaux_adapters::consolidate_repo::build_rollup;
+use humaux_adapters::consolidate_repo::{build_rollup, resolve_consolidate_binding};
 use humaux_adapters::jobs::{self, DerivedJobType};
 use humaux_adapters::postgres::ConsolidationDbPool;
 use humaux_application::consolidate::{
@@ -50,6 +50,7 @@ use humaux_application::consolidate::{
     ProviderTraceRef, ReasoningRouteBindingId, ReasoningRouteBindingVersion,
     SealedPrivateReasoningRequest,
 };
+use humaux_application::consolidation_execution::ConsolidationDispatchRoute;
 use humaux_consolidation_worker::{DispatchConfig, dispatch_pass, run_once_bound};
 use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::reaped::SpawnReaped;
@@ -527,13 +528,41 @@ fn job_ids(handle: &mut Handle, tenant: usize) -> Vec<Uuid> {
 
 #[test]
 fn g_m15_6_consolidation_without_budget_never_dispatches() {
+    assert_consolidation_skip(
+        "g_m15_6_consolidation_without_budget_never_dispatches",
+        false,
+    );
+}
+
+#[test]
+fn g_m15_6_consolidation_disabled_after_enqueue_never_dispatches() {
+    assert_consolidation_skip(
+        "g_m15_6_consolidation_disabled_after_enqueue_never_dispatches",
+        true,
+    );
+}
+
+fn assert_consolidation_skip(name: &str, disabled: bool) {
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let name = "g_m15_6_consolidation_without_budget_never_dispatches";
     run_db_fixture::<DispatchFixture, _>(name, |mut handle| {
         let tenant = handle.tenants[0].tenant_id;
-        set_budget(&mut handle.admin, tenant, handle.user_id, None).expect("unset owner budget");
+        if !disabled {
+            set_budget(&mut handle.admin, tenant, handle.user_id, None)
+                .expect("unset owner budget");
+        }
         seed_memory(&mut handle, 0);
         let job = job_ids(&mut handle, 0)[0];
+        if disabled {
+            let changed = handle
+                .admin
+                .execute(
+                    "UPDATE control.memory_automation_policies SET auto_consolidate_enabled = false \
+                     WHERE tenant_id = $1 AND user_id = $2 AND max_byok_tokens_per_period > 0",
+                    &[&tenant, &handle.user_id],
+                )
+                .expect("disable consolidation after the funded job was queued");
+            assert_eq!(changed, 1);
+        }
         let port = FakePort {
             calls: AtomicUsize::new(0),
         };
@@ -545,7 +574,7 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
                 |_tenant, _run| PortRef(&port),
                 &config,
             ))
-            .expect("dispatch without budget");
+            .expect("dispatch with owner policy");
         let row = handle
             .admin
             .query_one(
@@ -559,16 +588,14 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
              FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
                 &[&tenant, &job],
             )
-            .expect("no-budget dispatch receipt");
+            .expect("policy skip dispatch receipt");
         let state: String = row.get(0);
         let writes: Vec<i64> = row.get(1);
         let calls = port.calls.load(Ordering::SeqCst);
-        println!(
-            "G-M15-6 consolidation without budget: calls={calls} writes={writes:?} job={state}"
-        );
+        println!("G-M15-6 {name}: calls={calls} writes={writes:?} job={state}");
         assert_eq!(
             calls, 0,
-            "G-M15-6: consolidation inference called with no user budget"
+            "G-M15-6: unexpected consolidation inference in {name}"
         );
         assert_eq!(
             writes, [0; 6],
@@ -579,6 +606,19 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
             (skipped.claimed, skipped.published, skipped.last_error),
             (1, 0, None)
         );
+        let decision = handle
+            .rt
+            .block_on(resolve_consolidate_binding(
+                &handle.consolidation,
+                tenant,
+                handle.tenants[0].reasoning_domain_id,
+            ))
+            .expect("resolve the same owner policy");
+        assert!(matches!(
+            (disabled, decision),
+            (true, ConsolidationDispatchRoute::SkipDisabled)
+                | (false, ConsolidationDispatchRoute::SkipBudget)
+        ));
 
         seed_memory(&mut handle, 1);
         let funded = handle
@@ -593,6 +633,75 @@ fn g_m15_6_consolidation_without_budget_never_dispatches() {
         assert_eq!(port.calls.load(Ordering::SeqCst), 1);
         assert_eq!(rollup_count(&mut handle, 1), 1);
     });
+}
+
+#[test]
+fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
+    struct RejectedKey<'a>(&'a AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl PrivateReasoningPort for RejectedKey<'_> {
+        async fn infer(
+            &self,
+            _req: SealedPrivateReasoningRequest,
+        ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(PrivateReasoningError::classified("WAITING_KEY"))
+        }
+    }
+
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "g_m15_6_consolidation_waits_for_key_even_on_last_attempt",
+        |mut handle| {
+            seed_memory(&mut handle, 0);
+            let job = job_ids(&mut handle, 0)[0];
+            let calls = AtomicUsize::new(0);
+            let mut cfg = config("m15-key-rejected", 60.0);
+            cfg.max_attempts = 1;
+            let pass = || {
+                handle.rt.block_on(dispatch_pass(
+                    &handle.consolidation,
+                    |_tenant, _run| RejectedKey(&calls),
+                    &cfg,
+                ))
+            };
+            let report = pass().expect("dispatch with rejected key");
+            let next = pass().expect("dispatch again before key replacement");
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT status, attempt, lease_owner IS NULL AND lease_expires_at IS NULL \
+                 FROM ops.jobs WHERE job_id = $1 AND tenant_id = $2",
+                    &[&job, &handle.tenants[0].tenant_id],
+                )
+                .expect("read consolidation job");
+            let status: String = row.get(0);
+            let attempt: i32 = row.get(1);
+            let released: bool = row.get(2);
+            eprintln!(
+                "G-M15-6 rejected key: {status} attempt={attempt} released={released} {report:?}"
+            );
+            assert_eq!(status, "WAITING_KEY");
+            assert_eq!((attempt, released), (1, true));
+            assert_eq!(
+                (
+                    report.claimed,
+                    report.deferred,
+                    report.dead,
+                    report.lost_lease
+                ),
+                (1, 0, 0, 0)
+            );
+            assert_eq!(
+                report.last_error.map(|code| code.as_str()),
+                Some("WAITING_KEY")
+            );
+            assert_eq!(next.claimed, 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(rollup_count(&mut handle, 0), 0);
+        },
+    );
 }
 
 /// (1) One worker pass, no tenant id anywhere in its inputs, completes work written to BOTH
