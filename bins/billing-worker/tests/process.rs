@@ -572,6 +572,7 @@ enum HandoverScenario {
     DisconnectedResponse,
     Unknown,
     ConfirmReadbackTimeout,
+    TerminalReplay,
 }
 
 struct HandoverProvider {
@@ -624,9 +625,12 @@ async fn handover_get(
     let (object, hold, hang_readback) = {
         let mut provider = provider.lock().unwrap();
         let first = provider.requests.is_empty();
-        let method = if provider.scenario == HandoverScenario::DisconnectedResponse
-            && reference == HANDOVER_A
-            && provider.subscriptions[HANDOVER_A]["status"] == "canceled"
+        let terminal_a = provider.subscriptions[HANDOVER_A]["status"] == "canceled";
+        let method = if matches!(
+            provider.scenario,
+            HandoverScenario::DisconnectedResponse | HandoverScenario::TerminalReplay
+        ) && reference == HANDOVER_A
+            && terminal_a
         {
             "GET canceled"
         } else {
@@ -634,7 +638,7 @@ async fn handover_get(
         };
         provider.requests.push((method, reference.clone()));
         if reference == HANDOVER_B
-            && provider.subscriptions[HANDOVER_A]["status"] == "canceled"
+            && terminal_a
             && let Some(changed) = provider.final_b.take()
         {
             return Ok(Json(changed));
@@ -650,9 +654,16 @@ async fn handover_get(
             .get(reference)
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)?;
+        let hold = match provider.scenario {
+            HandoverScenario::TerminalReplay if reference == HANDOVER_B && terminal_a => {
+                provider.order.take()
+            }
+            HandoverScenario::TerminalReplay => None,
+            _ => order.filter(|_| first && reference == HANDOVER_B),
+        };
         (
             object,
-            order.filter(|_| first && reference == HANDOVER_B),
+            hold,
             reference == HANDOVER_A && provider.cancel_failed_at.is_some(),
         )
     };
@@ -1244,6 +1255,154 @@ fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
     assert_eq!(
         after.charges,
         json!([["txn_successor", "CHARGE", 1210, "USD"]])
+    );
+}
+
+#[test]
+fn m04_c2b_terminal_confirmation_interrupted_replay() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_terminal_confirmation_interrupted_replay),
+        |mut h| {
+            let gate = "terminal confirmation interrupted replay";
+            let (mut a, mut b) = seed_handover(&mut h, gate, "past_due");
+            a["customer"] = json!("cust_terminal_replay");
+            b["customer"] = a["customer"].clone();
+            let before = handover_readback(&mut h);
+            let before_effects = effects(&mut h);
+            let before_ledger = handover_ledger(&mut h);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let inbox_sql = "SELECT to_jsonb(i) FROM control.billing_inbox i
+                             WHERE provider='creem' AND event_id=$1";
+            let inbox_before: Value = h
+                .admin
+                .query_one(inbox_sql, &[&HANDOVER_EVENT])
+                .unwrap()
+                .get(0);
+            assert_eq!(inbox_before["status"], "RECEIVED");
+            assert_eq!(inbox_before["processed_at"], Value::Null);
+            assert_eq!(inbox_before["error_class"], Value::Null);
+
+            let order = Arc::new(HandoverOrder::default());
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::TerminalReplay,
+                cancel_failed_at: None,
+                final_b: None,
+                order: Some(order.clone()),
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let event_lock = format!("billing-event:creem:{HANDOVER_EVENT}");
+            let mut expected: Vec<(&str, String)> = vec![
+                ("GET", HANDOVER_B.into()),
+                ("GET", HANDOVER_A.into()),
+                ("POST", HANDOVER_A.into()),
+                ("GET", HANDOVER_B.into()),
+            ];
+            h.rt.block_on(async {
+                let attempt = process_one(&h.pool, &provider, &h.config);
+                tokio::pin!(attempt);
+                tokio::select! {
+                    biased;
+                    result = &mut attempt => panic!("{gate}: completed before final B barrier: {result:?}"),
+                    arrived = tokio::time::timeout(Duration::from_secs(10), order.first_arrived.notified()) => {
+                        arrived.expect("final B must arrive after terminal confirmation");
+                        {
+                            let remote = remote.lock().unwrap();
+                            assert_eq!(remote.requests, expected, "{gate}: one POST before final B");
+                            assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "canceled");
+                        }
+                        let acquired: bool = tokio::task::block_in_place(|| h.admin.query_one(
+                            "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))", &[&event_lock],
+                        ).unwrap().get(0));
+                        assert!(!acquired, "{gate}: processor still holds its transaction lock");
+                    }
+                }
+                // Dropping the paused invocation also drops its live SQL transaction.
+            });
+            order.release_first.notify_one();
+
+            let mut observer = h.admin.transaction().unwrap();
+            observer
+                .batch_execute("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='6s'")
+                .unwrap();
+            observer
+                .query_one(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                    &[&event_lock],
+                )
+                .expect("processor transaction must release the event lock after cancellation");
+            observer.rollback().unwrap();
+            let inbox_after: Value = h
+                .admin
+                .query_one(inbox_sql, &[&HANDOVER_EVENT])
+                .unwrap()
+                .get(0);
+            assert_eq!(
+                inbox_after, inbox_before,
+                "{gate}: same event remains naturally retryable"
+            );
+            assert_eq!(
+                effects(&mut h),
+                before_effects,
+                "{gate}: zero local business effects"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                before_ledger,
+                "{gate}: zero ledger effects"
+            );
+
+            let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+            assert_eq!(
+                run(&h),
+                Ok(true),
+                "{gate}: fresh invocation reclaims original event"
+            );
+            expected.extend([
+                ("GET", HANDOVER_B.into()),
+                ("GET canceled", HANDOVER_A.into()),
+                ("GET", HANDOVER_B.into()),
+            ]);
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                expected,
+                "{gate}: fresh terminal A read must skip a second cancellation POST",
+            );
+            assert_past_due_handover(&mut h, &before);
+            let settled: Value = h
+                .admin
+                .query_one(inbox_sql, &[&HANDOVER_EVENT])
+                .unwrap()
+                .get(0);
+            assert!(
+                !settled["processed_at"].is_null(),
+                "{gate}: durable settlement"
+            );
+            let committed_effects = effects(&mut h);
+            let committed_ledger = handover_ledger(&mut h);
+            assert_eq!(
+                run(&h),
+                Ok(false),
+                "{gate}: settled delivery is not reclaimed"
+            );
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                expected,
+                "{gate}: no replay calls"
+            );
+            assert_eq!(
+                effects(&mut h),
+                committed_effects,
+                "{gate}: no replay effects"
+            );
+            assert_eq!(
+                handover_ledger(&mut h),
+                committed_ledger,
+                "{gate}: no replay ledger writes"
+            );
+            server.abort();
+        },
     );
 }
 
