@@ -6868,6 +6868,22 @@ written by:
 executed by:
 - (no process): `billing-worker::tests::process`
 
+### `control.billing_fixture_recompute_fault`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
+
+### `control.billing_fixture_recompute_hit`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
+
 ### `control.billing_handover_subscription`
 read by:
 
@@ -16697,6 +16713,7 @@ executed by:
 - `adapters::tests::support::operation_receipt_fixture`
 - `adapters::tests::visible_index_count`
 - `billing-worker::tests::process`
+- `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -17144,6 +17161,9 @@ executed by:
 ### `subprocess(rustc)`
 - `xtask::architecture_check`
 
+### `subprocess(semantic_recall_wiring)`
+- `gateway::tests::semantic_recall_wiring`
+
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
 - `maintenance::tests::spike`
@@ -17181,7 +17201,7 @@ executed by:
 ## Cargo dependencies
 
 ### humaux-adapters → `tokio` (normal)
-why: process-local bounded lease cache synchronization
+why: lease cache synchronization and billing transaction deadlines
 
 modules naming it:
 - `adapters::audited_read_quota`
@@ -20652,6 +20672,7 @@ why: object-safe provider port implementation (§71.2)
 modules naming it:
 - `billing-worker::creem`
 - `billing-worker::creem_egress`
+- `billing-worker::tests::process`
 - `billing-worker::tests::support::fixture_credential`
 - `tests`
 
