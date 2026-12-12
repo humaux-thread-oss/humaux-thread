@@ -1291,6 +1291,159 @@ fn handover_ledger(h: &mut Handle) -> Value {
         .get(0)
 }
 
+fn process_initial_b(h: &mut Handle, a: Value, b: Value, gate: &str) -> HandoverReadback {
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::Standard,
+        final_b: None,
+        order: None,
+    }));
+    let (provider, server) = handover_server(h, remote.clone());
+    let result = h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    server.abort();
+    let remote = remote.lock().unwrap();
+    assert_eq!(
+        remote.requests,
+        [("GET", HANDOVER_B.into())],
+        "{gate}: initial B fetch must not lead to any GET or POST for A"
+    );
+    assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "past_due");
+    assert_eq!(result, Ok(true), "{gate}: claim and settle");
+    let settled: bool = h.admin.query_one(
+        "SELECT processed_at IS NOT NULL FROM control.billing_inbox WHERE provider='creem' AND event_id=$1",
+        &[&HANDOVER_EVENT],
+    ).unwrap().get(0);
+    assert!(settled, "{gate}: durable settlement timestamp");
+    handover_readback(h)
+}
+
+#[test]
+fn m04_c2b_initial_b_invalid_product() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_initial_b_invalid_product), |mut h| {
+        let gate = "initial B unmapped product";
+        let (a, mut b) = seed_handover(&mut h, gate, "past_due");
+        b["product"]["id"] = json!("prod_unmapped");
+        let before = effects(&mut h);
+        let ledger = handover_ledger(&mut h);
+        deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+        let after = process_initial_b(&mut h, a, b, gate);
+        assert_eq!(
+            after.inbox,
+            json!(["FAILED", "NOT_FOUND"]),
+            "{gate}: terminal rejection"
+        );
+        assert_eq!(
+            effects(&mut h),
+            before,
+            "{gate}: preserve A and leave B absent"
+        );
+        assert_eq!(handover_ledger(&mut h), ledger, "{gate}: preserve ledger");
+    });
+}
+
+fn handover_predecessor_rows(h: &mut Handle) -> Value {
+    h.admin
+        .query_one(
+            "SELECT jsonb_build_array(to_jsonb(s),
+           (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e))
+              FROM control.subscription_events e WHERE e.subscription_id=s.subscription_id),
+           (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)
+              FROM control.entitlement_grants g WHERE g.tenant_id=s.tenant_id AND g.source='PLAN'
+               AND g.source_ref_id=s.subscription_id))
+         FROM control.subscriptions s
+         WHERE s.tenant_id=$1 AND s.provider='creem' AND s.provider_subscription_ref=$2",
+            &[&h.tenant, &HANDOVER_A],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn m04_c2b_initial_b_same_period_reversal() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_initial_b_same_period_reversal),
+        |mut h| {
+            let gate = "initial B same-period reversal";
+            let (a, b) = seed_handover(&mut h, gate, "past_due");
+            let a_before = handover_predecessor_rows(&mut h);
+            let b_plan = h.config.plans["prod_successor"];
+            let mut refund = successor_payload(&h, "evt_successor_refund", "txn_successor", &b);
+            refund["eventType"] = json!("refund.created");
+            refund["object"]["id"] = json!("refund_successor");
+            refund["object"]["subscription"]["id"] = json!(HANDOVER_B);
+            refund["object"]["transaction"] = refund["object"]["last_transaction"].clone();
+            insert_payload(&mut h, &refund);
+            assert_eq!(process_fetched(&h, b.clone(), None), Ok(true));
+            assert_eq!(
+                payments(&mut h),
+                json!([["refund_successor", "REFUND", 123, "USD"]])
+            );
+            let refund_ledger = handover_ledger(&mut h);
+            let seeded = handover_readback(&mut h);
+            assert_eq!(
+                seeded.subscriptions,
+                json!([
+                    [HANDOVER_A, "PAST_DUE", h.config.plans["prod_fixture"]],
+                    [HANDOVER_B, "CANCELED", b_plan]
+                ]),
+                "{gate}: durable reversal and eligible predecessor"
+            );
+
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let after = process_initial_b(&mut h, a, b, gate);
+            assert_eq!(
+                after.inbox,
+                json!(["PROCESSED", null]),
+                "{gate}: normal apply"
+            );
+            assert_eq!(
+                handover_predecessor_rows(&mut h),
+                a_before,
+                "{gate}: A row, events and PLAN grants unchanged"
+            );
+            assert_eq!(
+                after.subscriptions, seeded.subscriptions,
+                "{gate}: B stays canceled"
+            );
+            assert_eq!(
+                after.events,
+                json!([[HANDOVER_B, "CANCELED", "CANCELED", "creem", HANDOVER_EVENT]])
+            );
+            assert_eq!(
+                after.live_grants, seeded.live_grants,
+                "{gate}: keep Free grants"
+            );
+            assert_eq!(after.snapshot, free(), "{gate}: no paid projection");
+            assert_eq!(
+                after.charges,
+                json!([
+                    ["txn_successor", "CHARGE", 1210, "USD"],
+                    ["refund_successor", "REFUND", 123, "USD"]
+                ]),
+                "{gate}: normal apply retains refund and records charge"
+            );
+            let ledger = handover_ledger(&mut h);
+            assert!(
+                ledger.as_array().unwrap().contains(&refund_ledger[0]),
+                "{gate}: original reversal row retained"
+            );
+            let refund_event: Value = h.admin.query_one(
+            "SELECT jsonb_agg(jsonb_build_array(s.provider_subscription_ref,e.to_state,i.status,i.error_class))
+               FROM control.subscription_events e JOIN control.subscriptions s USING (subscription_id)
+               JOIN control.billing_inbox i ON i.provider=e.source_provider AND i.event_id=e.source_event_id
+              WHERE e.tenant_id=$1 AND e.source_provider='creem' AND e.source_event_id='evt_successor_refund'",
+            &[&h.tenant],
+        ).unwrap().get(0);
+            assert_eq!(
+                refund_event,
+                json!([[HANDOVER_B, "CANCELED", "PROCESSED", null]]),
+                "{gate}: original reversal provenance"
+            );
+        },
+    );
+}
+
 fn install_handover_recompute_fault(h: &mut Handle, retryable: bool) {
     let sqlstate = if retryable { "57014" } else { "XX000" };
     // Sequence increments survive rollback in the throwaway DB (§71.3).
