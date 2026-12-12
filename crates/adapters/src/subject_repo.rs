@@ -329,6 +329,28 @@ async fn insert_subject_in_txn(
     .map_err(db_error)
 }
 
+async fn insert_keyed_subject_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    kind: SubjectKind,
+    display_name: &str,
+    key: &SubjectKey,
+) -> Result<Option<Uuid>, ErrorCode> {
+    let subject_id = insert_subject_in_txn(txn, tenant_id, kind, display_name).await?;
+    sqlx::query_scalar(
+        "INSERT INTO private.subject_keys (tenant_id, subject_id, key_kind, key_value) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (tenant_id, key_kind, key_value) DO NOTHING RETURNING subject_id",
+    )
+    .bind(tenant_id)
+    .bind(subject_id)
+    .bind(key.kind.as_str())
+    .bind(&key.value)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)
+}
+
 /// Ensures the subject for an exact CRM key inside the caller's READ COMMITTED write transaction.
 pub async fn ensure_subject_by_key_in_txn(
     txn: &mut Txn<'_>,
@@ -341,22 +363,8 @@ pub async fn ensure_subject_by_key_in_txn(
     let tenant_id = auth.tenant_id().0;
     // dep: PostgreSQL(role_gateway) — the D2 speculative subject belongs to this savepoint.
     let mut attempt = txn.begin().await.map_err(db_error)?;
-    let claimed = async {
-        let subject_id = insert_subject_in_txn(&mut attempt, tenant_id, kind, display_name).await?;
-        sqlx::query_scalar(
-            "INSERT INTO private.subject_keys (tenant_id, subject_id, key_kind, key_value) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (tenant_id, key_kind, key_value) DO NOTHING RETURNING subject_id",
-        )
-        .bind(tenant_id)
-        .bind(subject_id)
-        .bind(key.kind.as_str())
-        .bind(&key.value)
-        .fetch_optional(&mut *attempt)
-        .await
-        .map_err(db_error)
-    }
-    .await;
+    let claimed =
+        insert_keyed_subject_in_txn(&mut attempt, tenant_id, kind, display_name, key).await;
     match claimed {
         Ok(Some(subject_id)) => {
             attempt.commit().await.map_err(db_error)?;
