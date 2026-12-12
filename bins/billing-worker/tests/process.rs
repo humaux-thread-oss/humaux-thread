@@ -105,9 +105,12 @@ fn deliver(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid) {
     deliver_for(h, id, arrival, tenant, "sub_fixture");
 }
 fn deliver_for(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid, reference: &str) {
+    deliver_for_admin(&mut h.admin, id, arrival, tenant, reference);
+}
+fn deliver_for_admin(admin: &mut Client, id: &str, arrival: &str, tenant: Uuid, reference: &str) {
     let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":reference,"status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
     // dep: PostgreSQL(owner) — authenticated ingress with provider payment facts (§71.3).
-    let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&reference,&payload]).unwrap();
+    let stored = admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&reference,&payload]).unwrap();
     assert_eq!(stored, 1);
 }
 fn process(h: &Handle, current: &str) -> bool {
@@ -196,11 +199,11 @@ async fn controlled_fetch(
 }
 
 /// The second event must hold its event key, wait on this tenant's quota and have no subscription lock.
-async fn wait_for_quota(admin: &mut Client, tenant: Uuid, second: &fake_creem::FetchOrder) {
+async fn wait_for_quota(admin: &mut Client, tenant: Uuid, second_fetches: &AtomicUsize) {
     let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
     loop {
         assert_eq!(
-            second.fetches.load(Ordering::SeqCst),
+            second_fetches.load(Ordering::SeqCst),
             0,
             "second reference fetched before quota was released"
         );
@@ -243,7 +246,7 @@ fn processor_orders_different_references_by_tenant() {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     let observe = async {
-                        wait_for_quota(&mut h.admin, tenant, &second).await;
+                        wait_for_quota(&mut h.admin, tenant, &second.fetches).await;
                         third.release_first.notify_one();
                         assert_eq!(process_one(&h.pool, &c, &h.config).await, Ok(true));
                         assert_eq!(third.fetches.load(Ordering::SeqCst), 1);
@@ -551,7 +554,10 @@ fn money_payload(h: &Handle, id: &str, kind: &str, reference: &str) -> Value {
     payload
 }
 fn insert_payload(h: &mut Handle, payload: &Value) {
-    assert_eq!(h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4)", &[&payload["id"].as_str().unwrap(),&payload["eventType"].as_str().unwrap(),&payload["object"]["id"].as_str().unwrap(),payload]).unwrap(), 1);
+    insert_payload_admin(&mut h.admin, payload);
+}
+fn insert_payload_admin(admin: &mut Client, payload: &Value) {
+    assert_eq!(admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4)", &[&payload["id"].as_str().unwrap(),&payload["eventType"].as_str().unwrap(),&payload["object"]["id"].as_str().unwrap(),payload]).unwrap(), 1);
 }
 fn payments(h: &mut Handle) -> Value {
     h.admin.query_one("SELECT coalesce(jsonb_agg(jsonb_build_array(provider_txn_ref,kind,amount_cents,currency) ORDER BY kind,provider_txn_ref),'[]'::jsonb) FROM control.billing_payments", &[]).unwrap().get(0)
@@ -569,6 +575,15 @@ struct HandoverProvider {
     subscriptions: BTreeMap<String, Value>,
     requests: Vec<(&'static str, String)>,
     scenario: HandoverScenario,
+    final_b: Option<Value>,
+    order: Option<Arc<HandoverOrder>>,
+}
+
+#[derive(Default)]
+struct HandoverOrder {
+    first_arrived: Notify,
+    release_first: Notify,
+    second_fetches: AtomicUsize,
 }
 
 async fn handover_get(
@@ -583,14 +598,34 @@ async fn handover_get(
         .get("subscription_id")
         .filter(|_| query.len() == 1)
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let mut provider = provider.lock().unwrap();
-    provider.requests.push(("GET", reference.clone()));
-    provider
-        .subscriptions
-        .get(reference)
-        .cloned()
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
+    let (object, hold) = {
+        let mut provider = provider.lock().unwrap();
+        let first = provider.requests.is_empty();
+        provider.requests.push(("GET", reference.clone()));
+        if reference == HANDOVER_B
+            && provider.subscriptions[HANDOVER_A]["status"] == "canceled"
+            && let Some(changed) = provider.final_b.take()
+        {
+            return Ok(Json(changed));
+        }
+        let order = provider.order.clone();
+        if reference == "sub_b"
+            && let Some(order) = &order
+        {
+            order.second_fetches.fetch_add(1, Ordering::SeqCst);
+        }
+        let object = provider
+            .subscriptions
+            .get(reference)
+            .cloned()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        (object, order.filter(|_| first && reference == HANDOVER_B))
+    };
+    if let Some(order) = hold {
+        order.first_arrived.notify_one();
+        order.release_first.notified().await;
+    }
+    Ok(Json(object))
 }
 
 async fn handover_cancel(
@@ -682,13 +717,7 @@ fn check_handover(h: Handle, gate: &str, a_status: &str, a_state: &str) {
     check_handover_scenario(h, gate, a_status, a_state, HandoverScenario::Standard);
 }
 
-fn check_handover_scenario(
-    mut h: Handle,
-    gate: &str,
-    a_status: &str,
-    a_state: &str,
-    scenario: HandoverScenario,
-) {
+fn seed_handover(h: &mut Handle, gate: &str, a_status: &str) -> (Value, Value) {
     let tenant = h.tenant;
     let a_plan = h.config.plans["prod_fixture"];
     let b_paid = json!({"feature.byok":true});
@@ -714,16 +743,83 @@ fn check_handover_scenario(
     };
     let a = fetched(HANDOVER_A, "prod_fixture", a_status);
     let b = fetched(HANDOVER_B, "prod_successor", "active");
-    deliver(&mut h, "evt_predecessor_active", "active", tenant);
+    deliver(h, "evt_predecessor_active", "active", tenant);
     assert_eq!(
-        process_fetched(&h, fetched(HANDOVER_A, "prod_fixture", "active"), None),
+        process_fetched(h, fetched(HANDOVER_A, "prod_fixture", "active"), None),
         Ok(true),
     );
-    assert_eq!(snapshot(&mut h), paid(), "{gate}: predecessor paid seed");
+    assert_eq!(snapshot(h), paid(), "{gate}: predecessor paid seed");
     if a_status != "active" {
-        deliver(&mut h, "evt_predecessor_update", a_status, tenant);
-        assert_eq!(process_fetched(&h, a.clone(), None), Ok(true));
+        deliver(h, "evt_predecessor_update", a_status, tenant);
+        assert_eq!(process_fetched(h, a.clone(), None), Ok(true));
     }
+    (a, b)
+}
+
+fn deliver_successor(h: &mut Handle, event: &str, txn: &str, b: &Value) {
+    let payload = successor_payload(h, event, txn, b);
+    insert_payload(h, &payload);
+}
+
+fn successor_payload(h: &Handle, event: &str, txn: &str, b: &Value) -> Value {
+    let reference = b["id"].as_str().unwrap();
+    let milliseconds = |field: &str| {
+        time::OffsetDateTime::parse(
+            b[field].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap()
+        .unix_timestamp()
+            * 1000
+    };
+    let mut payload = money_payload(h, event, "subscription.paid", reference);
+    payload["created_at"] = json!(time::OffsetDateTime::now_utc().unix_timestamp() * 1000);
+    let transaction = &mut payload["object"]["last_transaction"];
+    transaction["id"] = json!(txn);
+    transaction["subscription"] = json!(reference);
+    transaction["period_start"] = json!(milliseconds("current_period_start_date"));
+    transaction["period_end"] = json!(milliseconds("current_period_end_date"));
+    payload
+}
+
+fn handover_server(
+    h: &Handle,
+    remote: Arc<Mutex<HandoverProvider>>,
+) -> (CreemClient, tokio::task::JoinHandle<()>) {
+    let router = Router::new()
+        .route("/v1/subscriptions", get(handover_get))
+        .route(
+            "/v1/subscriptions/{reference}/cancel",
+            post(handover_cancel),
+        )
+        .with_state(remote);
+    let (base, server) = h.rt.block_on(fake_creem::serve(router));
+    let provider = CreemClient::new(
+        &base,
+        &BillingMode::parse(Some("fake"), None).unwrap(),
+        Arc::new(CreemEgress::new(
+            TenantId(h.tenant),
+            ProcessorId(Uuid::new_v4()),
+            HttpEgressConfig::default(),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+        )),
+    )
+    .unwrap();
+    (provider, server)
+}
+
+fn check_handover_scenario(
+    mut h: Handle,
+    gate: &str,
+    a_status: &str,
+    a_state: &str,
+    scenario: HandoverScenario,
+) {
+    let (a, b) = seed_handover(&mut h, gate, a_status);
+    let a_plan = h.config.plans["prod_fixture"];
+    let b_plan = h.config.plans["prod_successor"];
+    let b_paid = json!({"feature.byok":true});
     let before = handover_readback(&mut h);
     assert_eq!(before.subscriptions, json!([[HANDOVER_A, a_state, a_plan]]));
     assert_eq!(
@@ -743,14 +839,7 @@ fn check_handover_scenario(
     assert_eq!(before.charges, json!([]));
     let before_effects = effects(&mut h);
 
-    let mut payload = money_payload(&h, HANDOVER_EVENT, "subscription.paid", HANDOVER_B);
-    payload["created_at"] = json!(time::OffsetDateTime::now_utc().unix_timestamp() * 1000);
-    let transaction = &mut payload["object"]["last_transaction"];
-    transaction["id"] = json!("txn_successor");
-    transaction["subscription"] = json!(HANDOVER_B);
-    transaction["period_start"] = json!(start.unix_timestamp() * 1000);
-    transaction["period_end"] = json!(end.unix_timestamp() * 1000);
-    insert_payload(&mut h, &payload);
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
 
     let remote_status = if scenario == HandoverScenario::Recovered {
         "active"
@@ -766,27 +855,10 @@ fn check_handover_scenario(
         subscriptions: [(HANDOVER_A.into(), remote_a), (HANDOVER_B.into(), b)].into(),
         requests: Vec::new(),
         scenario,
+        final_b: None,
+        order: None,
     }));
-    let router = Router::new()
-        .route("/v1/subscriptions", get(handover_get))
-        .route(
-            "/v1/subscriptions/{reference}/cancel",
-            post(handover_cancel),
-        )
-        .with_state(remote.clone());
-    let (base, server) = h.rt.block_on(fake_creem::serve(router));
-    let provider = CreemClient::new(
-        &base,
-        &BillingMode::parse(Some("fake"), None).unwrap(),
-        Arc::new(CreemEgress::new(
-            TenantId(tenant),
-            ProcessorId(Uuid::new_v4()),
-            HttpEgressConfig::default(),
-            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
-            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
-        )),
-    )
-    .unwrap();
+    let (provider, server) = handover_server(&h, remote.clone());
     let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
     let result = run(&h);
     let first = handover_readback(&mut h);
@@ -994,6 +1066,217 @@ fn m04_c2b_confirmation_unknown_cancel() {
             "PAST_DUE",
             HandoverScenario::Unknown,
         );
+    });
+}
+
+fn assert_past_due_handover(h: &mut Handle, before: &HandoverReadback) {
+    let a_plan = h.config.plans["prod_fixture"];
+    let b_plan = h.config.plans["prod_successor"];
+    let after = handover_readback(h);
+    assert_eq!(after.inbox, json!(["PROCESSED", null]));
+    assert_eq!(
+        after.subscriptions,
+        json!([
+            [HANDOVER_A, "CANCELED", a_plan],
+            [HANDOVER_B, "ACTIVE", b_plan]
+        ])
+    );
+    assert_eq!(
+        after.events,
+        json!([
+            [HANDOVER_A, "PAST_DUE", "CANCELED", null, null],
+            [HANDOVER_B, null, "ACTIVE", "creem", HANDOVER_EVENT]
+        ])
+    );
+    assert_eq!(
+        after.live_grants,
+        json!([[HANDOVER_B, "feature.byok", true]])
+    );
+    assert_eq!(after.predecessor_grant_ids, before.predecessor_grant_ids);
+    assert_eq!(after.snapshot, json!({"feature.byok":true}));
+    assert_eq!(
+        after.charges,
+        json!([["txn_successor", "CHARGE", 1210, "USD"]])
+    );
+}
+
+#[test]
+fn m04_c2b_different_b_serializes_handover() {
+    run_db_fixture::<Fixture, _>(
+        stringify!(m04_c2b_different_b_serializes_handover),
+        |mut h| {
+            let tenant = h.tenant;
+            let (a, b) = seed_handover(&mut h, "different-B", "past_due");
+            let before = handover_readback(&mut h);
+            let other: Uuid = h.admin.query_one(
+            "INSERT INTO control.tenants(name,state) VALUES ('independent','ACTIVE') RETURNING tenant_id",
+            &[],
+        ).unwrap().get(0);
+            deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+            let mut b2 = b.clone();
+            b2["id"] = json!("sub_b");
+            let b2_payload = successor_payload(&h, "order_b", "txn_loser", &b2);
+            let mut independent = b.clone();
+            independent["id"] = json!("sub_c");
+            independent["product"]["id"] = json!("prod_fixture");
+            let order = Arc::new(HandoverOrder::default());
+            let remote = Arc::new(Mutex::new(HandoverProvider {
+                subscriptions: [
+                    (HANDOVER_A.into(), a),
+                    (HANDOVER_B.into(), b),
+                    ("sub_b".into(), b2),
+                    ("sub_c".into(), independent),
+                ]
+                .into(),
+                requests: Vec::new(),
+                scenario: HandoverScenario::Standard,
+                final_b: None,
+                order: Some(order.clone()),
+            }));
+            let (provider, server) = handover_server(&h, remote.clone());
+            let pool = &h.pool;
+            let config = &h.config;
+            let admin = &mut h.admin;
+            let results = h.rt.block_on(async {
+                let compete = async {
+                    order.first_arrived.notified().await;
+                    // Stage B2 only after B1 holds quota and has reached HTTP.
+                    tokio::task::block_in_place(|| insert_payload_admin(admin, &b2_payload));
+                    let observe = async {
+                        wait_for_quota(admin, tenant, &order.second_fetches).await;
+                        tokio::task::block_in_place(|| {
+                            deliver_for_admin(admin, "order_c", "active", other, "sub_c");
+                        });
+                        assert_eq!(process_one(pool, &provider, config).await, Ok(true));
+                        assert_eq!(
+                            remote.lock().unwrap().requests,
+                            [("GET", HANDOVER_B.into()), ("GET", "sub_c".into())],
+                            "different-B: other tenant settles while B2 has made no fetch",
+                        );
+                        order.release_first.notify_one();
+                    };
+                    tokio::join!(process_one(pool, &provider, config), observe).0
+                };
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(process_one(pool, &provider, config), compete)
+                })
+                .await
+            });
+            server.abort();
+            assert_eq!(results.unwrap(), (Ok(true), Ok(true)));
+            assert_eq!(
+                remote.lock().unwrap().requests,
+                [
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", "sub_c".into()),
+                    ("GET", HANDOVER_A.into()),
+                    ("POST", HANDOVER_A.into()),
+                    ("GET", HANDOVER_B.into()),
+                    ("GET", "sub_b".into()),
+                ],
+                "different-B: one cancel and B2 fetch only after B1 commits",
+            );
+            let outcome: Value = h.admin.query_one(
+            "SELECT jsonb_build_array(
+                (SELECT jsonb_build_array(status,error_class) FROM control.billing_inbox WHERE provider='creem' AND event_id='order_b'),
+                (SELECT jsonb_build_array(status,error_class) FROM control.billing_inbox WHERE provider='creem' AND event_id='order_c'),
+                (SELECT effective FROM control.entitlement_snapshots WHERE tenant_id=$1),
+                NOT EXISTS (SELECT 1 FROM control.subscription_events WHERE source_provider='creem' AND source_event_id='order_b'))",
+            &[&other],
+        ).unwrap().get(0);
+            assert_eq!(
+                outcome,
+                json!([["FAILED", "CONFLICT"], ["PROCESSED", null], paid(), true])
+            );
+            assert_past_due_handover(&mut h, &before);
+        },
+    );
+}
+
+fn check_final_b(mut h: Handle, field: &str, changed: Value) {
+    let (a, b) = seed_handover(&mut h, "final-B", "past_due");
+    let before = handover_readback(&mut h);
+    let before_effects = effects(&mut h);
+    deliver_successor(&mut h, HANDOVER_EVENT, "txn_successor", &b);
+    let mut final_b = b.clone();
+    final_b[field] = changed;
+    let remote = Arc::new(Mutex::new(HandoverProvider {
+        subscriptions: [(HANDOVER_A.into(), a), (HANDOVER_B.into(), b)].into(),
+        requests: Vec::new(),
+        scenario: HandoverScenario::Standard,
+        final_b: Some(final_b),
+        order: None,
+    }));
+    let (provider, server) = handover_server(&h, remote.clone());
+    let run = |h: &Handle| h.rt.block_on(process_one(&h.pool, &provider, &h.config));
+    let result = run(&h);
+    let first = handover_readback(&mut h);
+    let mut expected = vec![
+        ("GET", HANDOVER_B.into()),
+        ("GET", HANDOVER_A.into()),
+        ("POST", HANDOVER_A.into()),
+        ("GET", HANDOVER_B.into()),
+    ];
+    {
+        let remote = remote.lock().unwrap();
+        assert_eq!(
+            remote.requests, expected,
+            "final-B {field}: re-read after cancel"
+        );
+        assert!(
+            remote.final_b.is_none(),
+            "final-B {field}: delivered changed response"
+        );
+        assert_eq!(remote.subscriptions[HANDOVER_A]["status"], "canceled");
+    }
+    assert_eq!(
+        result,
+        Err(ErrorCode::DependencyUnavailable),
+        "final-B {field}: changed confirmed successor must be rejected as retryable",
+    );
+    assert_eq!(first.inbox, json!(["RECEIVED", null]));
+    assert_eq!(
+        effects(&mut h),
+        before_effects,
+        "final-B {field}: zero local effects"
+    );
+    assert_eq!(
+        first.charges, before.charges,
+        "final-B {field}: zero charge"
+    );
+    assert_eq!(run(&h), Ok(true), "final-B {field}: fresh stable retry");
+    server.abort();
+    expected.extend([
+        ("GET", HANDOVER_B.into()),
+        ("GET", HANDOVER_A.into()),
+        ("GET", HANDOVER_B.into()),
+    ]);
+    assert_eq!(
+        remote.lock().unwrap().requests,
+        expected,
+        "final-B {field}: retry without a second POST"
+    );
+    assert_past_due_handover(&mut h, &before);
+}
+
+#[test]
+fn m04_c2b_final_b_status() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_final_b_status), |h| {
+        check_final_b(h, "status", json!("past_due"));
+    });
+}
+
+#[test]
+fn m04_c2b_final_b_product() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_final_b_product), |h| {
+        check_final_b(h, "product", json!({"id":"prod_fixture"}));
+    });
+}
+
+#[test]
+fn m04_c2b_final_b_period() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_final_b_period), |h| {
+        check_final_b(h, "current_period_end_date", json!("2099-01-01T00:00:00Z"));
     });
 }
 
