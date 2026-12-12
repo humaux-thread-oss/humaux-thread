@@ -776,41 +776,45 @@ fn late_key_rejection_keeps_expired_job_reclaimable() {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(rollup_count(&mut handle, 0), 0);
 
-            let port = FakePort {
-                calls: AtomicUsize::new(0),
-            };
-            let dispatch = || {
-                handle.rt.block_on(dispatch_pass(
-                    &handle.consolidation,
-                    |_tenant, _run| PortRef(&port),
-                    &config("late-key-successor", 60.0),
-                ))
-            };
-            let successor = dispatch().expect("successor reclaims the original job");
-            let idle = dispatch().expect("dispatch after the successor completes");
-            let row = handle
-                .admin
-                .query_one(
-                    "SELECT status, attempt FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
-                    &[&tenant, &job],
-                )
-                .expect("read the same job after successful publication");
-            let status: String = row.get(0);
-            let attempt: i32 = row.get(1);
-            let rollups = rollup_count(&mut handle, 0);
-            eprintln!(
-                "Late key successor: job={job} status={status} attempt={attempt} \
-                 rollups={rollups} {successor:?}"
-            );
-            assert_eq!((status.as_str(), attempt), ("DONE", 2));
-            assert_eq!(
-                (successor.claimed, successor.published, idle.claimed),
-                (1, 1, 0)
-            );
-            assert_eq!(port.calls.load(Ordering::SeqCst), 1);
-            assert_eq!(rollups, 1);
+            assert_successor_reclaims_once(&mut handle, 0, job);
         },
     );
+}
+
+fn assert_successor_reclaims_once(handle: &mut Handle, tenant: usize, job: Uuid) {
+    let port = FakePort {
+        calls: AtomicUsize::new(0),
+    };
+    let dispatch = || {
+        handle.rt.block_on(dispatch_pass(
+            &handle.consolidation,
+            |_tenant, _run| PortRef(&port),
+            &config("late-key-successor", 60.0),
+        ))
+    };
+    let successor = dispatch().expect("successor reclaims the original job");
+    let idle = dispatch().expect("dispatch after the successor completes");
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT status, attempt FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+            &[&handle.tenants[tenant].tenant_id, &job],
+        )
+        .expect("read the same job after successful publication");
+    let status: String = row.get(0);
+    let attempt: i32 = row.get(1);
+    let rollups = rollup_count(handle, tenant);
+    eprintln!(
+        "Late key successor: job={job} status={status} attempt={attempt} \
+         rollups={rollups} {successor:?}"
+    );
+    assert_eq!((status.as_str(), attempt), ("DONE", 2));
+    assert_eq!(
+        (successor.claimed, successor.published, idle.claimed),
+        (1, 1, 0)
+    );
+    assert_eq!(port.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rollups, 1);
 }
 
 /// (1) One worker pass, no tenant id anywhere in its inputs, completes work written to BOTH
