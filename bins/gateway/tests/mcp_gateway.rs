@@ -5008,7 +5008,7 @@ fn recall_harness_with(
     tag: &str,
     probe: Option<Arc<RecallFailureProbe>>,
 ) -> RecallHarness {
-    recall_harness_with_lanes(handle, tag, probe, None)
+    recall_harness_with_lanes(handle, tag, probe, None, guard_settings())
 }
 
 fn recall_harness_with_lanes(
@@ -5016,6 +5016,7 @@ fn recall_harness_with_lanes(
     tag: &str,
     probe: Option<Arc<RecallFailureProbe>>,
     rerank: Option<humaux_application::recall_read::RerankLane>,
+    settings: GuardSettings,
 ) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
@@ -5090,7 +5091,7 @@ fn recall_harness_with_lanes(
         rerank,
     )
     .expect("trusted semantic runtime");
-    let app = recall_fixture_app(handle, runtime, probe.as_deref(), rerank_enabled)
+    let app = recall_fixture_app(handle, runtime, probe.as_deref(), rerank_enabled, settings)
         .with_semantic_recall(recall_probe_policy(semantic, probe.as_deref()));
     RecallHarness {
         transport,
@@ -5139,6 +5140,7 @@ fn recall_fixture_app(
     runtime: RuntimeDbPool,
     probe: Option<&RecallFailureProbe>,
     rerank_enabled: bool,
+    settings: GuardSettings,
 ) -> GatewayMcpApplication {
     let pool = Arc::new(runtime);
     let app_pool = probe
@@ -5160,18 +5162,11 @@ fn recall_fixture_app(
             "true".to_owned(),
         );
     }
-    let guard = probe
-        .and_then(|probe| probe.oauth_keys.as_ref())
-        .map_or_else(
-            || guard(pool.clone()),
-            |keys| {
-                Arc::new(
-                    build_gateway_guard(pool.clone(), guard_settings())
-                        .unwrap()
-                        .with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
-                )
-            },
-        );
+    let guard = build_gateway_guard(pool, settings).expect("explicit guard settings");
+    let guard = Arc::new(match probe.and_then(|probe| probe.oauth_keys.as_ref()) {
+        Some(keys) => guard.with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
+        None => guard,
+    });
     application_for_family(
         handle,
         guard,
@@ -7538,9 +7533,21 @@ fn check_recall_rerank_window(mut handle: Handle, short: bool) {
         entries: Default::default(),
     });
     let lane = humaux_application::recall_read::RerankLane::new(scorer.clone(), model);
-    let mut harness = recall_harness_with_lanes(&mut handle, "outer_budget", None, Some(lane));
+    let mut settings = guard_settings();
+    if !short {
+        // Leave room for the full local wait and the post-rerank reserve.
+        settings.handler_timeout = Duration::from_secs(7);
+    }
+    let handler_timeout = settings.handler_timeout;
+    let mut harness =
+        recall_harness_with_lanes(&mut handle, "outer_budget", None, Some(lane), settings);
     let (_, _, points) = seed_recall_project_fixture(&mut handle, |i| {
-        let claim = ["fixture alpha", "fixture bravo", "fixture charlie", "fixture delta"][i];
+        let claim = [
+            "fixture alpha",
+            "fixture bravo",
+            "fixture charlie",
+            "fixture delta",
+        ][i];
         json!({"key_claim":claim})
     });
     let runtime = handle.rt.handle().clone();
@@ -7558,12 +7565,12 @@ fn check_recall_rerank_window(mut handle: Handle, short: bool) {
             if short {
                 issue_short_recall_window(&mut handle).await;
                 let (reply, documents, status) =
-                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-immediate").await;
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-immediate", handler_timeout).await;
                 let fused = assert_recall_budget_fallback(&reply);
                 assert_eq!(status, "CONSUMED");
                 assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
                 let (reply, stalled_documents, status) =
-                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-stalled").await;
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-stalled", handler_timeout).await;
                 assert_eq!(stalled_documents, documents, "same authorized scorer input");
                 assert_ne!(
                     reply["result"]["isError"], true,
@@ -7574,7 +7581,7 @@ fn check_recall_rerank_window(mut handle: Handle, short: bool) {
                 assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 2));
             } else {
                 let (reply, _, status) =
-                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "long-stalled").await;
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "long-stalled", handler_timeout).await;
                 assert_recall_budget_fallback(&reply);
                 assert_eq!(status, "CONSUMED");
                 assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
@@ -7631,6 +7638,7 @@ async fn observe_recall_rerank_budget(
     wire: &RecallProjectWire<'_>,
     scorer: &RecallBudgetScorer,
     case: &str,
+    handler_timeout: Duration,
 ) -> (Value, Vec<String>, String) {
     use tokio::sync::oneshot::error::TryRecvError;
 
@@ -7679,8 +7687,8 @@ async fn observe_recall_rerank_budget(
     let reserved: i64 = row.get(4);
     let consumed: i64 = row.get(5);
     let settings = guard_settings();
-    let outer_ceiling = (valid_for - settings.finalize_timeout.as_secs_f64())
-        .min(settings.handler_timeout.as_secs_f64());
+    let outer_ceiling =
+        (valid_for - settings.finalize_timeout.as_secs_f64()).min(handler_timeout.as_secs_f64());
     let scorer_to_reply = returned.duration_since(entry.entered);
     println!(
         "#217 {case}: request={} valid_for={valid_for:.3}s outer_ceiling={outer_ceiling:.3}s \
@@ -7750,8 +7758,13 @@ fn recall_rerank_releases_body_transaction_before_fresh_project_attribution() {
             release: tokio::sync::Notify::new(),
         });
         let lane = humaux_application::recall_read::RerankLane::new(barrier.clone(), model);
-        let mut harness =
-            recall_harness_with_lanes(&mut handle, "reuse_r1_rerank", None, Some(lane));
+        let mut harness = recall_harness_with_lanes(
+            &mut handle,
+            "reuse_r1_rerank",
+            None,
+            Some(lane),
+            guard_settings(),
+        );
         let (projects, _, points) = seed_recall_project_fixture(&mut handle, |i| {
             let claim = [
                 "fixture alpha",
@@ -13875,7 +13888,8 @@ fn recall_customer_context_isolates_bodies_before_rerank() {
             documents: Default::default(),
         });
         let lane = humaux_application::recall_read::RerankLane::new(probe.clone(), model);
-        let mut harness = recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane));
+        let mut harness =
+            recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane), guard_settings());
         let labels = [
             "approved alpha",
             "unregistered Charlie context",
