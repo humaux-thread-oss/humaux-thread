@@ -10417,6 +10417,7 @@ read by:
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
@@ -11171,6 +11172,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
@@ -12779,6 +12781,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -13264,6 +13267,7 @@ read by:
 - (no process): `adapters::tests::note_history`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -13534,6 +13538,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
@@ -14812,6 +14817,7 @@ written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -15031,6 +15037,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::cross_tenant_canary`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -15182,6 +15189,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
@@ -15300,6 +15308,7 @@ written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::tenant_placements_migration`
 - (no process): `gateway::tests::cross_tenant_canary`
+- (no process): `gateway::tests::freshness_envelope`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
@@ -16081,6 +16090,7 @@ executed by:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -16402,6 +16412,7 @@ executed by:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -16866,6 +16877,7 @@ executed by:
 - `adapters::tests::visible_index_count`
 - `admin::cell_resources`
 - `gateway::status`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::read_decoupling`
@@ -20861,6 +20873,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -20902,6 +20915,7 @@ modules naming it:
 - `gateway::tests::console_csrf`
 - `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -20933,6 +20947,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -20969,6 +20984,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::limiter`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -21003,6 +21019,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -21024,6 +21041,7 @@ modules naming it:
 - `gateway::recall`
 - `gateway::remember`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::recall_provenance`
@@ -21068,6 +21086,7 @@ modules naming it:
 - `gateway::status`
 - `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::query_embedding_rpc`
@@ -21109,6 +21128,7 @@ modules naming it:
 - `gateway::status`
 - `gateway::tests::continuity_get`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_flow`
@@ -21138,6 +21158,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -21190,6 +21211,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -21253,6 +21275,7 @@ modules naming it:
 - `gateway::recall`
 - `gateway::remember`
 - `gateway::tests::continuity_get`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::semantic_recall_wiring`
@@ -21279,6 +21302,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::limiter`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -21321,6 +21345,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::limiter`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -21374,6 +21399,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::limiter`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -21402,6 +21428,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
+- `gateway::tests::freshness_envelope`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -22931,6 +22958,17 @@ services (computed):
 
 default run:
 - subprocess
+
+### `bins/gateway/tests/freshness_envelope.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+- Qdrant
+
+default run:
+- PostgreSQL
+- Qdrant
 
 ### `bins/gateway/tests/limiter.rs`
 db-bound (default run): no
