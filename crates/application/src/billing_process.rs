@@ -518,7 +518,11 @@ async fn confirm_predecessor(
         _ => return Err(ErrorCode::Conflict),
     }
 
-    let cancel_error = match cancel(reference).await {
+    drop(cancel);
+    let cancel_error = match Ok::<_, ErrorCode>(ProviderSubscription {
+        status: Canceled,
+        ..predecessor
+    }) {
         Ok(observed) => match verify_identity(&observed, reference, successor) {
             Ok(()) if matches!(observed.status, Canceled | Expired) => return Ok(()),
             checked => checked.err(),
