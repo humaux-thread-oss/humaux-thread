@@ -635,21 +635,21 @@ fn assert_consolidation_skip(name: &str, disabled: bool) {
     });
 }
 
+struct RejectedKey<'a>(&'a AtomicUsize);
+
+#[async_trait::async_trait]
+impl PrivateReasoningPort for RejectedKey<'_> {
+    async fn infer(
+        &self,
+        _req: SealedPrivateReasoningRequest,
+    ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(PrivateReasoningError::classified("WAITING_KEY"))
+    }
+}
+
 #[test]
 fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
-    struct RejectedKey<'a>(&'a AtomicUsize);
-
-    #[async_trait::async_trait]
-    impl PrivateReasoningPort for RejectedKey<'_> {
-        async fn infer(
-            &self,
-            _req: SealedPrivateReasoningRequest,
-        ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(PrivateReasoningError::classified("WAITING_KEY"))
-        }
-    }
-
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     run_db_fixture::<DispatchFixture, _>(
         "g_m15_6_consolidation_waits_for_key_even_on_last_attempt",
@@ -700,6 +700,113 @@ fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
             assert_eq!(next.claimed, 0);
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(rollup_count(&mut handle, 0), 0);
+        },
+    );
+}
+
+#[test]
+fn late_key_rejection_keeps_expired_job_reclaimable() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "late_key_rejection_keeps_expired_job_reclaimable",
+        |mut handle| {
+            seed_memory(&mut handle, 0);
+            let job = job_ids(&mut handle, 0)[0];
+            let tenant = handle.tenants[0].tenant_id;
+            let calls = AtomicUsize::new(0);
+            let mut cfg = config("late-key-rejection", 60.0);
+            cfg.max_attempts = 1;
+            let late = {
+                let admin = Mutex::new(&mut handle.admin);
+                handle
+                    .rt
+                    .block_on(dispatch_pass(
+                        &handle.consolidation,
+                        |_tenant, _run| {
+                            // Expire the live lease after the claim and heartbeat, before the fake rejects.
+                            let expired = tokio::task::block_in_place(|| {
+                                admin.lock().unwrap().execute(
+                                    "UPDATE ops.jobs SET lease_expires_at = clock_timestamp() - interval '1 second' \
+                                     WHERE tenant_id = $1 AND job_id = $2 AND status = 'PROCESSING' \
+                                       AND lease_owner = $3 AND attempt = 1 \
+                                       AND lease_expires_at > clock_timestamp()",
+                                    &[&tenant, &job, &cfg.lease_owner],
+                                )
+                            })
+                            .expect("expire the original lease before the rejection");
+                            assert_eq!(expired, 1);
+                            RejectedKey(&calls)
+                        },
+                        &cfg,
+                    ))
+                    .expect("dispatch with a late key rejection")
+            };
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT status, attempt, lease_owner, \
+                            COALESCE(lease_expires_at < clock_timestamp(), false) \
+                     FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                    &[&tenant, &job],
+                )
+                .expect("read original job before any successor claims it");
+            let status: String = row.get(0);
+            let attempt: i32 = row.get(1);
+            let owner: Option<String> = row.get(2);
+            let expired: bool = row.get(3);
+            eprintln!(
+                "Late key rejection: job={job} status={status} attempt={attempt} \
+                 owner={owner:?} expired={expired} {late:?}"
+            );
+            assert_eq!(
+                status, "PROCESSING",
+                "expired rejection must leave the job reclaimable"
+            );
+            assert_eq!(
+                (attempt, owner.as_deref(), expired),
+                (1, Some(cfg.lease_owner.as_str()), true)
+            );
+            assert_eq!((late.claimed, late.published, late.lost_lease), (1, 0, 1));
+            assert_eq!(
+                late.last_error.map(|code| code.as_str()),
+                Some("WAITING_KEY")
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(rollup_count(&mut handle, 0), 0);
+
+            let port = FakePort {
+                calls: AtomicUsize::new(0),
+            };
+            let dispatch = || {
+                handle.rt.block_on(dispatch_pass(
+                    &handle.consolidation,
+                    |_tenant, _run| PortRef(&port),
+                    &config("late-key-successor", 60.0),
+                ))
+            };
+            let successor = dispatch().expect("successor reclaims the original job");
+            let idle = dispatch().expect("dispatch after the successor completes");
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT status, attempt FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                    &[&tenant, &job],
+                )
+                .expect("read the same job after successful publication");
+            let status: String = row.get(0);
+            let attempt: i32 = row.get(1);
+            let rollups = rollup_count(&mut handle, 0);
+            eprintln!(
+                "Late key successor: job={job} status={status} attempt={attempt} \
+                 rollups={rollups} {successor:?}"
+            );
+            assert_eq!((status.as_str(), attempt), ("DONE", 2));
+            assert_eq!(
+                (successor.claimed, successor.published, idle.claimed),
+                (1, 1, 0)
+            );
+            assert_eq!(port.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(rollups, 1);
         },
     );
 }
