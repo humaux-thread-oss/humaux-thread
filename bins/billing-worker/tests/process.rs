@@ -12,11 +12,12 @@ mod fixture_credential;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State, connect_info::Connected},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
+    serve::IncomingStream,
 };
 use humaux_adapters::{
     billing_processor_repo, entitlement_repo,
@@ -568,6 +569,7 @@ enum HandoverScenario {
     Standard,
     Recovered,
     LostResponse,
+    DisconnectedResponse,
     Unknown,
     ConfirmReadbackTimeout,
 }
@@ -588,6 +590,25 @@ struct HandoverOrder {
     second_fetches: AtomicUsize,
 }
 
+#[derive(Clone)]
+struct HandoverSocket(Arc<std::net::TcpStream>);
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for HandoverSocket {
+    fn connect_info(stream: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        #[cfg(unix)]
+        let socket = {
+            use std::os::fd::AsFd;
+            stream.io().as_fd().try_clone_to_owned().unwrap()
+        };
+        #[cfg(windows)]
+        let socket = {
+            use std::os::windows::io::AsSocket;
+            stream.io().as_socket().try_clone_to_owned().unwrap()
+        };
+        Self(Arc::new(socket.into()))
+    }
+}
+
 async fn handover_get(
     State(provider): State<Arc<Mutex<HandoverProvider>>>,
     headers: HeaderMap,
@@ -603,7 +624,15 @@ async fn handover_get(
     let (object, hold, hang_readback) = {
         let mut provider = provider.lock().unwrap();
         let first = provider.requests.is_empty();
-        provider.requests.push(("GET", reference.clone()));
+        let method = if provider.scenario == HandoverScenario::DisconnectedResponse
+            && reference == HANDOVER_A
+            && provider.subscriptions[HANDOVER_A]["status"] == "canceled"
+        {
+            "GET canceled"
+        } else {
+            "GET"
+        };
+        provider.requests.push((method, reference.clone()));
         if reference == HANDOVER_B
             && provider.subscriptions[HANDOVER_A]["status"] == "canceled"
             && let Some(changed) = provider.final_b.take()
@@ -639,6 +668,7 @@ async fn handover_get(
 
 async fn handover_cancel(
     State(provider): State<Arc<Mutex<HandoverProvider>>>,
+    connection: Option<Extension<ConnectInfo<HandoverSocket>>>,
     headers: HeaderMap,
     Path(reference): Path<String>,
     body: Bytes,
@@ -668,7 +698,16 @@ async fn handover_cancel(
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         subscription["status"] = json!("canceled");
-        (scenario, subscription.clone())
+        let canceled = subscription.clone();
+        if scenario == HandoverScenario::DisconnectedResponse {
+            let Some(Extension(ConnectInfo(HandoverSocket(socket)))) = connection else {
+                panic!("disconnect scenario requires the accepted socket");
+            };
+            // Shut down the POST socket before Axum can write response headers.
+            socket.shutdown(std::net::Shutdown::Both).unwrap();
+            provider.requests.push(("SHUTDOWN", reference));
+        }
+        (scenario, canceled)
     };
     if scenario == HandoverScenario::LostResponse {
         // The cancellation takes effect before the caller's provider deadline elapses without a reply.
@@ -799,6 +838,7 @@ fn handover_server(
     h: &Handle,
     remote: Arc<Mutex<HandoverProvider>>,
 ) -> (CreemClient, tokio::task::JoinHandle<()>) {
+    let disconnect = remote.lock().unwrap().scenario == HandoverScenario::DisconnectedResponse;
     let router = Router::new()
         .route("/v1/subscriptions", get(handover_get))
         .route(
@@ -806,7 +846,22 @@ fn handover_server(
             post(handover_cancel),
         )
         .with_state(remote);
-    let (base, server) = h.rt.block_on(fake_creem::serve(router));
+    let (base, server) = h.rt.block_on(async {
+        if !disconnect {
+            return fake_creem::serve(router).await;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<HandoverSocket>(),
+            )
+            .await
+            .unwrap();
+        });
+        (base, server)
+    });
     let provider = CreemClient::new(
         &base,
         &BillingMode::parse(Some("fake"), None).unwrap(),
@@ -949,6 +1004,14 @@ fn check_handover_scenario(
         return;
     }
 
+    if scenario == HandoverScenario::DisconnectedResponse {
+        assert_eq!(
+            result,
+            Ok(true),
+            "{gate}: require terminal readback after shutdown before local admission; trace {requests:?}"
+        );
+    }
+
     // Force a new claim of the exact event to exercise durable effects dedupe beyond inbox uniqueness.
     assert_eq!(h.admin.execute(
         "UPDATE control.billing_inbox SET status='RECEIVED',processed_at=NULL,error_class=NULL
@@ -989,6 +1052,9 @@ fn check_handover_scenario(
         }
         if scenario == HandoverScenario::LostResponse {
             expected_requests.push(("GET", HANDOVER_A));
+        }
+        if scenario == HandoverScenario::DisconnectedResponse {
+            expected_requests.extend([("SHUTDOWN", HANDOVER_A), ("GET canceled", HANDOVER_A)]);
         }
         expected_requests.push(("GET", HANDOVER_B));
         (
@@ -1107,6 +1173,19 @@ fn m04_c2b_confirmation_lost_response() {
             "past_due",
             "PAST_DUE",
             HandoverScenario::LostResponse,
+        );
+    });
+}
+
+#[test]
+fn m04_c2b_confirmation_disconnect() {
+    run_db_fixture::<Fixture, _>(stringify!(m04_c2b_confirmation_disconnect), |h| {
+        check_handover_scenario(
+            h,
+            "cancel response disconnected",
+            "past_due",
+            "PAST_DUE",
+            HandoverScenario::DisconnectedResponse,
         );
     });
 }
