@@ -20070,6 +20070,7 @@ modules naming it:
 - `retrieval::compiler`
 - `retrieval::completeness`
 - `retrieval::envelope`
+- `retrieval::graph`
 - `retrieval::handoff`
 - `retrieval::request`
 - `retrieval::signals`
@@ -20080,6 +20081,7 @@ modules naming it:
 why: typed retrieval config registry entries request.rs assembles against
 
 modules naming it:
+- `retrieval::graph`
 - `retrieval::request`
 - `retrieval::signals`
 - `retrieval::tests::freshness`

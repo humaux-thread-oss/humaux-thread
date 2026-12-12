@@ -1248,6 +1248,7 @@ files = [
   "crates/retrieval/src/completeness.rs",
   "crates/retrieval/src/envelope.rs",
   "crates/retrieval/src/fusion.rs",
+  "crates/retrieval/src/graph.rs",
   "crates/retrieval/src/handoff.rs",
   "crates/retrieval/src/lib.rs",
   "crates/retrieval/src/planner.rs",
