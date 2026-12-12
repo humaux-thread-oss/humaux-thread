@@ -413,6 +413,7 @@ fn backup_receipt_kind_matches_postgres_contract() {
         .unwrap()
         .get(0);
     assert_eq!(version, 190000);
+    // dep: PostgreSQL(role_maintenance) — seed the pre-0360 physical receipts and WAL latch
     db.sql(
         "BEGIN; SET LOCAL ROLE role_maintenance; \
          INSERT INTO ops.backup_sets (backup_label, manifest_sha256) \
@@ -460,6 +461,7 @@ fn backup_receipt_kind_matches_postgres_contract() {
     );
     println!("G-M23-19 PG{version} {check}; 3 pre-existing rows preserved");
 
+    // dep: PostgreSQL(role_maintenance) — exercise the type CHECK with the receipt writer's grants
     db.sql("SET ROLE role_maintenance");
     let unknown = db.client().execute(
         "INSERT INTO ops.backup_receipts (backup_type, outcome, failure) VALUES ('unknown', 'FAILED', 'test')",
@@ -477,6 +479,7 @@ fn backup_receipt_kind_matches_postgres_contract() {
         .enable_all()
         .build()
         .unwrap();
+    // dep: PostgreSQL(role_maintenance) — read and write through the real receipt adapters
     let port = runtime
         .block_on(MaintenanceDbPool::connect(&db.maintenance_dsn))
         .unwrap();
@@ -686,6 +689,14 @@ fn verify_fails_on_a_corrupted_repo_object_and_records_failed() {
     let r = receipt(&out);
     assert_local_only(&r);
     assert_eq!(r["outcome"], "FAILED", "{r}");
+    let row = db
+        .client()
+        .query_one(
+            "SELECT backup_type FROM ops.backup_receipts WHERE outcome = 'FAILED'",
+            &[],
+        )
+        .expect("failed verification receipt");
+    assert_eq!(row.get::<_, &str>(0), "full");
     assert_eq!(
         receipts(&mut db).last().cloned(),
         Some((

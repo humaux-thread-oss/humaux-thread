@@ -87,9 +87,10 @@ pub async fn read_and_latch_dr_evidence(
     let row = sqlx::query(
         "WITH latest AS ( \
            SELECT DISTINCT ON (backup_label) outcome, backup_stopped_at FROM ops.backup_receipts \
-           WHERE backup_label IS NOT NULL ORDER BY backup_label, recorded_at DESC), \
+           WHERE backup_type IN ('full', 'diff', 'incr') AND backup_label IS NOT NULL \
+           ORDER BY backup_label, recorded_at DESC), \
          v AS (SELECT coalesce(max(backup_started_at), '-infinity'::timestamptz) AS v \
-               FROM ops.backup_receipts WHERE outcome = 'VERIFIED'), \
+               FROM ops.backup_receipts WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED'), \
          a AS (SELECT coalesce($1::timestamptz, last_failed_time) AS last_failed_time, \
                       coalesce($2::timestamptz, last_archived_time) AS last_archived_time FROM pg_stat_archiver), \
          ins AS (INSERT INTO ops.wal_archive_failures (observed_at) \
@@ -98,12 +99,14 @@ pub async fn read_and_latch_dr_evidence(
                    AND NOT EXISTS (SELECT 1 FROM ops.wal_archive_failures f WHERE f.observed_at > v.v) \
                  RETURNING observed_at), \
          measured AS (SELECT repo_bytes, repo_max_bytes, min_free_bytes, estimate_bytes FROM ops.backup_receipts \
-                      WHERE repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1) \
+                      WHERE backup_type IN ('full', 'diff', 'incr') AND repo_bytes IS NOT NULL \
+                      ORDER BY recorded_at DESC LIMIT 1) \
          SELECT (SELECT extract(epoch FROM max(backup_stopped_at))::float8 FROM latest WHERE outcome = 'VERIFIED'), \
                 (SELECT extract(epoch FROM max(finished_at))::float8 FROM ops.restore_drills WHERE succeeded), \
                 m.repo_bytes, m.repo_max_bytes, m.min_free_bytes, m.estimate_bytes, \
                 (SELECT set_repo_bytes FROM ops.backup_receipts \
-                  WHERE outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1), \
+                  WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL \
+                  ORDER BY recorded_at DESC LIMIT 1), \
                 EXISTS (SELECT 1 FROM ins) \
                 OR EXISTS (SELECT 1 FROM ops.wal_archive_failures, v WHERE observed_at > v.v) \
                 OR coalesce((SELECT a.last_failed_time > coalesce(a.last_archived_time, '-infinity'::timestamptz) \
