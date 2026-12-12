@@ -57,6 +57,10 @@ use postgres::{Client, NoTls};
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+#[allow(dead_code)]
+#[path = "support/governance_ops.rs"]
+mod governance_ops;
+
 /// The DB wire value for one [`GroundingMode`]. Exhaustive `match` on purpose: it is the one
 /// place a fourth Rust variant breaks the build, forcing whoever adds it to also extend
 /// [`ALL_MODES`] and ship the migration that widens the CHECK.
@@ -673,6 +677,168 @@ async fn check_d07_reverse(handle: &Handle, rows: &D07Edges, foreign: &Handle) {
         "D07 foreign source must be absent"
     );
     txn.commit().await.expect("commit read-only reverse lookup");
+}
+
+#[test]
+fn m15_3_corrected_memory_ticket_reaches_supporting_live_edge() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "m15_3_corrected_memory_ticket_reaches_supporting_live_edge",
+        |mut handle| {
+            let tenant = handle.tenant_id;
+            let dependent = handle.memory_id;
+            let stable_evidence = handle.evidence_id;
+            let (source, old_evidence) = d07_seed_pair(&mut handle);
+            let governor = governance_ops::Governor::seed(&mut handle.admin, tenant);
+            handle.census_users.push(governor.user_id);
+            let workspace: Uuid = handle
+                .admin
+                .query_one(
+                    "INSERT INTO control.workspaces (tenant_id, name)
+                     VALUES ($1, 'grounding correction fixture') RETURNING workspace_id",
+                    &[&tenant],
+                )
+                .expect("seed the correction workspace")
+                .get(0);
+            governor.join(&mut handle.admin, workspace);
+            for pair in [(dependent, stable_evidence), (source, old_evidence)] {
+                d07_bind_visibility(&mut handle, pair, Some(governor.user_id), None);
+                set_primary_edge(
+                    &mut handle.admin,
+                    pair.0,
+                    pair.1,
+                    GroundingMode::Immutable,
+                    None,
+                );
+            }
+            handle
+                .admin
+                .execute(
+                    "UPDATE private.memory_records SET memory_type = 'FACT'
+                       WHERE tenant_id = $1 AND memory_id = ANY($2)",
+                    &[&tenant, &vec![source, dependent]],
+                )
+                .expect("seed ordinary FACT operands");
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.memory_evidence (memory_id, evidence_id, role, grounding_mode)
+                     VALUES ($1, $2, 'SUPPORTING', 'LIVE')",
+                    &[&dependent, &old_evidence],
+                )
+                .expect("seed only a SUPPORTING link from D to the old receipt");
+
+            let read_dependent = |admin: &mut Client| {
+                let row = admin.query_one(
+                    "SELECT mr.status, mr.effective_to::text, mr.superseded_at::text, link.evidence_id
+                     FROM private.memory_records mr JOIN private.memory_evidence link USING (memory_id)
+                     WHERE mr.tenant_id = $1 AND mr.memory_id = $2 AND link.role = 'PRIMARY'",
+                    &[&tenant, &dependent],
+                ).expect("read D's business state and PRIMARY Evidence");
+                (
+                    row.get::<_, String>(0),
+                    row.get::<_, Option<String>>(1),
+                    row.get::<_, Option<String>>(2),
+                    row.get::<_, Uuid>(3),
+                )
+            };
+            let before = read_dependent(&mut handle.admin);
+            assert_eq!(before, ("active".into(), None, None, stable_evidence));
+            let read_old_receipt = |admin: &mut Client| {
+                let row = admin
+                    .query_one(
+                        "SELECT payload_sha256, payload
+                     FROM private.evidence_objects JOIN private.events ON event_id = evidence_id
+                     WHERE tenant_id = $1 AND evidence_id = $2",
+                        &[&tenant, &old_evidence],
+                    )
+                    .expect("read the old Evidence receipt and its Event");
+                (row.get::<_, Vec<u8>>(0), row.get::<_, serde_json::Value>(1))
+            };
+            let old_receipt = read_old_receipt(&mut handle.admin);
+            let rt = tokio::runtime::Runtime::new().expect("fixture runtime");
+            let pool = rt.block_on(d07_scheduler_pool());
+            let done = governance_ops::correct(
+                &rt,
+                &pool,
+                &governor.scope(workspace),
+                &governance_ops::stream(tenant, workspace),
+                source,
+                "synthetic source correction",
+            )
+            .expect("commit the confirmed correction through the gateway role");
+            let retire_evidence: Uuid = handle.admin.query_one(
+                "SELECT retire.evidence_id
+                 FROM private.memory_records src
+                 JOIN ops.memory_lifecycle_events event ON event.event_id = src.lifecycle_head_event_id
+                 JOIN ops.outbox revise ON (revise.tenant_id, revise.commit_seq) = (event.tenant_id, event.commit_seq)
+                 JOIN ops.outbox retire ON retire.tenant_id = revise.tenant_id AND retire.commit_seq <> revise.commit_seq
+                 WHERE src.tenant_id = $1 AND src.memory_id = $2 AND src.status = 'superseded'
+                   AND src.superseded_by = $3 AND event.memory_id = $2 AND event.op = 'SUPERSEDE'
+                   AND event.reason_code = 'USER_CORRECTION' AND event.correction_evidence_id = $4
+                   AND revise.event_type = 'MEMORY_LIFECYCLE' AND revise.evidence_id = $4
+                   AND retire.event_type = 'MEMORY_LIFECYCLE'",
+                &[&tenant, &source, &done.new_memory_id.0, &done.evidence_id],
+            ).expect("read the committed correction and its retire ticket").get(0);
+            assert_eq!(retire_evidence, old_evidence);
+            assert_ne!(retire_evidence, source);
+            assert_ne!(retire_evidence, done.evidence_id);
+            assert_eq!(read_old_receipt(&mut handle.admin), old_receipt);
+
+            rt.block_on(async {
+                let mut conn = open_d07_reader().await;
+                let mut txn = d07_read_only_txn(&mut conn, tenant).await;
+                sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
+                    .bind(governor.user_id.to_string())
+                    .execute(&mut *txn)
+                    .await
+                    .expect("install the correcting user's read scope");
+                for (key, expected) in [
+                    (
+                        retire_evidence,
+                        vec![LiveGroundingEdge {
+                            memory_id: dependent,
+                            evidence_id: retire_evidence,
+                            role: "SUPPORTING".into(),
+                            recorded_version: None,
+                        }],
+                    ),
+                    (source, vec![]),
+                    (done.evidence_id, vec![]),
+                ] {
+                    let edges = live_grounding_edges_in_txn(
+                        &mut txn,
+                        tenant,
+                        LiveGroundingScan::Source(key),
+                    )
+                    .await
+                    .expect("native exact-Evidence reverse lookup");
+                    assert_eq!(edges, expected, "grounding reverse lookup for {key}");
+                }
+                sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
+                    .bind(Uuid::nil().to_string())
+                    .execute(&mut *txn)
+                    .await
+                    .expect("install a scope without the private grant");
+                assert!(
+                    live_grounding_edges_in_txn(
+                        &mut txn,
+                        tenant,
+                        LiveGroundingScan::Source(retire_evidence)
+                    )
+                    .await
+                    .expect("same-tenant reverse lookup without the private grant")
+                    .is_empty()
+                );
+                txn.commit().await.expect("commit read-only reverse lookup");
+            });
+            assert_eq!(
+                read_dependent(&mut handle.admin),
+                before,
+                "D's business state changed"
+            );
+            governance_ops::Governor::cleanup(&mut handle.admin, tenant);
+        },
+    );
 }
 
 #[test]
