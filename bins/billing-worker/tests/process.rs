@@ -1,7 +1,7 @@
 //! `billing-worker::tests::process` — real PG + fake Creem processor gates (§71.3).
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, tokio, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants], PostgreSQL(role_maintenance)]; env=[];
-//!   modules=[adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::tests::support::fixture_credential, domain::egress, domain::error, domain::ids, infra-egress::http, humaux-testkit]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-testkit, postgres, serde_json, time, tokio, uuid];
+//!   services=[HTTP(loopback), PostgreSQL(owner) r=[control.subscriptions, control.subscription_events, control.entitlement_grants, control.entitlement_snapshots, control.billing_inbox, control.billing_payments] w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_fixture_delay], PostgreSQL(role_maintenance)]; env=[];
+//!   modules=[adapters::billing_processor_repo, adapters::postgres, adapters::entitlement_repo, adapters::tests::support::throwaway_db, application::billing, application::billing_process, billing-worker::creem, billing-worker::creem_egress, billing-worker::process, billing-worker::fake_creem, billing-worker::mode, billing-worker::normalize, billing-worker::tests::support::fixture_credential, domain::billing, domain::egress, domain::error, domain::ids, domain::plan, infra-egress::http, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [real maintenance identity; complete snapshot and effect counts; no mock PostgreSQL]
 //! Spec: Baseline §71.3; §76; §79.2
@@ -11,12 +11,16 @@ mod fake_creem;
 mod fixture_credential;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
-use humaux_adapters::{entitlement_repo, postgres::MaintenanceDbPool};
+use humaux_adapters::{
+    billing_processor_repo, entitlement_repo,
+    postgres::{MaintenanceDbPool, load_pool_settings},
+};
 use humaux_billing_worker::{
     creem::CreemClient,
     creem_egress::CreemEgress,
     mode::BillingMode,
-    process::{ProcessorConfig, process_one},
+    normalize,
+    process::{ProcessorBudget, ProcessorConfig, process_one, stored_envelope},
 };
 use humaux_domain::{egress::ProcessorId, error::ErrorCode, ids::TenantId};
 use humaux_infra_egress::http::HttpEgressConfig;
@@ -71,6 +75,7 @@ impl DbIntegrationFixture for Fixture {
         let config = ProcessorConfig {
             plans: [("prod_fixture".into(), versions[0])].into(),
             free_plan_version: versions[1],
+            budget: ProcessorBudget::default(),
         };
         Ok(Handle {
             admin,
@@ -89,9 +94,12 @@ fn free() -> Value {
     json!({"feature.byok":false})
 }
 fn deliver(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid) {
-    let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":"sub_fixture","status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
+    deliver_for(h, id, arrival, tenant, "sub_fixture");
+}
+fn deliver_for(h: &mut Handle, id: &str, arrival: &str, tenant: Uuid, reference: &str) {
+    let payload = json!({"id":id,"eventType":format!("subscription.{arrival}"),"created_at":1000,"object":{"id":reference,"status":arrival,"product":"prod_fixture","metadata":{"tenant_id":tenant},"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z","last_transaction":{"id":"txn_fixture","amount":500,"amount_paid":500,"currency":"USD","period_start":1577836800000_i64,"period_end":4070908800000_i64}}});
     // dep: PostgreSQL(owner) — authenticated ingress with provider payment facts (§71.3).
-    let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,'sub_fixture',$3) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&payload]).unwrap();
+    let stored = h.admin.execute("INSERT INTO control.billing_inbox(provider,event_id,event_type,object_id,payload) VALUES ('creem',$1,$2,$3,$4) ON CONFLICT DO NOTHING", &[&id,&payload["eventType"].as_str().unwrap(),&reference,&payload]).unwrap();
     assert_eq!(stored, 1);
 }
 fn process(h: &Handle, current: &str) -> bool {
@@ -143,6 +151,122 @@ fn process_fetched(
 }
 fn fetched_subscription(current: &str, product: &str) -> Value {
     json!({"id":"sub_fixture","customer":"cust_fixture","product":{"id":product},"status":current,"current_period_start_date":"2020-01-01T00:00:00Z","current_period_end_date":"2099-01-01T00:00:00Z"})
+}
+
+async fn controlled_fetch(
+    tenant: Uuid,
+    reference: &str,
+    state: &str,
+) -> (
+    CreemClient,
+    Arc<fake_creem::FetchOrder>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut subscription = fetched_subscription(state, "prod_fixture");
+    subscription["id"] = json!(reference);
+    let order = Arc::new(fake_creem::FetchOrder {
+        newer: subscription.clone(),
+        fetches: AtomicUsize::new(0),
+        release_first: Notify::new(),
+    });
+    // dep: HTTP(loopback) — record authenticated requests and hold the first response.
+    let (base, server) =
+        fake_creem::start_controlled(subscription, json!({}), None, Some(order.clone())).await;
+    let client = CreemClient::new(
+        &base,
+        &BillingMode::parse(Some("fake"), None).unwrap(),
+        Arc::new(CreemEgress::new(
+            TenantId(tenant),
+            ProcessorId(Uuid::new_v4()),
+            HttpEgressConfig::default(),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+            Arc::new(fixture_credential::FixtureCredential(fake_creem::TEST_KEY)),
+        )),
+    )
+    .unwrap();
+    (client, order, server)
+}
+
+/// The second event must hold its event key, wait on this tenant's quota and have no subscription lock.
+async fn wait_for_quota(admin: &mut Client, tenant: Uuid, second: &fake_creem::FetchOrder) {
+    let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+    loop {
+        assert_eq!(
+            second.fetches.load(Ordering::SeqCst),
+            0,
+            "second reference fetched before quota was released"
+        );
+        let waiting: bool = tokio::task::block_in_place(|| {
+            admin.query_one(
+                "WITH locks AS (SELECT pid, granted, (classid::bigint << 32) | objid::bigint AS key
+                 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND objsubid=1 AND
+                 database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
+                 SELECT EXISTS (SELECT 1 FROM locks q JOIN locks e USING(pid)
+                   WHERE NOT q.granted AND q.key=hashtextextended($1,0)
+                     AND e.granted AND e.key=hashtextextended('billing-event:creem:order_b',0)
+                     AND NOT EXISTS (SELECT 1 FROM locks s WHERE s.pid=q.pid
+                       AND s.key=hashtextextended('billing-subscription:creem:sub_b',0)))",
+                &[&quota],
+            ).unwrap().get(0)
+        });
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+fn processor_orders_different_references_by_tenant() {
+    run_db_fixture::<Fixture, _>(
+        "processor_orders_different_references_by_tenant",
+        |mut h| {
+            let tenant = h.tenant;
+            let other: Uuid = h.admin.query_one("INSERT INTO control.tenants(name,state) VALUES ('independent','ACTIVE') RETURNING tenant_id", &[]).unwrap().get(0);
+            deliver(&mut h, "order_a", "canceled", tenant);
+            deliver_for(&mut h, "order_b", "active", tenant, "sub_b");
+            deliver_for(&mut h, "order_c", "active", other, "sub_c");
+            h.rt.block_on(async {
+                let (a, first, s1) = controlled_fetch(tenant, "sub_fixture", "canceled").await;
+                let (b, second, s2) = controlled_fetch(tenant, "sub_b", "active").await;
+                let (c, third, s3) = controlled_fetch(other, "sub_c", "active").await;
+                let rest = async {
+                    while first.fetches.load(Ordering::SeqCst) == 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let observe = async {
+                        wait_for_quota(&mut h.admin, tenant, &second).await;
+                        third.release_first.notify_one();
+                        assert_eq!(process_one(&h.pool, &c, &h.config).await, Ok(true));
+                        assert_eq!(third.fetches.load(Ordering::SeqCst), 1);
+                        assert_eq!(second.fetches.load(Ordering::SeqCst), 0);
+                        first.release_first.notify_one();
+                        second.release_first.notify_one();
+                    };
+                    tokio::join!(process_one(&h.pool, &b, &h.config), observe).0
+                };
+                let result = tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(process_one(&h.pool, &a, &h.config), rest)
+                })
+                .await;
+                s1.abort();
+                s2.abort();
+                s3.abort();
+                assert_eq!(result.unwrap(), (Ok(true), Ok(true)));
+                assert_eq!(second.fetches.load(Ordering::SeqCst), 1);
+            });
+            let processed: i64 = h
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM control.billing_inbox WHERE status='PROCESSED'",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(processed, 3);
+            assert_eq!(snapshot(&mut h), paid());
+        },
+    );
 }
 
 /// G-M04-25: an older response committed last cannot overwrite a newer authoritative observation (§71.3).
@@ -820,6 +944,359 @@ fn assert_received_without_effects(
     assert_eq!(&effects(h), before);
 }
 
+fn small_budget() -> ProcessorBudget {
+    ProcessorBudget {
+        invocation: Duration::from_secs(6),
+        acquire: Duration::from_millis(400),
+        provider: Duration::from_millis(500),
+        lock: Duration::from_millis(200),
+        statement: Duration::from_secs(2),
+        transaction: Duration::from_secs(5),
+    }
+}
+
+fn retry_transient(h: &mut Handle, before: &Value, result: Result<bool, ErrorCode>) {
+    assert_received_without_effects(h, result, before);
+    assert_eq!(payments(h), json!([]));
+    assert!(process(h, "active"));
+    assert_eq!(snapshot(h), paid());
+    let rows: i64 = h.admin.query_one(
+        "SELECT count(*) FROM control.billing_inbox WHERE event_id='transient' AND status='PROCESSED' AND error_class IS NULL", &[],
+    ).unwrap().get(0);
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn processor_http_timeout_rolls_back_and_retries() {
+    run_db_fixture::<Fixture, _>("processor_http_timeout_rolls_back_and_retries", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        let before = effects(&mut h);
+        let result = h.rt.block_on(async {
+            let (provider, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                process_one(&h.pool, &provider, &h.config),
+            )
+            .await;
+            order.release_first.notify_one();
+            server.abort();
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 1);
+            assert!(started.elapsed() >= h.config.budget.provider);
+            result.expect("provider cap must beat the overall deadline")
+        });
+        retry_transient(&mut h, &before, result);
+    });
+}
+
+fn one_connection(h: &Handle) -> MaintenanceDbPool {
+    let dsn = h._db.dsn();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    // dep: PostgreSQL(role_maintenance) — pool capacity is confined to this fixture.
+    h.rt.block_on(MaintenanceDbPool::connect_with(
+        &format!("{dsn}{sep}options=-c%20role%3Drole_maintenance"),
+        &load_pool_settings(Some("1")).unwrap(),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn processor_invalid_budgets_precede_pool_acquisition() {
+    run_db_fixture::<Fixture, _>(
+        "processor_invalid_budgets_precede_pool_acquisition",
+        |mut h| {
+            let tenant = h.tenant;
+            deliver(&mut h, "transient", "active", tenant);
+            h.pool = one_connection(&h);
+            let before = effects(&mut h);
+            let b = small_budget();
+            h.rt.block_on(async {
+                let busy = billing_processor_repo::begin_processor(&h.pool)
+                    .await
+                    .unwrap();
+                let (client, order, server) =
+                    controlled_fetch(tenant, "sub_fixture", "active").await;
+                for budget in [
+                    ProcessorBudget {
+                        provider: Duration::ZERO,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        lock: Duration::from_micros(1500),
+                        ..b
+                    },
+                    ProcessorBudget {
+                        invocation: Duration::MAX,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        provider: Duration::MAX,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        lock: b.statement,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        statement: b.transaction,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        invocation: b.transaction,
+                        ..b
+                    },
+                    ProcessorBudget {
+                        provider: b.transaction / 5,
+                        ..b
+                    },
+                ] {
+                    h.config.budget = budget;
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(1),
+                        process_one(&h.pool, &client, &h.config),
+                    )
+                    .await;
+                    assert_eq!(
+                        result.unwrap(),
+                        Err(ErrorCode::InvalidInput),
+                        "invalid budget must fail before IO"
+                    );
+                }
+                assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+                server.abort();
+                busy.rollback().await.unwrap();
+            });
+            assert_eq!(effects(&mut h), before);
+            h.config.budget = b;
+            assert!(process(&h, "active"));
+        },
+    );
+}
+
+#[test]
+fn processor_saturated_pool_obeys_acquire_cap() {
+    run_db_fixture::<Fixture, _>("processor_saturated_pool_obeys_acquire_cap", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        h.pool = one_connection(&h);
+        let before = effects(&mut h);
+        let result = h.rt.block_on(async {
+            let busy = billing_processor_repo::begin_processor(&h.pool)
+                .await
+                .unwrap();
+            let (client, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                process_one(&h.pool, &client, &h.config),
+            )
+            .await;
+            assert!(started.elapsed() >= h.config.budget.acquire);
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+            server.abort();
+            busy.rollback().await.unwrap();
+            result.expect("pool saturation must stop at the acquire cap")
+        });
+        retry_transient(&mut h, &before, result);
+    });
+}
+
+#[test]
+fn processor_pg_lock_timeout_precedes_fetch() {
+    run_db_fixture::<Fixture, _>("processor_pg_lock_timeout_precedes_fetch", |mut h| {
+        let tenant = h.tenant;
+        deliver(&mut h, "transient", "active", tenant);
+        h.config.budget = small_budget();
+        let before = effects(&mut h);
+        let quota = format!("quota-window:{tenant}:mcp.billable_operations.per_period");
+        let mut blocker = h.admin.transaction().unwrap();
+        blocker
+            .query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&quota],
+            )
+            .unwrap();
+        let result = h.rt.block_on(async {
+            let (client, order, server) = controlled_fetch(tenant, "sub_fixture", "active").await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                process_one(&h.pool, &client, &h.config),
+            )
+            .await;
+            assert!(started.elapsed() >= h.config.budget.lock);
+            assert_eq!(order.fetches.load(Ordering::SeqCst), 0);
+            server.abort();
+            result.expect("configured lock timeout must precede statement timeout")
+        });
+        blocker.rollback().unwrap();
+        retry_transient(&mut h, &before, result);
+    });
+}
+
+/// One slow settlement tests statement_timeout. Two individually legal statements
+/// test the transaction cap across the payment savepoint and outer settlement.
+#[derive(Clone, Copy)]
+enum DelayAt {
+    Settle,
+    PaymentAndSettle,
+    Entitlement,
+}
+
+fn install_delay(h: &mut Handle, point: DelayAt) -> (&'static str, &'static str) {
+    // dep: PostgreSQL(owner) — only this throwaway database has the delaying triggers.
+    h.admin
+        .batch_execute(
+            "CREATE FUNCTION control.billing_fixture_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_catalog.pg_sleep(1.7); RETURN NEW; END $$;",
+        )
+        .unwrap();
+    let (statement, drop_trigger) = if matches!(point, DelayAt::Entitlement) {
+        h.admin.batch_execute(&format!(
+            "CREATE TRIGGER delay_snapshot BEFORE INSERT OR UPDATE ON control.entitlement_snapshots
+             FOR EACH ROW WHEN (NEW.tenant_id='{}') EXECUTE FUNCTION control.billing_fixture_delay()",
+            h.tenant
+        )).unwrap();
+        (
+            "write_entitlement_snapshot",
+            "DROP TRIGGER delay_snapshot ON control.entitlement_snapshots",
+        )
+    } else {
+        h.admin
+            .batch_execute(
+                "CREATE TRIGGER delay_settle BEFORE UPDATE OF status ON control.billing_inbox
+         FOR EACH ROW WHEN (NEW.event_id='transient' AND NEW.status='PROCESSED')
+         EXECUTE FUNCTION control.billing_fixture_delay()",
+            )
+            .unwrap();
+        (
+            "billing_inbox_settle",
+            "DROP TRIGGER delay_settle ON control.billing_inbox",
+        )
+    };
+    if matches!(point, DelayAt::PaymentAndSettle) {
+        h.admin
+            .batch_execute(
+                "CREATE TRIGGER delay_payment BEFORE INSERT ON control.billing_payments
+             FOR EACH ROW EXECUTE FUNCTION control.billing_fixture_delay()",
+            )
+            .unwrap();
+    }
+    (statement, drop_trigger)
+}
+
+fn delayed_settlement(mut h: Handle, point: DelayAt) {
+    let aggregate = matches!(point, DelayAt::PaymentAndSettle);
+    let payload = money_payload(&h, "transient", "checkout.completed", "checkout_timed");
+    insert_payload(&mut h, &payload);
+    let before = effects(&mut h);
+    h.config.budget = ProcessorBudget {
+        statement: if aggregate {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(500)
+        },
+        transaction: Duration::from_millis(2800),
+        ..small_budget()
+    };
+    let (statement, drop_trigger) = install_delay(&mut h, point);
+    let (result, backend) = h.rt.block_on(async {
+        let (client, order, server) = controlled_fetch(h.tenant, "sub_fixture", "active").await;
+        order.release_first.notify_one();
+        let mut payment_seen = false;
+        let mut settling = None;
+        let attempt = process_one(&h.pool, &client, &h.config);
+        tokio::pin!(attempt);
+        let result = loop {
+            tokio::select! {
+                result = &mut attempt => break result,
+                () = tokio::time::sleep(Duration::from_millis(20)) => {
+                    let row = tokio::task::block_in_place(|| h.admin.query_opt(
+                        "SELECT pid,query FROM pg_catalog.pg_stat_activity WHERE datname=current_database()
+                         AND pid<>pg_backend_pid() AND state='active' AND wait_event='PgSleep'", &[],
+                    ).unwrap());
+                    if let Some(row) = row {
+                        let query: String = row.get(1);
+                        payment_seen |= query.contains("billing_append_payment");
+                        if query.contains(statement) {
+                            settling = Some(row.get::<_, i32>(0));
+                        }
+                    }
+                }
+            }
+        };
+        server.abort();
+        assert_eq!(order.fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(payment_seen, aggregate);
+        (result, settling.expect("must observe PgSleep in the selected billing statement"))
+    });
+    if aggregate {
+        h.admin
+            .batch_execute("DROP TRIGGER delay_payment ON control.billing_payments")
+            .unwrap();
+    }
+    h.admin.batch_execute(drop_trigger).unwrap();
+    let inbox: Value = h
+        .admin
+        .query_one(
+            "SELECT jsonb_build_array(status,error_class,processed_at IS NULL)
+         FROM control.billing_inbox WHERE event_id='transient'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    eprintln!("PgSleep in {statement} pid={backend} result={result:?} inbox={inbox}");
+    assert_eq!(
+        result,
+        Err(ErrorCode::DependencyUnavailable),
+        "slow settlement must abort"
+    );
+    assert_eq!(inbox, json!(["RECEIVED", null, true]));
+    retry_transient(&mut h, &before, result);
+    if aggregate {
+        let terminated: bool = h
+            .admin
+            .query_one(
+                "SELECT NOT EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE pid=$1)",
+                &[&backend],
+            )
+            .unwrap()
+            .get(0);
+        assert!(terminated, "transaction timeout must end the session");
+    }
+    assert_eq!(
+        payments(&mut h),
+        json!([["txn_charge", "CHARGE", 1210, "USD"]])
+    );
+}
+
+#[test]
+fn processor_pg_statement_timeout_undoes_effects() {
+    run_db_fixture::<Fixture, _>("processor_pg_statement_timeout_undoes_effects", |h| {
+        delayed_settlement(h, DelayAt::Settle);
+    });
+}
+
+#[test]
+fn processor_pg_transaction_timeout_spans_savepoint() {
+    run_db_fixture::<Fixture, _>("processor_pg_transaction_timeout_spans_savepoint", |h| {
+        delayed_settlement(h, DelayAt::PaymentAndSettle);
+    });
+}
+
+#[test]
+fn processor_pg_statement_timeout_during_entitlement_recompute() {
+    run_db_fixture::<Fixture, _>(
+        "processor_pg_statement_timeout_during_entitlement_recompute",
+        |h| {
+            delayed_settlement(h, DelayAt::Entitlement);
+        },
+    );
+}
+
 /// §71.3 / §76: onboarding grants from any legacy plan version end on cancellation.
 #[test]
 fn cancellation_ends_third_version_onboarding_grants() {
@@ -883,4 +1360,165 @@ fn legacy_paid_grants(upgrade: bool) {
         assert_eq!(after, grants, "paid legacy grant identities survive");
         assert_eq!(snapshot(&mut h), paid(), "paid snapshot survives");
     });
+}
+
+async fn stage_precommit_effects(
+    claim: &mut impl humaux_application::billing_process::BillingClaim,
+    event: &humaux_application::billing::VerifiedBillingEvent,
+    envelope: &impl humaux_application::billing_process::BillingEventPayload,
+    config: &ProcessorConfig,
+) {
+    use humaux_application::{
+        billing::{ExternalCustomerRef, ExternalSubscriptionRef, ProviderSubscription},
+        billing_process::{BillingEffects, PaymentFacts},
+    };
+    use humaux_domain::{
+        billing::{PaymentKind, SubscriptionState},
+        plan::Currency,
+    };
+    use time::OffsetDateTime;
+
+    let tenant = envelope.tenant(event).unwrap();
+    let reference = envelope.subscription_ref(event).unwrap();
+    let period = [1_577_836_800, 4_070_908_800]
+        .map(|seconds| OffsetDateTime::from_unix_timestamp(seconds).unwrap());
+    let fetched = ProviderSubscription {
+        reference: ExternalSubscriptionRef(reference.into()),
+        customer: ExternalCustomerRef("cust_fixture".into()),
+        product: "prod_fixture".into(),
+        status: normalize::status("active").unwrap(),
+        current_period_start: period[0],
+        current_period_end: period[1],
+    };
+    let mut staged = claim.begin_effects().await.unwrap();
+    let plan = config.plans[&fetched.product];
+    let free = config.free_plan_version;
+    staged.scope_tenant(tenant).await.unwrap();
+    staged
+        .lock_subscription(tenant, event, reference)
+        .await
+        .unwrap();
+    assert!(
+        staged
+            .append_payment(
+                tenant,
+                event,
+                &fetched,
+                plan,
+                free,
+                &PaymentFacts {
+                    kind: PaymentKind::Charge,
+                    reference: "txn_charge",
+                    amount: 1210,
+                    currency: Currency::Usd,
+                    period,
+                    occurred_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        staged
+            .apply_subscription(
+                tenant,
+                event,
+                &fetched,
+                plan,
+                free,
+                SubscriptionState::Active,
+            )
+            .await
+            .unwrap()
+    );
+    staged.recompute_entitlements(tenant).await.unwrap();
+    staged.release().await.unwrap();
+}
+
+#[test]
+fn processor_precommit_deadline_rolls_back_and_retries() {
+    use humaux_application::billing_process::{BillingClaim, BillingInbox};
+    use humaux_domain::billing::InboxStatus;
+    use tokio::time::{Instant, sleep_until};
+
+    run_db_fixture::<Fixture, _>(
+        "processor_precommit_deadline_rolls_back_and_retries",
+        |mut h| {
+            let event_id = "precommit_deadline";
+            let payload = money_payload(&h, event_id, "checkout.completed", "checkout_deadline");
+            insert_payload(&mut h, &payload);
+            let before = effects(&mut h);
+            let result = h.rt.block_on(async {
+                let budget = h.config.budget;
+                let started = Instant::now();
+                let deadline = started + budget.acquire;
+                budget.validate().unwrap();
+                let inbox = billing_processor_repo::processor_inbox(
+                    &h.pool,
+                    stored_envelope,
+                    budget,
+                    deadline,
+                );
+                let (mut claim, event, envelope) = inbox.claim().await.unwrap().unwrap();
+                assert_eq!(event.event_id, event_id);
+                stage_precommit_effects(&mut claim, &event, &envelope, &h.config).await;
+
+                // Wait for the injected absolute deadline with the savepoint already released.
+                assert!(
+                    Instant::now() < deadline,
+                    "stage effects before the deadline"
+                );
+                sleep_until(deadline).await;
+                let active_claim =
+                    "SELECT EXTRACT(EPOCH FROM (clock_timestamp() - xact_start))::double precision
+                    FROM pg_catalog.pg_stat_activity
+                    WHERE datname=current_database() AND state='idle in transaction'";
+                let transaction_age: f64 = tokio::task::block_in_place(|| {
+                    h.admin.query_one(active_claim, &[]).unwrap().get(0)
+                });
+                assert!(Instant::now() >= deadline);
+                assert!(transaction_age < budget.transaction.as_secs_f64());
+                println!(
+                    "precommit deadline expired with live PG transaction age={transaction_age:.3}s"
+                );
+                let result = claim.settle(&event, InboxStatus::Processed, None).await;
+                assert!(
+                    started.elapsed() < budget.transaction,
+                    "PG transaction budget must still have headroom"
+                );
+                result
+            });
+            let terminal = |admin: &mut Client| -> Value {
+                admin
+                    .query_one(
+                        "SELECT jsonb_build_array(status,error_class,processed_at IS NULL)
+                 FROM control.billing_inbox WHERE provider='creem' AND event_id=$1",
+                        &[&event_id],
+                    )
+                    .unwrap()
+                    .get(0)
+            };
+            let inbox = terminal(&mut h.admin);
+            let persisted_payments = payments(&mut h);
+            println!(
+                "precommit settle={result:?} owner inbox={inbox} payments={persisted_payments}"
+            );
+            assert_eq!(
+                result,
+                Err(ErrorCode::DependencyUnavailable),
+                "expired application deadline must reject commit"
+            );
+            assert_eq!(inbox, json!(["RECEIVED", null, true]));
+            assert_eq!(persisted_payments, json!([]));
+            assert_eq!(effects(&mut h), before);
+
+            assert!(process(&h, "active"));
+            assert_eq!(terminal(&mut h.admin), json!(["PROCESSED", null, false]));
+            assert_eq!(
+                payments(&mut h),
+                json!([["txn_charge", "CHARGE", 1210, "USD"]])
+            );
+            assert_eq!(snapshot(&mut h), paid());
+        },
+    );
 }

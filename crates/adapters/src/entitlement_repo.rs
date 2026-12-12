@@ -174,6 +174,21 @@ pub async fn recompute_in_txn(
     txn: &mut Txn<'_>,
     tenant: TenantId,
 ) -> Result<RecomputeOutcome, ErrorCode> {
+    recompute_in_txn_with_retryable(txn, tenant, |_| false).await
+}
+
+/// Classify transient SQLSTATEs before the projector folds them into permanent errors.
+pub(super) async fn recompute_in_txn_with_retryable(
+    txn: &mut Txn<'_>,
+    tenant: TenantId,
+    retryable: fn(&str) -> bool,
+) -> Result<RecomputeOutcome, ErrorCode> {
+    let query_error = |error| match &error {
+        sqlx::Error::Database(db) if db.code().as_deref().is_some_and(retryable) => {
+            ErrorCode::DependencyUnavailable
+        }
+        _ => db_error(error),
+    };
     // §72.2.1: the issuer's own lock key, so a renewal and this recompute for one tenant serialize.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!(
@@ -183,11 +198,11 @@ pub async fn recompute_in_txn(
         ))
         .execute(&mut **txn)
         .await
-        .map_err(db_error)?;
+        .map_err(query_error)?;
     let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut **txn)
         .await
-        .map_err(db_error)?;
+        .map_err(query_error)?;
     let rows = sqlx::query(
         "SELECT out_grant_id, out_source, out_feature, out_value, out_valid_from, out_valid_until, \
                 out_priority, out_revoked_at \
@@ -196,7 +211,7 @@ pub async fn recompute_in_txn(
     .bind(tenant.0)
     .fetch_all(&mut **txn)
     .await
-    .map_err(db_error)?;
+    .map_err(query_error)?;
     if rows.is_empty() {
         return Ok(RecomputeOutcome::NoGrants);
     }
@@ -228,7 +243,7 @@ pub async fn recompute_in_txn(
     .bind(tenant.0)
     .fetch_optional(&mut **txn)
     .await
-    .map_err(db_error)?;
+    .map_err(query_error)?;
     let snapshot = carry_period_boundaries(
         project(tenant, &grants, SystemTime::from(now)),
         current.as_ref(),
@@ -247,7 +262,7 @@ pub async fn recompute_in_txn(
             .bind(OffsetDateTime::from(snapshot.computed_at))
             .fetch_one(&mut **txn)
             .await
-            .map_err(db_error)?;
+            .map_err(query_error)?;
     Ok(if changed {
         RecomputeOutcome::Written
     } else {
