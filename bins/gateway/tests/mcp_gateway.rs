@@ -7471,6 +7471,267 @@ impl humaux_application::recall_read::RerankPort for RecallRerankBarrier {
     }
 }
 
+struct RecallBudgetScorer {
+    barrier: RecallRerankBarrier,
+    fail_immediately: AtomicBool,
+    entries: std::sync::Mutex<Vec<RecallBudgetEntry>>,
+}
+
+struct RecallBudgetEntry {
+    request_id: Uuid,
+    entered: Instant,
+    documents: Vec<String>,
+    completed: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RerankPort for RecallBudgetScorer {
+    async fn rerank(
+        &self,
+        call: humaux_application::recall_read::RerankCall<'_>,
+    ) -> humaux_application::recall_read::RerankAnswer {
+        use humaux_application::recall_read::RerankAnswer;
+
+        let (completion, completed) = tokio::sync::oneshot::channel();
+        self.entries.lock().unwrap().push(RecallBudgetEntry {
+            request_id: call.call_id,
+            entered: Instant::now(),
+            documents: call.documents.to_vec(),
+            completed,
+        });
+        let answer = if self.fail_immediately.swap(false, Ordering::Relaxed) {
+            RerankAnswer::Failed { class: "transport" }
+        } else {
+            humaux_application::recall_read::RerankPort::rerank(&self.barrier, call).await
+        };
+        let _ = completion.send(());
+        answer
+    }
+}
+
+#[test]
+fn recall_rerank_outer_budget_preserves_fused_answer() {
+    run_db_fixture::<Fixture, _>("recall_outer_budget_long_window", |handle| {
+        check_recall_rerank_window(handle, false);
+    });
+    run_db_fixture::<Fixture, _>("recall_outer_budget_short_window", |handle| {
+        check_recall_rerank_window(handle, true);
+    });
+}
+
+fn check_recall_rerank_window(mut handle: Handle, short: bool) {
+    let model = humaux_retrieval::rerank::ModelIdentity::new(
+        "org/model",
+        "rev1",
+        "recipe-v1",
+        &"a".repeat(64),
+        &"b".repeat(64),
+    )
+    .expect("pinned fixture reranker");
+    let scorer = Arc::new(RecallBudgetScorer {
+        barrier: RecallRerankBarrier {
+            model: model.clone(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        },
+        fail_immediately: AtomicBool::new(short),
+        entries: Default::default(),
+    });
+    let lane = humaux_application::recall_read::RerankLane::new(scorer.clone(), model);
+    let mut harness = recall_harness_with_lanes(&mut handle, "outer_budget", None, Some(lane));
+    let (_, _, points) = seed_recall_project_fixture(
+        &mut handle,
+        |i| json!({"key_claim": ["fixture alpha", "fixture bravo", "fixture charlie", "fixture delta"][i]}),
+    );
+    let runtime = handle.rt.handle().clone();
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
+            upsert_recall_points(&harness, &handle, &points).await;
+            let (address, server) = start(harness.app.take().expect("one fixture gateway")).await;
+            let wire = RecallProjectWire {
+                address,
+                bearer: &harness.bearer,
+                workspace: handle.workspace_id,
+            };
+            if short {
+                issue_short_recall_window(&mut handle).await;
+                let (reply, documents, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-immediate").await;
+                let fused = assert_recall_budget_fallback(&reply);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
+                let (reply, stalled_documents, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "short-stalled").await;
+                assert_eq!(stalled_documents, documents, "same authorized scorer input");
+                assert_ne!(
+                    reply["result"]["isError"], true,
+                    "#217 short-stalled: optional rerank must leave time to return the fused answer; settlement={status}, reply={reply}"
+                );
+                assert_eq!(assert_recall_budget_fallback(&reply), fused);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 2));
+            } else {
+                let (reply, _, status) =
+                    observe_recall_rerank_budget(&mut handle, &wire, &scorer, "long-stalled").await;
+                assert_recall_budget_fallback(&reply);
+                assert_eq!(status, "CONSUMED");
+                assert_eq!(tokio::task::block_in_place(|| read_window_counts(&mut handle)), (0, 1));
+            }
+            stop_server(server).await.expect("stop recall fixture");
+        });
+    }));
+    runtime.block_on(delete_semantic_collection(
+        &harness.transport,
+        &harness.registry,
+        &harness.collection,
+    ));
+    finish_recall_project_fixture(&mut handle, run);
+}
+
+async fn issue_short_recall_window(handle: &mut Handle) {
+    tokio::task::block_in_place(|| {
+        let mut fixture = handle
+            .admin
+            .transaction()
+            .expect("shape synthetic quota period");
+        assert_eq!(
+            fixture.execute(
+                "DELETE FROM control.quota_windows WHERE tenant_id=$1 AND reserved=0 AND consumed=0",
+                &[&handle.tenant_id],
+            ).expect("remove unused seed window"),
+            1
+        );
+        // #217: with the fixture's 2s finalize reserve, 5.5s leaves less than the 4s local wait.
+        assert_eq!(
+            fixture
+                .execute(
+                    "UPDATE control.entitlement_snapshots SET effective=jsonb_set(effective,
+                 '{mcp.billable_operations.per_period,period_end}',
+                 to_jsonb(to_char((clock_timestamp()+interval '5.5 seconds') AT TIME ZONE 'UTC',
+                                  'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')))
+                 WHERE tenant_id=$1",
+                    &[&handle.tenant_id],
+                )
+                .expect("seed a short projected period"),
+            1
+        );
+        fixture
+            .commit()
+            .expect("publish synthetic period to fixture");
+    });
+    humaux_adapters::quota_repo::issue_window(&handle.maintenance, TenantId(handle.tenant_id))
+        .await
+        .expect("normal quota issuer accepts the short synthetic period");
+}
+
+async fn observe_recall_rerank_budget(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    scorer: &RecallBudgetScorer,
+    case: &str,
+) -> (Value, Vec<String>, String) {
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    let immediate = scorer.fail_immediately.load(Ordering::Relaxed);
+    let started = Instant::now();
+    let (http, reply) = tokio::time::timeout(
+        Duration::from_secs(9),
+        recall_call(wire.address, Some(wire.bearer), wire.args()),
+    )
+    .await
+    .expect("MCP answered within the fixture watchdog");
+    let returned = Instant::now();
+    assert_eq!(http, 200, "{case}: {reply}");
+    let mut entry = {
+        let mut entries = scorer.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1, "{case}: one scorer entry; reply={reply}");
+        entries.pop().unwrap()
+    };
+    assert_eq!(entry.documents.len(), 4, "{case}: authorized scorer input");
+    assert_eq!(
+        entry.completed.try_recv(),
+        if immediate {
+            Ok(())
+        } else {
+            Err(TryRecvError::Closed)
+        },
+        "{case}: immediate failure completed or held scorer was cancelled"
+    );
+    let row = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT r.status, extract(epoch FROM r.expires_at-r.created_at)::float8,
+                    r.expires_at=w.window_end, r.finished_at<r.expires_at, w.reserved, w.consumed
+             FROM control.usage_reservations r JOIN control.quota_windows w
+             USING(tenant_id,entitlement_key,window_start)
+             WHERE r.tenant_id=$1 AND r.request_id=$2 AND r.operation='recall.search'",
+                &[&handle.tenant_id, &entry.request_id],
+            )
+            .expect("real recall reservation and settlement for the scorer request")
+    });
+    let status: String = row.get(0);
+    let valid_for: f64 = row.get(1);
+    let window_capped: bool = row.get(2);
+    let settled_before_expiry: Option<bool> = row.get(3);
+    let reserved: i64 = row.get(4);
+    let consumed: i64 = row.get(5);
+    let settings = guard_settings();
+    let outer_ceiling = (valid_for - settings.finalize_timeout.as_secs_f64())
+        .min(settings.handler_timeout.as_secs_f64());
+    let scorer_to_reply = returned.duration_since(entry.entered);
+    println!(
+        "#217 {case}: request={} valid_for={valid_for:.3}s outer_ceiling={outer_ceiling:.3}s \
+         window_capped={window_capped} scorer_entry={:?} scorer_to_reply={scorer_to_reply:?} \
+         elapsed={:?} completed={immediate} settlement={status} before_expiry={settled_before_expiry:?} \
+         reserved={reserved} consumed={consumed} reply={reply}",
+        entry.request_id,
+        entry.entered.duration_since(started),
+        returned.duration_since(started),
+    );
+    if case == "long-stalled" {
+        assert!(!window_capped && outer_ceiling > 4.0);
+        assert!(scorer_to_reply >= Duration::from_secs(4));
+    } else {
+        assert!(
+            window_capped && (2.0..4.0).contains(&outer_ceiling),
+            "{case}"
+        );
+        assert!(scorer_to_reply < Duration::from_secs(4), "{case}");
+    }
+    assert_eq!(settled_before_expiry, Some(true), "{case}");
+    assert_eq!(reserved, 0, "{case}");
+    (reply, entry.documents, status)
+}
+
+fn assert_recall_budget_fallback(reply: &Value) -> &Value {
+    let result = assert_tool_response(reply, ToolName::Recall);
+    assert_eq!(
+        recalled_memory_ids(result).len(),
+        4,
+        "fused answer: {result}"
+    );
+    let completeness = &result["completeness"];
+    assert_eq!(completeness["candidate_count"], 4);
+    assert_eq!(completeness["reranked_count"], 0);
+    assert_eq!(
+        result["provenance"]["rerank_model_id"],
+        json!({"status":"cannot_establish"})
+    );
+    assert_eq!(
+        completeness["degradations"]
+            .as_array()
+            .expect("runtime degradations")
+            .iter()
+            .filter(|code| code.as_str() == Some("RERANK_PROVIDER_TIMEOUT"))
+            .count(),
+        1
+    );
+    &result["items"]
+}
+
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn recall_rerank_releases_body_transaction_before_fresh_project_attribution() {
