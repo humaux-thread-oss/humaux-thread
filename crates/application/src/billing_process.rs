@@ -362,7 +362,7 @@ async fn apply(
     let &plan = config
         .plans
         .get(&fetched.product)
-        .ok_or(ErrorCode::NotFound)?;
+        .unwrap_or(&config.free_plan_version);
     let free_plan = config.free_plan_version;
     let payment = if let EventKind::Payment(kind) = normalized.kind {
         let money = normalized.money.as_ref().ok_or(ErrorCode::InvalidInput)?;
