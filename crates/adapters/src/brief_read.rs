@@ -126,7 +126,7 @@ impl BriefReadPort for PostgresBriefReader {
             for row in rows {
                 let id = row.memory_id();
                 if let MemoryAttribution::Resolved(links) =
-                    read_memory_attribution(&mut tx, narrowed.tenant_id(), id)
+                    read_memory_attribution(&mut tx, narrowed.tenant_id().0, id.0)
                         .await
                         .map_err(|_| ErrorCode::DependencyUnavailable)?
                     && !links.iter().any(|link| Some(link.project_id) == project)
