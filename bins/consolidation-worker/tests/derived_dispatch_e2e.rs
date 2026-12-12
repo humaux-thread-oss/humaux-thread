@@ -44,7 +44,7 @@
 use humaux_adapters::consolidate_repo::PublishOutcome;
 use humaux_adapters::consolidate_repo::{build_rollup, resolve_consolidate_binding};
 use humaux_adapters::jobs::{self, DerivedJobType};
-use humaux_adapters::postgres::ConsolidationDbPool;
+use humaux_adapters::postgres::{ConsolidationDbPool, RuntimeDbPool};
 use humaux_application::consolidate::{
     ContentSha256, PrivateReasoningError, PrivateReasoningPort, PrivateReasoningResult,
     ProviderTraceRef, ReasoningRouteBindingId, ReasoningRouteBindingVersion,
@@ -702,6 +702,140 @@ fn g_m15_6_consolidation_waits_for_key_even_on_last_attempt() {
             assert_eq!(rollup_count(&mut handle, 0), 0);
         },
     );
+}
+
+struct RecoveryPort<'a> {
+    fake: &'a FakePort,
+    key_available: bool,
+}
+
+#[async_trait::async_trait]
+impl PrivateReasoningPort for RecoveryPort<'_> {
+    async fn infer(
+        &self,
+        req: SealedPrivateReasoningRequest,
+    ) -> Result<PrivateReasoningResult, PrivateReasoningError> {
+        if self.key_available {
+            return self.fake.infer(req).await;
+        }
+        self.fake.calls.fetch_add(1, Ordering::SeqCst);
+        Err(PrivateReasoningError::classified("WAITING_KEY"))
+    }
+}
+
+#[test]
+fn waiting_key_probe_dispatch_after_fake_key_replacement() {
+    probe_waiting_key_recovery(
+        "waiting_key_probe_dispatch_after_fake_key_replacement",
+        false,
+    );
+}
+
+#[test]
+fn waiting_key_probe_explicit_resume_control() {
+    probe_waiting_key_recovery("waiting_key_probe_explicit_resume_control", true);
+}
+
+fn probe_waiting_key_recovery(name: &str, explicit_resume: bool) {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(name, |mut handle| {
+        seed_memory(&mut handle, 0);
+        let tenant = handle.tenants[0].tenant_id;
+        let original_jobs = job_ids(&mut handle, 0);
+        assert_eq!(original_jobs.len(), 1);
+        let job = original_jobs[0];
+        let fake = FakePort {
+            calls: AtomicUsize::new(0),
+        };
+        let mut cfg = config("m15-key-recovery-probe", 60.0);
+        cfg.max_attempts = 1;
+        let state = |admin: &mut Client| {
+            let row = admin
+                .query_one(
+                    "SELECT status, attempt, lease_owner IS NULL AND lease_expires_at IS NULL \
+                     FROM ops.jobs WHERE job_id = $1 AND tenant_id = $2",
+                    &[&job, &tenant],
+                )
+                .expect("read the original consolidation job");
+            (
+                row.get::<_, String>(0),
+                row.get::<_, i32>(1),
+                row.get::<_, bool>(2),
+            )
+        };
+        let dispatch = |key_available| {
+            handle
+                .rt
+                .block_on(dispatch_pass(
+                    &handle.consolidation,
+                    |_tenant, _run| RecoveryPort {
+                        fake: &fake,
+                        key_available,
+                    },
+                    &cfg,
+                ))
+                .expect("consolidation dispatch pass")
+        };
+
+        let rejected = dispatch(false);
+        let parked = state(&mut handle.admin);
+        eprintln!("{name}: job={job} rejected={rejected:?} parked={parked:?}");
+        assert_eq!(
+            (
+                rejected.claimed,
+                rejected.waiting_key,
+                rejected.dead,
+                rejected.lost_lease
+            ),
+            (1, 1, 0, 0)
+        );
+        assert_eq!(parked, ("WAITING_KEY".into(), 1, true));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+
+        if explicit_resume {
+            // Isolate the downstream claim and publish path using the existing gateway-role helper.
+            let gateway_dsn = dsn_as_role(&handle.dsn, "role_gateway");
+            let resumed = handle.rt.block_on(async {
+                let gateway = RuntimeDbPool::connect(&gateway_dsn)
+                    .await
+                    .expect("connect as role_gateway");
+                jobs::resume_from_waiting_key(&gateway, tenant, job)
+                    .await
+                    .expect("explicit resume helper")
+            });
+            let pending = state(&mut handle.admin);
+            eprintln!("{name}: job={job} explicit_resume={resumed} state={pending:?}");
+            assert!(resumed);
+            assert_eq!(pending, ("PENDING".into(), 1, true));
+        }
+
+        let recovered = dispatch(true);
+        let after = state(&mut handle.admin);
+        let calls = fake.calls.load(Ordering::SeqCst);
+        let repeat = dispatch(true);
+        let rollups = rollup_count(&mut handle, 0);
+        assert_eq!(job_ids(&mut handle, 0), original_jobs);
+        eprintln!(
+            "{name}: job={job} key_available=true report={recovered:?} state={after:?} \
+             calls={calls} rollups={rollups} repeat_claimed={}",
+            repeat.claimed
+        );
+        assert_eq!(
+            (
+                recovered.claimed,
+                recovered.published,
+                recovered.dead,
+                recovered.lost_lease
+            ),
+            (1, 1, 0, 0),
+            "same job must publish once after the simulated key becomes usable"
+        );
+        assert_eq!((after.0.as_str(), after.1), ("DONE", 2));
+        assert_eq!(repeat.claimed, 0);
+        assert_eq!(calls, 2);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(rollups, 1);
+    });
 }
 
 /// (1) One worker pass, no tenant id anywhere in its inputs, completes work written to BOTH
