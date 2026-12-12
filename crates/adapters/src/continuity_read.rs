@@ -516,9 +516,9 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         requested_workspace: Option<WorkspaceId>,
         budget: ContextBudget,
     ) -> Result<ClosedContinuitySnapshot, ErrorCode> {
-        let mut tx = begin_read(&self.pool, authorization).await?;
-        let (facets, frozen) =
-            project_inputs_in_txn(&mut tx, authorization, project_id, requested_workspace).await?;
+        let tx = begin_read(&self.pool, authorization).await?;
+        let (tx, facets, frozen) =
+            project_inputs_in_txn(tx, authorization, project_id, requested_workspace).await?;
         let handoff = assemble(ClosedFrozenReads(frozen), budget);
         tx.commit()
             .await
@@ -551,14 +551,14 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
     }
 }
 
-/// Closes all authoritative facet sources and the selector snapshot before returning either.
-pub(crate) async fn project_inputs_in_txn(
-    tx: &mut Txn<'_>,
+/// Returns the same workspace-scoped transaction so subsequent reads share this snapshot.
+pub(crate) async fn project_inputs_in_txn<'c>(
+    mut tx: Txn<'c>,
     authorization: &impl ContinuityReadAuthorization,
     project_id: ProjectId,
     requested_workspace: Option<WorkspaceId>,
-) -> Result<([SourceFacetInput; 15], FrozenReads), ErrorCode> {
-    let raw = read_raw_slots(tx, authorization, project_id, requested_workspace).await?;
+) -> Result<(Txn<'c>, [SourceFacetInput; 15], FrozenReads), ErrorCode> {
+    let raw = read_raw_slots(&mut tx, authorization, project_id, requested_workspace).await?;
     if raw.is_empty() {
         return Err(ErrorCode::NotFound);
     }
@@ -597,10 +597,10 @@ pub(crate) async fn project_inputs_in_txn(
     let narrowed = authorization
         .narrow(workspace)
         .map_err(|_| ErrorCode::CannotEstablishCompleteness)?;
-    install_workspace_context(tx, workspace).await?;
+    install_workspace_context(&mut tx, workspace).await?;
     let mut facets = HashMap::with_capacity(ContinuityFacetKind::ALL.len());
     for row in raw {
-        let facet = close_slot(tx, &narrowed, row).await?;
+        let facet = close_slot(&mut tx, &narrowed, row).await?;
         if facets.insert(facet.kind, facet).is_some() {
             return Err(ErrorCode::CannotEstablishCompleteness);
         }
@@ -625,7 +625,7 @@ pub(crate) async fn project_inputs_in_txn(
         run_id: None,
         agent_id: None,
     };
-    let frozen = fetch_frozen_in_txn(tx, &narrowed, &scope).await?;
+    let frozen = fetch_frozen_in_txn(&mut tx, &narrowed, &scope).await?;
 
     let storage_token_sha256: [u8; 32] = Sha256::digest(storage_snapshot_token.as_bytes()).into();
     if frozen.context_snapshot_seq != storage_snapshot_seq
@@ -633,7 +633,7 @@ pub(crate) async fn project_inputs_in_txn(
     {
         return Err(ErrorCode::CannotEstablishCompleteness);
     }
-    Ok((facets, frozen))
+    Ok((tx, facets, frozen))
 }
 
 pub(crate) async fn begin_read<'a>(

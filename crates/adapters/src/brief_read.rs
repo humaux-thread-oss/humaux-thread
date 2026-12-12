@@ -96,10 +96,10 @@ impl<Authorization: ContinuityReadAuthorization> BriefReadPort<Authorization>
         };
         let mut tx = begin_read(&self.0, &narrowed).await?;
         let project = resolve_project(&mut tx, &req).await?;
-        let (facets, frozen) = if let Some(project) = project {
-            let (facets, frozen) =
-                project_inputs_in_txn(&mut tx, &narrowed, project, Some(req.workspace)).await?;
-            (Some(facets), frozen)
+        let (mut tx, facets, frozen) = if let Some(project) = project {
+            let (tx, facets, frozen) =
+                project_inputs_in_txn(tx, &narrowed, project, Some(req.workspace)).await?;
+            (tx, Some(facets), frozen)
         } else {
             let scope = Scope {
                 tenant_id: narrowed.tenant_id(),
@@ -110,7 +110,8 @@ impl<Authorization: ContinuityReadAuthorization> BriefReadPort<Authorization>
                 run_id: None,
                 agent_id: None,
             };
-            (None, fetch_frozen_in_txn(&mut tx, &narrowed, &scope).await?)
+            let frozen = fetch_frozen_in_txn(&mut tx, &narrowed, &scope).await?;
+            (tx, None, frozen)
         };
         let mut input = BriefInput {
             sections: std::array::from_fn(|_| Vec::new()),
