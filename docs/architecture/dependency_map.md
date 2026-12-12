@@ -20578,6 +20578,7 @@ modules naming it:
 - `billing-worker::creem`
 - `billing-worker::fake_creem`
 - `billing-worker::normalize`
+- `billing-worker::process`
 - `billing-worker::tests::cancel`
 - `billing-worker::tests::fetch`
 - `billing-worker::tests::normalization`
