@@ -1,0 +1,29 @@
+migration_id = "0359_projection_memory_text"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.memory_text_v') IS NOT NULL
+   AND to_regprocedure('projection.stream_point_ledger_scoped(uuid,text,uuid,text,text,text,text,uuid[],bigint[],uuid[])') IS NOT NULL
+   AND NOT has_table_privilege('role_retrieval_worker', 'private.memory_text_v', 'SELECT')
+   AND NOT has_any_column_privilege('role_retrieval_worker', 'private.events', 'SELECT')
+   AS precheck_ok
+"""
+
+postcheck = """
+SELECT has_table_privilege('role_retrieval_worker', 'private.memory_text_v', 'SELECT')
+   AND NOT has_table_privilege('role_retrieval_worker', 'private.events', 'SELECT')
+   AND has_column_privilege('role_retrieval_worker', 'private.events', 'event_id', 'SELECT')
+   AND has_column_privilege('role_retrieval_worker', 'private.events', 'payload', 'SELECT')
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'private.events'::regclass
+     AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('event_id', 'payload')
+     AND has_column_privilege('role_retrieval_worker', attrelid, attnum, 'SELECT'))
+   AND EXISTS (SELECT FROM pg_policy WHERE polrelid = 'private.events'::regclass
+     AND polname = 'events_retrieval_projectable_note' AND NOT polpermissive AND polcmd = 'r'
+     AND polroles = ARRAY['role_retrieval_worker'::regrole::oid])
+   AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent = 'private.events'::regclass
+     AND has_any_column_privilege('role_retrieval_worker', inhrelid, 'SELECT'))
+   AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Restore the 0322 ledger and deploy the previous projection snapshot together only if legacy notes still carry duplicate bodies. Remove the two retrieval SELECT grants and role policies together, then re-adopt the Event leaves. After writers omit the duplicate, repair forward using the canonical view."
+backup_restore_requirement = "No stored text or count data changes. Restore the catalog with 0359 and keep the existing Event partition adoption check. Rebuild derives text from the existing Memory and Event rows."

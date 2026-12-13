@@ -71,6 +71,14 @@ pub const PHASE_4: &[DodVerifier] = &[];
 
 pub const PHASE_6: &[DodVerifier] = &[
     DodVerifier {
+        id: "DOD-006",
+        phase: 6,
+        // §15.4 requires independent checkpoint and stream_log reads in the adapter.
+        fault: "advance_prefix_inconsistent_when_max_seq_disagrees_with_expected",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::stream_repo::advance_prefix",
+    },
+    DodVerifier {
         id: "DOD-007",
         phase: 6,
         // An unbalanced ledger must yield `cannot_establish` before any census can claim EXACT (§22.4, §22.5, §69).

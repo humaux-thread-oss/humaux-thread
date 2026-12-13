@@ -1,6 +1,6 @@
 //! `humaux-application` — Humaux Thread workspace crate（布局见 §58）。
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[]
-//! Called-by: [crate(humaux-adapters), crate(humaux-admin), crate(humaux-billing-worker), crate(humaux-consolidation-worker), crate(humaux-gateway), crate(humaux-maintenance), crate(humaux-private-worker), crate(humaux-protocol), crate(humaux-public-pool), crate(humaux-public-worker), crate(humaux-retrieval-worker), crate(humaux-retrieval-provider)]
+//! Called-by: [crate(humaux-adapters), crate(humaux-admin), crate(humaux-billing-worker), crate(humaux-consolidation-worker), crate(humaux-gateway), crate(humaux-maintenance), crate(humaux-private-worker), crate(humaux-protocol), crate(humaux-public-pool), crate(humaux-public-worker), crate(humaux-retrieval-worker), crate(humaux-retrieval-provider), crate(humaux-worker)]
 //! Invariants: []
 //! Spec: §58; §3; §78.3
 
@@ -10,6 +10,7 @@ pub mod auth;
 pub mod bearer;
 pub mod billing;
 pub mod billing_process;
+pub mod brief;
 pub mod cimd;
 pub mod confirm;
 pub mod consolidate;

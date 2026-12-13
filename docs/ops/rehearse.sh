@@ -499,23 +499,25 @@ MD_SPAWN_REFUSED=0
 MD_SETUP_OK=0
 if docker exec humaux-thread-pg psql -U postgres -d postgres -qc "CREATE DATABASE $MD_DB" >> $EV/rehearsal.log 2>&1 \
    && "$BIN_DIR"/xtask migrate --dsn "postgres://postgres:${HUMAUX_DEV_PG_SUPERUSER_PASSWORD:?}@$PG/$MD_DB" > $EV/maintenance-migrate.log 2>&1 \
-   && docker exec -i humaux-thread-pg psql -U postgres -d $MD_DB -v ON_ERROR_STOP=1 -v k=$MD_K -1 -q >> $EV/maintenance-seed.log 2>&1 <<'MDSQL'
-SELECT set_config('c35.k', :'k', false);
+   && docker exec -i humaux-thread-pg psql -U postgres -d $MD_DB -v ON_ERROR_STOP=1 -v k=$MD_K -v run_id="$CELL_ID" -1 -q >> $EV/maintenance-seed.log 2>&1 <<'MDSQL'
+SELECT set_config('c35.k', :'k', false), set_config('c35.run_id', :'run_id', false);
 -- Eight tenants, each: k expired confirm tokens, k expired snapshots (3 items each),
 -- k old DONE/DEAD jobs (no calls, no links, not distill), and one orphan ISSUED ticket whose Evidence carries an
 -- indexable memory (the reissue door's input; ADR-0062 D-L / D-N). Owner SQL, one transaction.
 DO $do$
 DECLARE
   k int := current_setting('c35.k')::int;
+  run_id uuid := current_setting('c35.run_id')::uuid;
   t uuid; u uuid; w uuid; s uuid; d uuid; e uuid; m uuid; sc uuid;
 BEGIN
   FOR i IN 1..8 LOOP
-    INSERT INTO control.tenants (name) VALUES ('c35 rehearsal maintenance ' || i) RETURNING tenant_id INTO t;
+    INSERT INTO control.tenants (name) VALUES ('c35 rehearsal maintenance ' || run_id || ' ' || i)
+      RETURNING tenant_id INTO t;
     INSERT INTO control.users (user_id) VALUES (gen_random_uuid()) RETURNING user_id INTO u;
     INSERT INTO control.workspaces (tenant_id, name) VALUES (t, 'c35 rh') RETURNING workspace_id INTO w;
     INSERT INTO control.confirm_tokens (tenant_id, user_id, operation, target_id, nonce_sha256, issued_at,
         expires_at, workspace_id)
-      SELECT t, u, 'c35.rh', gen_random_uuid(), sha256(convert_to(gen_random_uuid()::text, 'UTF8')),
+      SELECT t, u, 'memory.archive', run_id, sha256(convert_to(gen_random_uuid()::text, 'UTF8')),
         now() - interval '1 day', now() - interval '1 minute', w FROM generate_series(1, k);
     FOR j IN 1..k LOOP
       INSERT INTO ops.selection_snapshots (tenant_id, query_fingerprint, expires_at)
@@ -556,9 +558,20 @@ MDSQL
 then
   MD_SETUP_OK=1
 fi
+# Receipts are per tenant. The run owns these eight tenants and uses its UUID as the confirm fixture target.
+MD_TENANTS_SQL="select tenant_id from control.tenants where starts_with(name, 'c35 rehearsal maintenance $CELL_ID ')"
+MD_COUNTS_SQL="select
+  (select count(*) from control.confirm_tokens where tenant_id in ($MD_TENANTS_SQL)
+    and operation='memory.archive' and target_id='$CELL_ID'::uuid) as confirm_tokens,
+  (select count(*) from ops.selection_snapshots where tenant_id in ($MD_TENANTS_SQL)
+    and query_fingerprint='c35-rh') as snapshots,
+  (select count(*) from ops.jobs where tenant_id in ($MD_TENANTS_SQL)
+    and job_type='c35.rehearsal') as jobs"
+MD_COUNT_ROW_SQL="select confirm_tokens||' '||snapshots||' '||jobs from ($MD_COUNTS_SQL) counts"
+MD_LEFT_SQL="select confirm_tokens+snapshots+jobs from ($MD_COUNTS_SQL) counts"
 # Seeded counts per purge door, read once before the daemon starts (the receipts-balance baseline).
-MD_SEEDED=$(MDQ "select (select count(*) from control.confirm_tokens where operation='c35.rh')||' '||(select count(*) from ops.selection_snapshots where query_fingerprint='c35-rh')||' '||(select count(*) from ops.jobs where job_type='c35.rehearsal')")
-echo "maintenance daemon db: $MD_DB setup_ok=$MD_SETUP_OK k=$MD_K seeded(confirm snapshots jobs)=$MD_SEEDED orphans=$(MDQ "select count(*) from projection.stream_log where state='ISSUED'") migrate: $(tail -1 $EV/maintenance-migrate.log)" | tee -a $EV/rehearsal.log
+MD_SEEDED=$(MDQ "$MD_COUNT_ROW_SQL")
+echo "maintenance daemon db: $MD_DB setup_ok=$MD_SETUP_OK k=$MD_K seeded(confirm snapshots jobs)=$MD_SEEDED orphans=$(MDQ "select count(*) from projection.stream_log where tenant_id in ($MD_TENANTS_SQL) and state='ISSUED'") migrate: $(tail -1 $EV/maintenance-migrate.log)" | tee -a $EV/rehearsal.log
 print -r -- $MD_DB > $S/md.db   # for the TW twin's safety net: the one database name this run may drop
 for i in $(seq 1 30); do code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/mcp -H 'Origin: http://127.0.0.1:8080' --data '{}' 2>/dev/null); [ "$code" != "000" ] && break; sleep 1; done
 echo "gateway http=$code pw=$PW_PID rw=$RW_PID rp=$RP_PID gw=$GW_PID mh=$MH_PID" | tee -a $EV/rehearsal.log
@@ -610,10 +623,9 @@ wait_ready maintenance-serve md_readyz
 # ADR-0062 D-E / D-T: kill -9 while the doors are purging (the first receipt is in, rows are left), then the
 # same daemon again. Every purge is one statement with its receipt, so nothing can half-apply; the receipts
 # balance in step maintenance_drain grades it.
-MD_LEFT_SQL="select (select count(*) from control.confirm_tokens where operation='c35.rh')+(select count(*) from ops.selection_snapshots where query_fingerprint='c35-rh')+(select count(*) from ops.jobs where job_type='c35.rehearsal')"
 MD_K9_T0=$(date +%s); MD_K9_RECEIPTS=0
 while [ $(( $(date +%s) - MD_K9_T0 )) -le 60 ]; do
-  MD_K9_RECEIPTS=$(MDQ "select count(*) from ops.maintenance_receipts"); [ "${MD_K9_RECEIPTS:-0}" -gt 0 ] 2>/dev/null && break; sleep 0.2
+  MD_K9_RECEIPTS=$(MDQ "select count(*) from ops.maintenance_receipts where tenant_id in ($MD_TENANTS_SQL) and task in ('confirm_tokens','selection_snapshots','terminal_jobs')"); [ "${MD_K9_RECEIPTS:-0}" -gt 0 ] 2>/dev/null && break; sleep 0.2
 done
 own_signal $S/md.pid humaux-maintenance 9 15 | tee -a $EV/rehearsal.log
 MD_K9_LEFT=$(MDQ "$MD_LEFT_SQL")
@@ -2657,8 +2669,8 @@ MD_D0=$(date +%s); MD_LEFT=-1
 while [ $(( $(date +%s) - MD_D0 )) -le $(( MD_K * 8 / 2 + 120 )) ]; do
   MD_LEFT=$(MDQ "$MD_LEFT_SQL"); [ "$MD_LEFT" = 0 ] && break; sleep 3
 done
-MD_REMAINING=$(MDQ "select (select count(*) from control.confirm_tokens where operation='c35.rh')||' '||(select count(*) from ops.selection_snapshots where query_fingerprint='c35-rh')||' '||(select count(*) from ops.jobs where job_type='c35.rehearsal')")
-MD_RECEIPTS=$(MDQ "select coalesce(sum(affected) filter (where task='confirm_tokens'),0)||' '||coalesce(sum(affected) filter (where task='selection_snapshots'),0)||' '||coalesce(sum(affected) filter (where task='terminal_jobs'),0) from ops.maintenance_receipts")
+MD_REMAINING=$(MDQ "$MD_COUNT_ROW_SQL")
+MD_RECEIPTS=$(MDQ "select coalesce(sum(affected) filter (where task='confirm_tokens'),0)||' '||coalesce(sum(affected) filter (where task='selection_snapshots'),0)||' '||coalesce(sum(affected) filter (where task='terminal_jobs'),0) from ops.maintenance_receipts where tenant_id in ($MD_TENANTS_SQL)")
 MD_BAL_BAD=0; MD_BAL_LINE=""; MD_TASKS=(confirm_tokens selection_snapshots terminal_jobs)
 MD_SA=(${=MD_SEEDED}); MD_RA=(${=MD_REMAINING}); MD_AA=(${=MD_RECEIPTS})
 for MD_I in 1 2 3; do
@@ -2668,7 +2680,7 @@ for MD_I in 1 2 3; do
   echo "maintenance receipts balance $MD_T: seeded=$MD_S remaining=$MD_R receipts_affected=$MD_A ok=$MD_OK" | tee -a $EV/rehearsal.log
   MD_BAL_LINE+="${MD_BAL_LINE:+,}$MD_T=$MD_S-$MD_R/$MD_A"
 done
-MD_ORPHANS=$(MDQ "select count(*) from projection.stream_log s where s.stream_seq = 1 and s.commit_seq between 1 and 8 and s.state = 'LOST' and (select count(*) from projection.ticket_reissues r where r.tenant_id = s.tenant_id and r.source_commit_seq = s.commit_seq) = 1")
+MD_ORPHANS=$(MDQ "select count(*) from projection.stream_log s where s.tenant_id in ($MD_TENANTS_SQL) and s.stream_seq = 1 and s.commit_seq between 1 and 8 and s.state = 'LOST' and (select count(*) from projection.ticket_reissues r where r.tenant_id = s.tenant_id and r.source_commit_seq = s.commit_seq) = 1")
 MD_STATUS=$(curl -fsS http://127.0.0.1:${OPS_PORTS[humaux-maintenance:serve]}/status 2>/dev/null | python3 -c "
 import sys,json
 try: d=json.load(sys.stdin); print('%d %s %s' % (d.get('cycles',0), d['readiness']['state'], ','.join('%s:%s/%s' % (t['task'], t['affected'], t['failed']) for t in d.get('last_cycle') or [])))
@@ -2679,9 +2691,9 @@ MD_CURRENT=$(md_daemon_db)
 # reissued at most once per cool-down window. With no runner here every reissued ticket goes LOST again, so the
 # chain repeats for the whole soak; each link must keep both spacings.
 MD_COOLDOWN=2
-MD_REISSUE_EARLY=$(MDQ "select count(*) from projection.ticket_reissues r join projection.stream_log s on s.tenant_id = r.tenant_id and s.commit_seq = r.source_commit_seq where r.source_state = 'LOST' and (s.lost_at is null or r.reissued_at < s.lost_at + interval '$MD_COOLDOWN seconds')")
-MD_REISSUE_DENSE=$(MDQ "select count(*) from (select r.reissued_at - lag(r.reissued_at) over (partition by r.tenant_id, o.evidence_id order by r.reissued_at) as gap from projection.ticket_reissues r join ops.outbox o on o.tenant_id = r.tenant_id and o.commit_seq = r.reissued_commit_seq) g where g.gap < interval '$MD_COOLDOWN seconds'")
-MD_REISSUES=$(MDQ "select count(*) from projection.ticket_reissues")
+MD_REISSUE_EARLY=$(MDQ "select count(*) from projection.ticket_reissues r join projection.stream_log s on s.tenant_id = r.tenant_id and s.commit_seq = r.source_commit_seq where r.tenant_id in ($MD_TENANTS_SQL) and r.source_state = 'LOST' and (s.lost_at is null or r.reissued_at < s.lost_at + interval '$MD_COOLDOWN seconds')")
+MD_REISSUE_DENSE=$(MDQ "select count(*) from (select r.reissued_at - lag(r.reissued_at) over (partition by r.tenant_id, o.evidence_id order by r.reissued_at) as gap from projection.ticket_reissues r join ops.outbox o on o.tenant_id = r.tenant_id and o.commit_seq = r.reissued_commit_seq where r.tenant_id in ($MD_TENANTS_SQL)) g where g.gap < interval '$MD_COOLDOWN seconds'")
+MD_REISSUES=$(MDQ "select count(*) from projection.ticket_reissues where tenant_id in ($MD_TENANTS_SQL)")
 echo "maintenance_drain: left=$MD_LEFT after $(( $(date +%s) - MD_D0 ))s; orphans LOST+reissued once=$MD_ORPHANS/8; status(cycles state last_cycle)=$MD_STATUS /metrics=$MD_CODE daemon_db=$MD_CURRENT" | tee -a $EV/rehearsal.log
 assert_eq "maintenance_daemon_db_is_throwaway(db=$MD_CURRENT, shared=$DB, spawn_refused=$MD_SPAWN_REFUSED)" "$([ "$MD_CURRENT" = "$MD_DB" ] && [ "$MD_CURRENT" != "$DB" ] && [ "$MD_SPAWN_REFUSED" = 0 ] && echo 1 || echo 0)" 1
 assert_eq "maintenance_reissue_waits_cooldown_after_lost(reissues=$MD_REISSUES, dense=${MD_REISSUE_DENSE:-?})" "${MD_REISSUE_EARLY:-x}:${MD_REISSUE_DENSE:-x}" "0:0"

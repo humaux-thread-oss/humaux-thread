@@ -13072,15 +13072,23 @@ fn m13_2_needles() -> Vec<String> {
 
 /// How many times `text` (comments already dropped) names a dormant highwater as a whole identifier.
 fn m13_2_mentions(text: &str, needles: &[String]) -> usize {
+    let continues_identifier = |ch: char| {
+        if ch.is_ascii() {
+            is_ident_byte(ch as u8)
+        } else {
+            // Between two letters, the parser accepts exactly a Rust identifier continuation.
+            syn::parse_str::<syn::Ident>(&format!("a{ch}a")).is_ok()
+        }
+    };
     needles
         .iter()
         .map(|needle| {
             text.match_indices(needle.as_str())
                 .filter(|(idx, _)| {
-                    !text
-                        .as_bytes()
-                        .get(idx + needle.len())
-                        .is_some_and(|b| is_ident_byte(*b))
+                    let before = text[..*idx].chars().next_back();
+                    let after = text[idx + needle.len()..].chars().next();
+                    !before.is_some_and(continues_identifier)
+                        && !after.is_some_and(continues_identifier)
                 })
                 .count()
         })
@@ -20516,13 +20524,15 @@ fn backup_catalog_fk_closure(tables: &[DbTable], rows: &[CatalogRow]) -> Vec<Str
 /// fences are the two revocation facts that serving reads, their NOT NULL parent `ops.outbox` and the email opt-outs;
 /// `staging.sanitized_public_candidates` is the trigger parent of the assessed branch of 0126. Trigger dependencies
 /// are outside G-M23-3b (it reads foreign keys only); the M23-4 drill (withdraw + revoke after restore) covers them.
-const D5_RESTORE_DEPENDENCIES: [&str; 6] = [
+/// Deletion replay reads recorded steps to resume without repeating completed work.
+const D5_RESTORE_DEPENDENCIES: [&str; 7] = [
     "ops.public_release_revocations",
     "ops.anonymous_public_revocations",
     "ops.outbox",
     "ops.email_suppressions",
     "control.notification_preferences",
     "staging.sanitized_public_candidates",
+    "ops.deletion_plan_steps",
 ];
 
 /// Whether `table` is a KNOWLEDGE row of the parsed catalog.
@@ -35033,8 +35043,8 @@ async fn serving_version_in_txn() {}
         );
     }
 
-    /// Green fixture, plus everything that must NOT count: a comment naming a column, a test module, a test tree, and a
-    /// longer identifier that merely starts with a needle.
+    /// Green fixture, plus everything that must NOT count: a comment naming a column, a test module, a test tree, and
+    /// longer identifiers containing a needle at either boundary.
     #[test]
     fn m13_2_passes_and_ignores_comments_test_modules_test_trees_and_longer_identifiers() {
         let tmp = fresh_tmp("m13-2-green");
@@ -35046,6 +35056,16 @@ async fn serving_version_in_txn() {}
                 "// {M13_2_EVIDENCE_COLUMN} is dormant (ADR-0110 D-B)\nfn f() -> u8 {{ let {M13_2_KNOWLEDGE_FIELD}x = 1; \
                  {M13_2_KNOWLEDGE_FIELD}x }}\n#[cfg(test)]\nmod tests {{ const S: &str = \"{M13_2_EVIDENCE_COLUMN}\"; }}\n"
             ),
+        );
+        m07_write(
+            &tmp,
+            "bins/gateway/src/saved.rs",
+            "fn demo() -> u64 { let saved_evidence_hw = 1; saved_evidence_hw }\n",
+        );
+        m07_write(
+            &tmp,
+            "bins/gateway/src/unicode.rs",
+            "fn demo() -> u64 { let 猫evidence_hw = 1; let knowledge_hw\u{301} = 2; 猫evidence_hw + knowledge_hw\u{301} }\n",
         );
         m07_write(
             &tmp,
@@ -37473,50 +37493,62 @@ mod backup_catalog_tests {
     /// `if closure {` wiring in `backup_catalog_gate` and turns this red.
     #[test]
     fn backup_catalog_gate_runs_the_d5_pin_end_to_end() {
-        let dir = std::env::temp_dir().join(format!("bc-d5-{}", std::process::id()));
+        assert_d5_gate_rejects_exclusion("ops.outbox");
+    }
+
+    #[test]
+    fn backup_catalog_d5_requires_deletion_plan_steps() {
+        assert_d5_gate_rejects_exclusion("ops.deletion_plan_steps");
+    }
+
+    fn assert_d5_gate_rejects_exclusion(excluded: &str) {
+        // ADR-0121 D-A lists these independently of the production pin.
+        let expected = [
+            "ops.public_release_revocations",
+            "ops.anonymous_public_revocations",
+            "ops.outbox",
+            "ops.email_suppressions",
+            "control.notification_preferences",
+            "staging.sanitized_public_candidates",
+            "ops.deletion_plan_steps",
+        ];
+        let dir = std::env::temp_dir().join(format!("bc-d5-{excluded}-{}", std::process::id()));
         fs::create_dir_all(dir.join("docs/architecture")).unwrap();
-        let sections: Vec<(&str, &str, &[&str])> = D5_RESTORE_DEPENDENCIES
+        let sections: Vec<(&str, &str, &[&str])> = expected
             .iter()
             .chain(M04_BILLING_BACKUP_TABLES.iter())
             .map(|t| (*t, "table", &[] as &[&str]))
             .collect();
         fs::write(dir.join(DB_OBJECTS), bc_db(&sections)).unwrap();
-        let catalog = |excluded: &str| {
-            let rows: Vec<(&str, &str)> = D5_RESTORE_DEPENDENCIES
-                .iter()
-                .chain(M04_BILLING_BACKUP_TABLES.iter())
-                .map(|t| {
-                    (
-                        *t,
-                        if *t == excluded {
-                            BC_EXCLUDED
-                        } else {
-                            BC_KNOWLEDGE
-                        },
-                    )
-                })
-                .collect();
-            bc_catalog(&rows)
-        };
-        fs::write(dir.join(BACKUP_CATALOG), catalog("")).unwrap();
+        let mut rows: Vec<_> = sections
+            .iter()
+            .map(|(t, _, _)| (*t, BC_KNOWLEDGE))
+            .collect();
+        fs::write(dir.join(BACKUP_CATALOG), bc_catalog(&rows)).unwrap();
         for closure in [false, true] {
             assert_eq!(backup_catalog_gate(&dir, closure), Verdict::Pass);
         }
-        fs::write(dir.join(BACKUP_CATALOG), catalog("ops.outbox")).unwrap();
+        let index = rows.iter().position(|(t, _)| *t == excluded).unwrap();
+        rows[index].1 = BC_EXCLUDED;
+        fs::write(dir.join(BACKUP_CATALOG), bc_catalog(&rows)).unwrap();
         assert_eq!(
             backup_catalog_gate(&dir, false),
             Verdict::Pass,
             "G-M23-3 judges completeness only"
         );
-        match backup_catalog_gate(&dir, true) {
+        let check_pin = || match backup_catalog_gate(&dir, true) {
             Verdict::Fail(found) => assert!(
                 found
                     .iter()
-                    .any(|p| p.starts_with("G-M23-3b: M23 D5 pin") && p.contains("`ops.outbox`")),
+                    .any(|p| p.starts_with(&format!("G-M23-3b: M23 D5 pin: `{excluded}`"))),
                 "{found:?}"
             ),
-            other => panic!("an EXCLUDED D5 row must fail G-M23-3b, got {other:?}"),
-        }
+            other => panic!("expected D5 failure for {excluded}, got {other:?}"),
+        };
+        check_pin();
+        rows.remove(index);
+        fs::write(dir.join(BACKUP_CATALOG), bc_catalog(&rows)).unwrap();
+        check_pin();
         let _ = fs::remove_dir_all(&dir);
     }
 

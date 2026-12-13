@@ -3,7 +3,7 @@
 //!   according to adapter policy -> commit stream checkpoint".
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection,
 //!   serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[private.evidence_objects,
-//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects,
+//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_text_v, private.memory_subjects,
 //!   projection.card_profile_policies, projection.embedding_fingerprints, projection.memory_vectors,
 //!   projection.private_memory_points, projection.rebuild_tickets]
 //!   w=[ops.outbox, projection.stream_log],
@@ -602,6 +602,8 @@ fn to_system_time(t: OffsetDateTime) -> std::time::SystemTime {
 pub(crate) struct ResolvedMemory {
     memory_id: MemoryId,
     content: serde_json::Value,
+    canonical_title: Option<String>,
+    canonical_body: Option<String>,
     visibility: humaux_domain::identity::VisibilityDescriptor,
     memory_type: MemoryType,
     status: AuthorityStatus,
@@ -653,7 +655,7 @@ async fn resolve_memories(
     commit_seq: i64,
 ) -> Result<Vec<ResolvedMemory>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT m.memory_id, m.content, m.visibility_class, m.visibility_user_id, \
+        "SELECT m.memory_id, m.content, mt.title AS canonical_title, mt.body AS canonical_body, m.visibility_class, m.visibility_user_id, \
                 m.visibility_workspace_id, m.memory_type, m.status, m.authority_class, \
                 m.occurred_at, m.effective_from, m.created_at, m.updated_at, eo.data_class, \
                 m.archived_at IS NOT NULL AS archived, \
@@ -664,6 +666,7 @@ async fn resolve_memories(
          FROM ops.outbox ob \
          JOIN private.memory_evidence me ON me.evidence_id = ob.evidence_id \
          JOIN private.memory_records m ON m.memory_id = me.memory_id \
+         JOIN private.memory_text_v mt ON mt.tenant_id = m.tenant_id AND mt.memory_id = m.memory_id \
          JOIN private.evidence_objects eo ON eo.evidence_id = ob.evidence_id \
          WHERE ob.tenant_id = $1 AND ob.commit_seq = $2 \
          ORDER BY (me.role = 'PRIMARY') DESC, me.ordinal ASC",
@@ -730,6 +733,8 @@ async fn parse_resolved_memory(
     Ok(Some(ResolvedMemory {
         memory_id: MemoryId(memory_id),
         content: row.try_get("content")?,
+        canonical_title: row.try_get("canonical_title")?,
+        canonical_body: row.try_get("canonical_body")?,
         visibility,
         memory_type,
         status,
@@ -753,17 +758,17 @@ fn extract_str(value: &serde_json::Value, key: &str) -> Option<String> {
 
 /// Builds the [`CardInput`] this worker plans from ([`build_projection_plan`], for the rebuild verifier too, through
 /// [`plan_slots`]) from a [`ResolvedMemory`].
-/// `content` is arbitrary `jsonb` (§8.5) — `title`/`key_claim`/`evidence_excerpt` are read as
-/// optional string fields on it, falling back to a truncated stringified `content` for `title`
-/// only (never for `key_claim`/`evidence_excerpt` — a missing one of those is a genuine §18.4
-/// "缺字段", not something to paper over here). A bare JSON string is not a record with missing
-/// fields: it is the whole statement, so it is the claim and the title.
+/// The view supplies title and body. Raw content supplies the other card fields and the historical
+/// display fallbacks. A standalone JSON string is the whole statement of an ordinary correction.
 fn card_input(memory: &ResolvedMemory, workspace_id: WorkspaceId) -> CardInput {
-    // ADR-0057 D-B: `memory.correct` stores the user's corrected text verbatim as a JSON string
-    // (gateway `memory_correct`); read as an object it had no claim, so every correction settled
-    // FAILED `card_unbuildable` and the corrected memory never reached the index.
-    let statement = memory.content.as_str();
-    let title = extract_str(&memory.content, "title")
+    let statement = if memory.is_identity_note {
+        None
+    } else {
+        memory.content.as_str()
+    };
+    let title = memory
+        .canonical_title
+        .clone()
         .or_else(|| statement.map(|text| text.chars().take(80).collect()))
         .unwrap_or_else(|| memory.content.to_string().chars().take(80).collect());
     let entities = memory
@@ -791,7 +796,9 @@ fn card_input(memory: &ResolvedMemory, workspace_id: WorkspaceId) -> CardInput {
                 .unwrap_or(memory.created_at),
         ),
         title,
-        key_claim: extract_str(&memory.content, "key_claim")
+        key_claim: memory
+            .canonical_body
+            .clone()
             .or_else(|| statement.map(str::to_owned)),
         entities,
         evidence_excerpt: extract_str(&memory.content, "evidence_excerpt"),

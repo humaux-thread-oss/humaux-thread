@@ -12,6 +12,8 @@ edition = "cloud"
 workspace = true
 
 [dependencies]
+# why: bound one processor attempt and direct provider waits (§71.3); used-by: [billing-worker::process]
+tokio = { version = "1", features = ["time"] }
 # why: existing billing vocabularies and closed error codes (§52, §78.2); used-by: [billing-worker::normalize, billing-worker::signature, tests]
 humaux-domain = { path = "../../crates/domain" }
 # why: webhook envelope parsing (§71.3); used-by: [billing-worker::normalize, tests]
@@ -50,4 +52,4 @@ uuid = { version = "1.25.0", features = ["v4"] }
 # why: test-only loopback Creem routes (§79.4); used-by: [billing-worker::fake_creem, tests]
 axum = "0.8"
 # why: test HTTP double lifecycle (§79.4); used-by: [billing-worker::fake_creem, tests]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "test-util"] }

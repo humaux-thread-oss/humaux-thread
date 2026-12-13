@@ -900,7 +900,7 @@ impl GatewayGuard {
                 operation,
                 raw_arguments,
                 &admitted,
-                handler,
+                |request, _| handler(request),
                 publication,
             )
             .await
@@ -983,8 +983,15 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
-                .await
+            self.read_admitted(
+                context,
+                operation,
+                raw_arguments,
+                &admitted,
+                |request, _| handler(request),
+                None,
+            )
+            .await
         }
         .await;
         self.record_request(operation, &result);
@@ -1077,8 +1084,15 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
-                .await
+            self.read_admitted(
+                context,
+                operation,
+                raw_arguments,
+                &admitted,
+                |request, _| handler(request),
+                None,
+            )
+            .await
         }
         .await;
         self.record_request(operation, &result);
@@ -1124,8 +1138,15 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
-                .await
+            self.read_admitted(
+                context,
+                operation,
+                raw_arguments,
+                &admitted,
+                |request, _| handler(request),
+                None,
+            )
+            .await
         }
         .await;
         self.record_request(operation, &result);
@@ -1145,7 +1166,7 @@ impl GatewayGuard {
         publication: Option<ReadPublication<'_, T>>,
     ) -> Result<T, ErrorCode>
     where
-        F: FnOnce(AuthorizedRequest) -> Fut,
+        F: FnOnce(AuthorizedRequest, Instant) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
         let result = async {
@@ -1832,7 +1853,7 @@ impl GatewayGuard {
         publication: Option<ReadPublication<'_, T>>,
     ) -> Result<T, ErrorCode>
     where
-        F: FnOnce(AuthorizedRequest) -> Fut,
+        F: FnOnce(AuthorizedRequest, Instant) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
         let store = self.ports.quota.as_ref();
@@ -1844,26 +1865,29 @@ impl GatewayGuard {
             Ok(value) => value,
             Err(code) => return self.denied(context, operation, admitted, code).await,
         };
+        let execution_started = Instant::now();
         let execution_limit = reservation
             .as_ref()
             .map(|r| {
                 r.valid_for()
-                    .saturating_sub(reservation_started.elapsed())
+                    .saturating_sub(execution_started.duration_since(reservation_started))
                     .saturating_sub(self.settings.finalize_timeout)
                     .min(self.settings.handler_timeout)
             })
             .unwrap_or(self.settings.handler_timeout);
         let result = if execution_limit.is_zero() {
             Err(ErrorCode::Conflict)
-        } else {
-            tokio::time::timeout(execution_limit, async {
-                let result = handler(admitted.request.clone()).await;
+        } else if let Some(deadline) = execution_started.checked_add(execution_limit) {
+            tokio::time::timeout_at(deadline.into(), async {
+                let result = handler(admitted.request.clone(), deadline).await;
                 self.recheck_revocable_read(context, operation, admitted)
                     .await?;
                 result
             })
             .await
             .unwrap_or(Err(ErrorCode::DependencyUnavailable))
+        } else {
+            Err(ErrorCode::DependencyUnavailable)
         };
         let consume = !execution_limit.is_zero() && admitted.charge_policy.consumes(&result);
         let defer_finished = consume

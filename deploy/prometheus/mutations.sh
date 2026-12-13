@@ -90,11 +90,14 @@ cap_mem_crit|alerts.rules.yml|host_memory_available_bytes < 2147483648|host_memo
 cap_rej_crit|alerts.rules.yml|> 0.02|> 0.20|CapacityRejectionRatioCritical
 cap_rej_filter|alerts.rules.yml|sum(rate(admission_rejected_total{reason!="key_limit"}[15m])) / (sum(rate(humaux_mcp_requests_total[15m])) + sum(rate(admission_rejected_total[15m]))) > 0.005 and sum(changes(admission_rejected_total{reason!="key_limit"}[15m])) > 1|sum(rate(admission_rejected_total[15m])) / (sum(rate(humaux_mcp_requests_total[15m])) + sum(rate(admission_rejected_total[15m]))) > 0.005 and sum(changes(admission_rejected_total[15m])) > 1|CapacityRejectionRatioHigh
 cap_changes|alerts.rules.yml| and sum(changes(admission_rejected_total{reason!="key_limit"}[15m])) > 1||CapacityRejectionRatioHigh
+cap_rej_reason_high|alerts.rules.yml|topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[15m])))|bottomk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[15m])))|CapacityRejectionRatioHigh
+cap_rej_reason_critical|alerts.rules.yml|topk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[5m])))|bottomk(1, sum by (reason) (rate(admission_rejected_total{reason!="key_limit"}[5m])))|CapacityRejectionRatioCritical
 rec_cpu|alerts.rules.yml|0.70 - host_cpu_busy_ratio|0.80 - host_cpu_busy_ratio|expr:capacity:headroom_cpu_ratio
 rec_mem|alerts.rules.yml|host_memory_available_bytes - 4294967296|host_memory_available_bytes - 3221225472|expr:capacity:headroom_memory_bytes
 rec_psi|alerts.rules.yml|0.20 - host_pressure_ratio{resource="cpu",kind="some"}|0.30 - host_pressure_ratio{resource="cpu",kind="some"}|expr:capacity:headroom_psi_cpu_ratio
 rec_disk|alerts.rules.yml|backup_disk_free_bytes{volume="pgdata"} - 8053063680|backup_disk_free_bytes{volume="pgdata"} - 4294967296|expr:capacity:headroom_disk_bytes
 rec_users|alerts.rules.yml|(0.70 - max by (instance) (host_cpu_busy_ratio))|(0.80 - max by (instance) (host_cpu_busy_ratio))|expr:capacity:additional_users
+report_resource|alerts.rules.yml|bottomk(1, capacity:additional_users_by_resource)|topk(1, capacity:additional_users_by_resource)|CapacityHeadroomReport
 stage_output|alerts.rules.yml|stage_last_success_timestamp_seconds > stage_last_output_timestamp_seconds|stage_last_run_timestamp_seconds > stage_last_output_timestamp_seconds|MaintenanceStageNoOutput
 stage_policy|alerts.rules.yml|stage=~|stage!~|MaintenanceStageNoOutput
 stage_cannot|alerts.rules.yml|stage_state == 5|stage_state == 2|MaintenanceStageCannotRun

@@ -2,24 +2,24 @@
 //!   Postgres and a real Qdrant.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-projection, humaux-retrieval-provider, humaux-testkit, postgres, serde_json, sha2, sqlx, time, tokio];
-//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq, private.ingest_tickets] w=[control.memberships,
+//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq, private.ingest_tickets, private.memory_text_v] w=[control.memberships,
 //!   control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships,
 //!   control.workspaces, ops.jobs, ops.outbox, private.events, private.evidence_objects,
 //!   private.identity_note_materializations, private.memory_affects, private.memory_evidence, private.memory_records,
 //!   private.memory_subjects, private.subjects, projection.card_profile_policies, projection.memory_vectors,
-//!   projection.private_memory_points, projection.stream_checkpoints, projection.stream_log,
-//!   projection.tenant_placements]
+//!   projection.private_memory_points, projection.rebuild_runs, projection.rebuild_tickets,
+//!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements]
 //!   x=[private.memory_subject_visibility_ok, projection.note_chunk_count],
-//!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger],
-//!   PostgreSQL(role_retrieval_worker), Qdrant(*),
+//!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[projection.stream_point_ledger, projection.stream_point_ledger_scoped],
+//!   PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker) r=[private.events, private.memory_text_v], Qdrant(*),
 //!   subprocess(gitleaks)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_URL]; modules=[adapters::affect_repo, adapters::memory_governance_repo, adapters::postgres,
-//!   adapters::private_projection_registry, adapters::projection_worker, adapters::qdrant, adapters::remember,
-//!   adapters::tests::support::governance_ops, adapters::tests::support::token_keys, domain::authority,
+//!   adapters::private_projection_registry, adapters::projection_worker, adapters::qdrant, adapters::rebuild,
+//!   adapters::remember, adapters::tests::support::governance_ops, adapters::tests::support::token_keys, domain::authority,
 //!   domain::confirm, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::identity, domain::ids,
 //!   domain::memory, domain::subject, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::note_chunks, projection::serving,
-//!   retrieval-provider::adapters, retrieval-provider::contract]
+//!   projection::stream, retrieval-provider::adapters, retrieval-provider::contract]
 //! Called-by: [cargo-test]
 //! Invariants: [uses a throwaway tenant and Qdrant collection cleaned up on Drop; a ticket is marked done only after
 //!   search-visible confirmation; M10-2 archives use fenced payload-only writes with unchanged vectors and no provider;
@@ -176,6 +176,8 @@ impl Drop for Handle {
              DELETE FROM projection.memory_vectors WHERE tenant_id = '{0}'; \
              DELETE FROM projection.tenant_placements WHERE tenant_id = '{0}'; \
              DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.rebuild_tickets WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.rebuild_runs WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence USING private.memory_records m \
@@ -526,6 +528,7 @@ fn seed_memory_with_visibility(
         "TENANT_SHARED",
         None,
         None,
+        None,
     )
 }
 
@@ -546,6 +549,7 @@ fn seed_memory_with_visibility_and_evidence(
     evidence_visibility_class: &str,
     evidence_visibility_user_id: Option<Uuid>,
     evidence_visibility_workspace_id: Option<Uuid>,
+    note_body: Option<&str>,
 ) -> (i64, Uuid) {
     // §6.1.2 WITH CHECK: writing USER_PRIVATE/WORKSPACE_SHARED evidence needs the acting
     // member in `humaux.user_id` (remember.rs:450 sets it from `authorization_user_id`) — and
@@ -564,7 +568,7 @@ fn seed_memory_with_visibility_and_evidence(
         consistency_token_expires_at: time::OffsetDateTime::now_utc()
             + std::time::Duration::from_secs(3600),
         batch_id: None,
-        payload_sha256: payload_sha256(content.as_bytes()),
+        payload_sha256: payload_sha256(note_body.unwrap_or(content).as_bytes()),
         data_class: "INTERNAL".to_owned(),
         origin_class: EvidenceOriginClass::DirectUserInput,
         origin_principal_id: None,
@@ -575,7 +579,10 @@ fn seed_memory_with_visibility_and_evidence(
         reasoning_domain_id: handle.reasoning_domain_id,
         occurred_at: None,
         event_kind: "MANUAL_NOTE".to_owned(),
-        event_payload: serde_json::json!({ "content": content }),
+        event_payload: note_body.map_or_else(
+            || serde_json::json!({ "content": content }),
+            |body| serde_json::json!(body),
+        ),
         subjects: humaux_domain::subject::SubjectDeclaration::default(),
         affects: Vec::new(),
         mood_half_life: None,
@@ -1875,6 +1882,7 @@ fn non_tenant_shared_evidence_still_resolves_and_advances_checkpoint() {
                 "USER_PRIVATE",
                 Some(user_a),
                 None,
+                None,
             );
             let (seq2, _) = seed_memory_with_visibility_and_evidence(
                 &mut handle,
@@ -1886,6 +1894,7 @@ fn non_tenant_shared_evidence_still_resolves_and_advances_checkpoint() {
                 "WORKSPACE_SHARED",
                 None,
                 Some(workspace_w),
+                None,
             );
             assert_eq!((seq1, seq2), (1, 2));
             let provider = Arc::new(TestDoubleProvider::new(
@@ -3999,14 +4008,23 @@ mod note_chunk_projection {
     /// One identity note in `scope_id`: the fixture's Evidence + Memory, its content made a note's (`title`,
     /// `key_claim` = the body, ADR-0067 D-E) and the identity contract naming the Memory as the Evidence's output.
     fn seed_note(handle: &mut Handle, scope_id: Uuid, title: &str, body: &str) -> (i64, Uuid) {
-        let (seq, memory_id) = seed_memory_with_visibility(
+        let (seq, memory_id) = seed_memory_with_visibility_and_evidence(
             handle,
             scope_id,
             &format!("note evidence {}", Uuid::new_v4()),
             "TENANT_SHARED",
             None,
             None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some(body),
         );
+        bind_note(handle, memory_id, title, body);
+        (seq, memory_id)
+    }
+
+    fn bind_note(handle: &mut Handle, memory_id: Uuid, title: &str, body: &str) {
         let body_sha256 = Sha256::digest(body.as_bytes()).to_vec();
         let mut txn = handle.admin.transaction().expect("owner transaction");
         txn.execute(
@@ -4027,7 +4045,414 @@ mod note_chunk_projection {
         )
         .expect("bind the identity contract");
         txn.commit().expect("commit the note");
-        (seq, memory_id)
+    }
+
+    fn seed_private_note(handle: &mut Handle, workspace: Uuid, member: Uuid) -> Uuid {
+        let body = "private canonical body";
+        let (_, memory) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "private note fixture",
+            "USER_PRIVATE",
+            Some(member),
+            None,
+            "USER_PRIVATE",
+            Some(member),
+            None,
+            Some(body),
+        );
+        bind_note(handle, memory, "Private note", body);
+        memory
+    }
+
+    fn seed_workspace_note(handle: &mut Handle, workspace: Uuid) -> Uuid {
+        let body = "workspace canonical body";
+        let (_, memory) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "workspace note fixture",
+            "WORKSPACE_SHARED",
+            None,
+            Some(workspace),
+            "WORKSPACE_SHARED",
+            None,
+            Some(workspace),
+            Some(body),
+        );
+        bind_note(handle, memory, "Workspace note", body);
+        memory
+    }
+
+    fn excluded_notes(handle: &mut Handle, workspace: Uuid) -> [Uuid; 5] {
+        let (_, unrelated) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "no note contract",
+            "TENANT_SHARED",
+            None,
+            None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some("unrelated shared event string"),
+        );
+        let (_, secret) = seed_note(handle, workspace, "Excluded", "synthetic excluded body");
+        handle.admin.execute(
+            "UPDATE private.evidence_objects SET data_class = 'SECRET_MATERIAL'
+             WHERE evidence_id = (SELECT evidence_id FROM private.memory_evidence WHERE memory_id = $1)",
+            &[&secret],
+        ).expect("classify the synthetic fixture");
+        let (_, revoked) = seed_note(handle, workspace, "Revoked", "revoked canonical body");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.memory_records SET status = 'revoked' WHERE memory_id = $1",
+                &[&revoked],
+            )
+            .expect("revoke the fixture note");
+        let (_, non_string) = seed_memory_with_visibility(
+            handle,
+            workspace,
+            "object event fixture",
+            "TENANT_SHARED",
+            None,
+            None,
+        );
+        bind_note(
+            handle,
+            non_string,
+            "Object event",
+            "a retained legacy value",
+        );
+        let (_, mismatched) = seed_memory_with_visibility_and_evidence(
+            handle,
+            workspace,
+            "mismatched event fixture",
+            "TENANT_SHARED",
+            None,
+            None,
+            "TENANT_SHARED",
+            None,
+            None,
+            Some("unbound text in the signed note"),
+        );
+        bind_note(
+            handle,
+            mismatched,
+            "Mismatched",
+            "text bound by the identity contract",
+        );
+        [unrelated, secret, revoked, non_string, mismatched]
+    }
+
+    fn worker_note_texts(handle: &mut Handle, allowed: [Uuid; 2], excluded: [Uuid; 5]) {
+        let all = [allowed.as_slice(), excluded.as_slice()].concat();
+        let events: BTreeMap<Uuid, (Uuid, String)> = handle
+            .admin
+            .query(
+                "SELECT l.memory_id, e.event_id, e.tableoid::regclass::text
+             FROM private.memory_evidence l JOIN private.events e ON e.event_id = l.evidence_id
+             WHERE l.memory_id = ANY($1)",
+                &[&all],
+            )
+            .expect("lookup fixture events")
+            .into_iter()
+            .map(|row| (row.get(0), (row.get(1), row.get(2))))
+            .collect();
+        assert_eq!(events.len(), all.len());
+        let event_ids: Vec<Uuid> = events.values().map(|entry| entry.0).collect();
+        let mut txn = handle.admin.transaction().expect("worker text transaction");
+        // dep: PostgreSQL(role_retrieval_worker) — the headless role has no acting user
+        txn.batch_execute(&format!(
+            "SET LOCAL ROLE role_retrieval_worker; SET LOCAL humaux.tenant_id = '{}';
+             SET LOCAL humaux.user_id = '{}';",
+            handle.tenant_id,
+            Uuid::nil(),
+        ))
+        .expect("worker scope");
+        let identity_ids = [allowed.as_slice(), &excluded[1..]].concat();
+        let actual: BTreeMap<Uuid, String> = txn.query(
+            "SELECT memory_id, body FROM private.memory_text_v WHERE memory_id = ANY($1) AND body IS NOT NULL",
+            &[&identity_ids],
+        ).expect("worker view text").into_iter().map(|row| (row.get(0),row.get(1))).collect();
+        assert_eq!(
+            actual,
+            BTreeMap::from([
+                (allowed[0], "private canonical body".to_owned()),
+                (allowed[1], "workspace canonical body".to_owned()),
+            ])
+        );
+        let direct: BTreeMap<Uuid, String> = txn
+            .query(
+                "SELECT event_id, payload #>> '{}' FROM private.events WHERE event_id = ANY($1)",
+                &[&event_ids],
+            )
+            .expect("direct worker text scope")
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(
+            direct,
+            actual
+                .into_iter()
+                .map(|(memory, body)| (events[&memory].0, body))
+                .collect()
+        );
+        let row = txn
+            .query_one(
+                "SELECT has_table_privilege(current_user, 'private.events', 'SELECT'),
+                    has_column_privilege(current_user, 'private.events', 'recorded_at', 'SELECT'),
+                    has_any_column_privilege(current_user, $1, 'SELECT')",
+                &[&events[&allowed[0]].1],
+            )
+            .expect("parent and leaf privileges");
+        for column in 0..3 {
+            assert!(
+                !row.get::<_, bool>(column),
+                "unexpected grant at column {column}"
+            );
+        }
+        txn.execute(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&Uuid::new_v4().to_string()],
+        )
+        .expect("unrelated tenant fixture");
+        assert!(
+            txn.query(
+                "SELECT event_id FROM private.events WHERE event_id = ANY($1)",
+                &[&event_ids]
+            )
+            .expect("other tenant event read")
+            .is_empty()
+        );
+        txn.rollback().expect("only reads");
+    }
+
+    #[test]
+    fn g_m07_3_worker_reads_only_current_projectable_event_text() {
+        run_db_fixture::<Fixture, _>(
+            "g_m07_3_worker_reads_only_current_projectable_event_text",
+            |mut handle| {
+                let workspace = seed_workspace(&mut handle);
+                let member = seed_member(&mut handle, workspace);
+                let private = seed_private_note(&mut handle, workspace, member);
+                let shared = seed_workspace_note(&mut handle, workspace);
+                let excluded = excluded_notes(&mut handle, workspace);
+                worker_note_texts(&mut handle, [private, shared], excluded);
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, member, &[private]),
+                    1
+                );
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, Uuid::new_v4(), &[private]),
+                    0
+                );
+                assert_eq!(
+                    scoped_ledger_expected(&mut handle, workspace, member, &[Uuid::new_v4()]),
+                    0
+                );
+            },
+        );
+    }
+
+    fn scoped_ledger_expected(
+        handle: &mut Handle,
+        workspace: Uuid,
+        user: Uuid,
+        allowed: &[Uuid],
+    ) -> i64 {
+        scoped_ledger_slots(handle, workspace, user, allowed).0
+    }
+
+    fn scoped_ledger_slots(
+        handle: &mut Handle,
+        workspace: Uuid,
+        user: Uuid,
+        allowed: &[Uuid],
+    ) -> (i64, i64, i64, i64, i64) {
+        let (tenant_id, scope, id, domain, kind, version) = key(handle, workspace);
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("scoped ledger transaction");
+        // dep: PostgreSQL(role_gateway) — the authorized selector carries the real caller
+        txn.batch_execute(&format!(
+            "SET LOCAL ROLE role_gateway; SET LOCAL humaux.tenant_id = '{tenant_id}';
+             SET LOCAL humaux.user_id = '{user}';",
+        ))
+        .expect("gateway scope");
+        let row = txn.query_one(
+            "SELECT points_expected, points_settled, points_in_flight, points_unsettled, points_retiring
+             FROM projection.stream_point_ledger_scoped(
+               $1,$2,$3,$4,$5,$6,'SECRET_MATERIAL',$7,NULL,$8)",
+            &[
+                &tenant_id,
+                &scope,
+                &id,
+                &domain,
+                &kind,
+                &version,
+                &vec![workspace],
+                &allowed,
+            ],
+        )
+        .expect("scoped ledger");
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+    }
+
+    #[test]
+    fn g_m07_3_scoped_ledger_counts_only_worker_projectable_chunks() {
+        run_db_fixture::<Fixture, _>(
+            "g_m07_3_scoped_ledger_counts_only_worker_projectable_chunks",
+            |mut handle| {
+                let mut guard = PolicyGuard::hold();
+                guard.enable();
+                let workspace = seed_workspace(&mut handle);
+                let member = seed_member(&mut handle, workspace);
+                let title = "A long identity note";
+                let body = prose(2_000);
+                let (matching_seq, matching) = seed_note(&mut handle, workspace, title, &body);
+                let unbound_body = prose(2_100);
+                let (mismatched_seq, mismatched) = seed_memory_with_visibility_and_evidence(
+                    &mut handle,
+                    workspace,
+                    "mismatched event fixture",
+                    "TENANT_SHARED",
+                    None,
+                    None,
+                    "TENANT_SHARED",
+                    None,
+                    None,
+                    Some(&unbound_body),
+                );
+                bind_note(&mut handle, mismatched, title, &body);
+
+                let count = i64::from(sql_chunk_count(&mut handle, title, &body));
+                assert!(count > 1);
+                assert!(sql_chunk_count(&mut handle, title, &unbound_body) > 1);
+                let matching_before =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]);
+                let mismatched_before =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]);
+                let spy = Spy::new();
+                let (deps, fingerprint) = labeled_deps(&handle, workspace, &spy);
+                assert_eq!(run(&handle, &deps), (1, 1, 0));
+                let key = key(&handle, workspace);
+                assert_eq!(stream_log_state(&mut handle, &key, matching_seq), "DONE");
+                assert_eq!(
+                    stream_log_state(&mut handle, &key, mismatched_seq),
+                    "FAILED"
+                );
+                assert_eq!(
+                    stream_log_error_class(&mut handle, &key, mismatched_seq).as_deref(),
+                    Some("card_unbuildable")
+                );
+                assert_eq!(slot_rows(&mut handle, matching).len() as i64, count);
+                assert!(slot_rows(&mut handle, mismatched).is_empty());
+                assert!(spy.seen().iter().all(|(id, _)| *id == matching));
+                let matching_after =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]);
+                let mismatched_after =
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]);
+                assert_eq!(
+                    (matching_before, matching_after),
+                    ((count, 0, count, 0, 0), (count, count, 0, 0, 0))
+                );
+                assert_eq!(
+                    (mismatched_before, mismatched_after),
+                    ((1, 0, 1, 0, 0), (1, 0, 0, 1, 0)),
+                    "a hash mismatch keeps one base slot and one failed-ticket slack slot"
+                );
+                let receipt = rebuild_note_pair(&handle, &deps, fingerprint);
+                assert_eq!(receipt["issued"], 2, "{receipt}");
+                assert_eq!(receipt["closed"], true, "{receipt}");
+                assert_eq!(receipt["points"], count, "{receipt}");
+                assert_eq!(
+                    receipt["excluded_by_outcome"]["card_unbuildable"], 1,
+                    "{receipt}"
+                );
+                assert_eq!(slot_rows(&mut handle, matching).len() as i64, count);
+                assert!(slot_rows(&mut handle, mismatched).is_empty());
+                assert_eq!(
+                    scoped_ledger_slots(&mut handle, workspace, member, &[matching]),
+                    matching_after
+                );
+                assert_eq!(
+                    scoped_ledger_slots(&mut handle, workspace, member, &[mismatched]),
+                    mismatched_after
+                );
+                eprintln!(
+                    "M10-6 ledger control: {matching_before:?} -> {matching_after:?}; mismatch: {mismatched_before:?} -> {mismatched_after:?}; rebuild: {receipt}"
+                );
+            },
+        );
+    }
+
+    fn rebuild_note_pair(
+        handle: &Handle,
+        projector: &ProjectionWorkerDeps,
+        fingerprint: [u8; 32],
+    ) -> serde_json::Value {
+        use humaux_adapters::postgres::MaintenanceDbPool;
+        use humaux_adapters::rebuild::{
+            self, RebuildDeps, RebuildOptions, Stream, Verdict, WorkerLabel,
+        };
+        use humaux_projection::stream::StreamKey;
+
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("the fixture is running");
+        let family = &projector.family;
+        let stream = Stream {
+            key: StreamKey::new(
+                family.tenant_id,
+                family.scope_kind.clone(),
+                family.scope_id,
+                family.domain.clone(),
+                family.projection_kind.clone(),
+                projector.projection_version.clone(),
+            ),
+            collection: handle.collection.clone(),
+        };
+        handle.rt.block_on(async {
+            // dep: PostgreSQL(role_maintenance) — open, issue and close a fixture generation
+            let maintenance = MaintenanceDbPool::connect(&dsn_as_role(&dsn, "role_maintenance"))
+                .await
+                .expect("rebuild maintenance pool");
+            let qdrant = rebuild::drill_qdrant_face(qdrant_port()).expect("fixture Qdrant face");
+            let deps = RebuildDeps {
+                read_affects: projector.read_affects,
+                maintenance: &maintenance,
+                reader: &projector.pool,
+                qdrant: &qdrant,
+                worker: &WorkerLabel {
+                    label: projector.embedding_version.clone(),
+                    fingerprint,
+                    dimension: projector.dimension,
+                },
+            };
+            let pump: &rebuild::Pump<'_> = &|| {
+                Box::pin(async {
+                    let result = run_once(projector, 10)
+                        .await
+                        .expect("project rebuild tickets");
+                    assert_eq!((result.done, result.failed, result.retried), (1, 1, 0));
+                })
+            };
+            let outcome = rebuild::rebuild_stream(
+                &deps,
+                &stream,
+                &RebuildOptions {
+                    batch: 10,
+                    wait: Duration::from_secs(20),
+                    allow_reembed: None,
+                    require_stored_vector: false,
+                    pump,
+                },
+            )
+            .await
+            .expect("rebuild the fixture projection");
+            assert_eq!(outcome.verdict, Verdict::Equivalent, "{}", outcome.receipt);
+            outcome.receipt
+        })
     }
 
     /// The `CardInput` fields the worker's `card_input` reads for a note (`title`, `key_claim`, no excerpt, INTERNAL
@@ -4310,20 +4735,48 @@ mod note_chunk_projection {
     /// drop `with_chunk` ⇒ red on the payload.
     #[test]
     fn long_note_is_projected_as_chunks() {
-        run_db_fixture::<Fixture, _>("long_note_is_projected_as_chunks", |mut handle| {
+        assert_long_note_chunks("long_note_is_projected_as_chunks", false);
+    }
+
+    #[test]
+    fn g_m07_3_event_only_note_matches_legacy_chunk_count_and_card_text() {
+        assert_long_note_chunks(
+            "g_m07_3_event_only_note_matches_legacy_chunk_count_and_card_text",
+            true,
+        );
+    }
+
+    fn assert_long_note_chunks(test: &str, event_only: bool) {
+        run_db_fixture::<Fixture, _>(test, |mut handle| {
             let mut guard = PolicyGuard::hold();
             guard.enable();
             let scope_id = Uuid::new_v4();
             let title = "a long verbatim note";
             let body = prose(2_000);
             let (seq, note) = seed_note(&mut handle, scope_id, title, &body);
+            if event_only {
+                handle.admin.execute(
+                    "UPDATE private.memory_records SET content = content - 'key_claim' WHERE memory_id = $1",
+                    &[&note],
+                ).expect("fixture shape after the writer drops the duplicate body");
+            }
             let count = sql_chunk_count(&mut handle, title, &body);
             assert!(count > 1, "the fixture note is long");
+            assert_eq!(
+                ledger_slots(&mut handle, scope_id),
+                (i64::from(count), 0, i64::from(count), 0, 0),
+                "the point ledger counts canonical text before projection",
+            );
             let spy = Spy::new();
             let (deps, fingerprint) = labeled_deps(&handle, scope_id, &spy);
             assert_eq!(run(&handle, &deps), (1, 0, 0));
             let key = key(&handle, scope_id);
             assert_eq!(stream_log_state(&mut handle, &key, seq), "DONE");
+            assert_eq!(
+                ledger_slots(&mut handle, scope_id),
+                (i64::from(count), i64::from(count), 0, 0, 0),
+                "the ledger settles the projected canonical chunks",
+            );
 
             let legacy = registration_for(&mut handle, scope_id, &deps.embedding_version, note);
             let ids = chunk_ids(&legacy, count);

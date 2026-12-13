@@ -599,6 +599,7 @@ files = [
   "crates/adapters/src/processing_status.rs",
   "crates/adapters/src/subject_repo.rs",
   "crates/adapters/tests/governance_quota.rs",
+  "crates/adapters/tests/subject_keys_converge.rs",
   "crates/adapters/tests/support/quota_expiry.rs",
   "crates/application/src/lifecycle_execution.rs",
   "crates/application/src/affect.rs",
@@ -691,8 +692,10 @@ id = "project_continuity"
 # ADR-0130: expanded from MD1 source_top_level_map; package module_layers for roots/tests.
 files = [
   "crates/adapters/src/applicability_repo.rs",
+  "crates/adapters/src/brief_read.rs",
   "crates/adapters/src/continuity_read.rs",
   "crates/adapters/src/continuity_repo.rs",
+  "crates/application/src/brief.rs",
   "crates/application/src/continuity.rs",
   "crates/application/src/pin.rs",
   "crates/domain/src/applicability.rs",
@@ -996,6 +999,7 @@ may_depend_on = [
 id = "document_acquisition"
 # ADR-0130: expanded from MD1 source_top_level_map; package module_layers for roots/tests.
 files = [
+  "bins/worker/src/extract.rs",
   "bins/worker/src/main.rs",
   "bins/worker/src/sandbox/frame.rs",
   "bins/worker/src/sandbox/limits.rs",
