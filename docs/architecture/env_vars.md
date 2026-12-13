@@ -2348,6 +2348,7 @@ modules:
 - registry: gateway
 
 kind:
+- child
 - runtime
 
 processes:
@@ -2364,6 +2365,7 @@ modules:
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
 - `adapters::tests::request_guard`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
 - `gateway::bootstrap`
@@ -6666,6 +6668,19 @@ processes:
 modules:
 - `infra-egress::http`
 
+### `HUMAUX_TEST_M11_KEYLESS_RECALL_SCOPE`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::semantic_recall_wiring`
+
 ### `HUMAUX_TEST_PG_DSN`
 - witness: literal
 - registry: raw
@@ -6785,6 +6800,7 @@ modules:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -6882,6 +6898,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:

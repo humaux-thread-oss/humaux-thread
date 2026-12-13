@@ -1,7 +1,7 @@
 //! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe and upgrade contracts.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.upload_sessions] w=[control.api_keys, control.memberships,
-//!   control.tenants, control.users, control.workspace_memberships, control.workspaces],
+//!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.upload_sessions],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
@@ -147,6 +147,7 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
     // dep: PostgreSQL(owner) — isolate the document and read the written receipt.
     let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
     let scope = seed_document_scope(&mut client);
+    let other_tenant = seed_document_scope(&mut client);
     let volume = UploadVolume::new();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut data = vec![b'a'; CHUNK_BYTES - 1];
@@ -168,6 +169,19 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             review_window: true,
         };
         let opened = upload.create(&scope, request).await.unwrap();
+        let pending = upload
+            .read_session(&scope, opened.session_id)
+            .await
+            .unwrap();
+        assert_eq!(pending.state, "PENDING", "new upload session state");
+        assert_eq!(pending.deadline_at, opened.deadline_at);
+        assert_eq!(
+            upload
+                .read_session(&other_tenant, opened.session_id)
+                .await
+                .err(),
+            Some(ErrorCode::NotFound),
+        );
         assert_eq!(
             upload.commit(&scope, opened.session_id, hash).await.err(),
             Some(ErrorCode::Conflict),
@@ -197,6 +211,12 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             .unwrap();
         assert_eq!(receipt.session_id, opened.session_id);
         assert_eq!(receipt.deadline_at, opened.deadline_at);
+        let accepted = upload
+            .read_session(&scope, receipt.session_id)
+            .await
+            .unwrap();
+        assert_eq!(accepted.state, "ACCEPTED", "committed upload session state");
+        assert_eq!(accepted.deadline_at, pending.deadline_at);
         let replay = upload
             .commit(&scope, receipt.session_id, [0; 32])
             .await
@@ -214,6 +234,138 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             .unwrap()
     });
     assert_upload_rows(&mut client, &scope, receipt.0.session_id, receipt.1, &hash);
+}
+
+fn seed_two_workspace_user(
+    client: &mut Client,
+    tenant: TenantId,
+    selected: WorkspaceId,
+) -> (AuthorizationScope, WorkspaceId) {
+    let [user, principal, other] = std::array::from_fn(|_| Uuid::new_v4());
+    let mut transaction = client.transaction().unwrap();
+    for (sql, bindings) in [
+        ("INSERT INTO control.users (user_id,state) VALUES ($1,'ACTIVE')", &[&user][..]),
+        ("INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'MEMBER','ACTIVE')", &[&tenant.0,&user]),
+        ("INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'other')", &[&tenant.0,&other]),
+        ("INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role)
+          VALUES ($1,$2,$3,'MEMBER'),($1,$4,$3,'MEMBER')", &[&tenant.0,&selected.0,&user,&other]),
+        ("INSERT INTO control.api_keys (api_key_id,tenant_id,prefix,key_hash,status,authorization_version,user_id,tenant_security_epoch,user_security_epoch)
+          VALUES ($1,$2,md5($1::uuid::text),sha256('scope'::bytea),'ACTIVE',1,$3,0,0)", &[&principal,&tenant.0,&user]),
+    ] {
+        let bindings = bindings.iter().map(|value| *value as &(dyn postgres::types::ToSql + Sync)).collect::<Vec<_>>();
+        transaction.execute(sql, &bindings).unwrap();
+    }
+    transaction.commit().unwrap();
+    let scope = AuthorizationScope::new(
+        tenant,
+        PrincipalId(principal),
+        Some(UserId(user)),
+        BoundedSet::new([WorkspaceId(other), selected]).unwrap(),
+    );
+    (scope, WorkspaceId(other))
+}
+
+#[test]
+fn shared_text_sessions_preserve_scope_and_retained_deadline() {
+    let Ok(dsn) = std::env::var("HUMAUX_GATEWAY_PG_DSN") else {
+        skip_or_fail(
+            "shared_text_sessions_preserve_scope_and_retained_deadline",
+            "gateway DB DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    let db = throwaway_db::create("m17_scope").expect("disposable database");
+    // dep: PostgreSQL(owner) — seed a second user with an unbound PAT and two active memberships.
+    let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
+    let peer = seed_document_scope(&mut client);
+    let tenant = peer.tenant_id();
+    let selected = *peer.allowed_workspace_ids().iter().next().unwrap();
+    let (scope, other) = seed_two_workspace_user(&mut client, tenant, selected);
+    let user = scope.user_id().unwrap().0;
+    let owner = scope.narrow(selected).unwrap();
+    let elsewhere = scope.narrow(other).unwrap();
+    let no_user = AuthorizationScope::new(
+        tenant,
+        scope.principal(),
+        None,
+        BoundedSet::new([selected]).unwrap(),
+    );
+
+    // dep: PostgreSQL(owner) — retain a PENDING row beyond its original 24-hour window.
+    let retained = client
+        .query_one(
+            "INSERT INTO private.upload_sessions
+             (tenant_id,owner_user_id,received_at,deadline_at,nonce,visibility_class)
+             VALUES ($1,$2,'2000-01-01 00:00:00+00','2000-01-02 00:00:00+00',uuidv7(),'USER_PRIVATE')
+             RETURNING session_id, extract(epoch FROM deadline_at)::bigint, xmin::text",
+            &[&tenant.0, &user],
+        )
+        .unwrap();
+    let id: Uuid = retained.get(0);
+    let volume = UploadVolume::new();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        // dep: PostgreSQL(role_gateway) — exercise the real upload port for each authorized scope.
+        let pool = RuntimeDbPool::connect(&throwaway_db::with_db(&dsn, &db.name))
+            .await
+            .unwrap();
+        let upload = document_upload_port(Arc::new(pool), volume.0.clone()).unwrap();
+        let data = b"shared text";
+        let request = || CreateDocumentUpload {
+            size_bytes: data.len(),
+            media: DocumentUploadMedia::Text,
+            workspace_shared: true,
+            review_window: false,
+        };
+        let opened = upload.create(&owner, request()).await.unwrap();
+        let session = opened.session_id;
+        upload.put_chunk(&owner, session, 0, data).await.unwrap();
+        let pending = upload.read_session(&owner, session).await.unwrap();
+        assert_eq!(pending.state, "PENDING", "uncommitted shared text session");
+        assert_eq!(pending.deadline_at, opened.deadline_at);
+        upload
+            .commit(&owner, session, Sha256::digest(data).into())
+            .await
+            .unwrap();
+        let status = upload.read_session(&owner, session).await.unwrap();
+        assert_eq!(status.state, "ACCEPTED", "shared text upload session state");
+        assert_eq!(status.deadline_at, opened.deadline_at);
+        for reader in [&elsewhere, &peer] {
+            let own = upload.create(reader, request()).await.unwrap();
+            let pending = upload.read_session(reader, own.session_id).await.unwrap();
+            assert_eq!(pending.state, "PENDING");
+            assert_eq!(pending.deadline_at, own.deadline_at);
+            assert_eq!(
+                upload.read_session(reader, session).await.err(),
+                Some(ErrorCode::NotFound)
+            );
+        }
+        for reader in [&scope, &no_user] {
+            assert_eq!(
+                upload.read_session(reader, session).await.err(),
+                Some(ErrorCode::Forbidden)
+            );
+        }
+        for _ in 0..2 {
+            let status = upload.read_session(&owner, id).await.unwrap();
+            assert_eq!(status.state, "PENDING");
+            assert_eq!(
+                status.deadline_at.unix_timestamp_nanos(),
+                i128::from(retained.get::<_, i64>(1)) * 1_000_000_000
+            );
+        }
+    });
+    // dep: PostgreSQL(owner) — even an update that preserved the values would change xmin.
+    let row = client
+        .query_one(
+            "SELECT state, deadline_at = '2000-01-02 00:00:00+00', xmin::text
+             FROM private.upload_sessions WHERE tenant_id=$1 AND session_id=$2",
+            &[&tenant.0, &id],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "PENDING");
+    assert!(row.get::<_, bool>(1));
+    assert_eq!(row.get::<_, String>(2), retained.get::<_, String>(2));
 }
 
 async fn assert_bad_upload_stays_rejected(
@@ -237,6 +389,9 @@ async fn assert_bad_upload_stays_rejected(
         upload.commit(scope, opened.session_id, [0; 32]).await.err(),
         Some(ErrorCode::InvalidInput),
     );
+    let rejected = upload.read_session(scope, opened.session_id).await?;
+    assert_eq!(rejected.state, "REJECTED");
+    assert_eq!(rejected.deadline_at, opened.deadline_at);
     assert_eq!(
         upload.put_chunk(scope, opened.session_id, 0, data).await,
         Err(ErrorCode::NotFound),

@@ -6,7 +6,7 @@
 //!   control.register_reasoning_profile, control.set_reasoning_profile_enabled]];
 //!   env=[]; modules=[adapters::membership_repo, adapters::postgres, adapters::provisioning, adapters::reasoning_route_admission,
 //!   application::consolidate, application::reasoning_route_admin]
-//! Called-by: [maintenance::bootstrap]
+//! Called-by: [maintenance::bootstrap, tests]
 //! Invariants: [every write goes through one 0208 owner door as role_maintenance (no table INSERT here); one
 //!   transaction per command: door + §77 SUCCESS audit row; a door refusal (55000) rolls back and writes only its
 //!   DENIED audit row; the account reference text never reaches the database (its sha256 does); no receipt
