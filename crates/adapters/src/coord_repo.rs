@@ -45,7 +45,7 @@ use humaux_application::coordination::{
     StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
     TaskCoordinationPort,
 };
-use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
+use humaux_domain::coordination::{FencingToken, TaskRunId, TaskRunOutcome, TaskState};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, PrincipalId};
 use humaux_domain::ids::TaskId;
@@ -638,7 +638,7 @@ pub async fn complete(
         task_run_id,
         fencing_token,
         summary,
-        TaskState::Completed,
+        TaskRunOutcome::Completed,
     )
     .await
 }
@@ -658,7 +658,7 @@ pub async fn fail(
         task_run_id,
         fencing_token,
         summary,
-        TaskState::Failed,
+        TaskRunOutcome::Failed,
     )
     .await
 }
@@ -691,7 +691,7 @@ async fn close(
     task_run_id: TaskRunId,
     fencing_token: FencingToken,
     summary: &str,
-    outcome: TaskState,
+    outcome: TaskRunOutcome,
 ) -> Result<(), ErrorCode> {
     if summary.trim().is_empty() {
         return Err(ErrorCode::InvalidInput);
@@ -707,6 +707,10 @@ async fn close(
     .execute(&mut *txn)
     .await
     .map_err(db)?;
+    let state = match outcome {
+        TaskRunOutcome::Completed => TaskState::Completed,
+        TaskRunOutcome::Failed => TaskState::Failed,
+    };
     // ADR-0046 D-C / migration 0173 §3: closing a task invalidates every task-binding grant issued
     // under its previous epoch, so a terminal transition bumps it. claim, re-claim and heartbeat do
     // not: they change the executor, not the task's authority.
@@ -716,7 +720,7 @@ async fn close(
          WHERE task_id = $1",
     )
     .bind(run.task_id.0)
-    .bind(outcome.as_db_str())
+    .bind(state.as_db_str())
     .execute(&mut *txn)
     .await
     .map_err(db)?;
