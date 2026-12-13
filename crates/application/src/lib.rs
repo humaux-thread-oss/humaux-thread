@@ -10,6 +10,7 @@ pub mod auth;
 pub mod bearer;
 pub mod billing;
 pub mod billing_process;
+pub mod brief;
 pub mod cimd;
 pub mod confirm;
 pub mod consolidate;

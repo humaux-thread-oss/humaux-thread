@@ -166,7 +166,10 @@ pub async fn enqueue_in_txn(
         "INSERT INTO ops.email_outbox \
          (user_id, to_email, from_email, stream, template_id, subject, payload, state, last_error, \
           priority, idempotency_key) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+         VALUES ($1, $2, $3, $4, $5, $6, \
+                 CASE WHEN $8 = 'SUPPRESSED' AND jsonb_typeof($7::jsonb) = 'object' \
+                      THEN $7 - 'code' ELSE $7 END, \
+                 $8, $9, $10, $11) \
          ON CONFLICT DO NOTHING",
     )
     .bind(req.user_id)
@@ -238,7 +241,7 @@ pub async fn run_once(
     limit: i64,
     claim_user_id: Option<Uuid>,
 ) -> Result<usize, OutboxError> {
-    let mut budget = limit.max(0);
+    let mut sends_left = limit;
     if let Some(cap) = policy.max_sends_per_minute {
         let recent: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM ops.email_outbox WHERE sent_at > now() - interval '1 minute'",
@@ -246,15 +249,19 @@ pub async fn run_once(
         // dep: PostgreSQL(any) — executes a query against the pool
         .fetch_one(pool.pool())
         .await?;
-        budget = budget.min((i64::from(cap) - recent).max(0));
+        sends_left = i64::from(cap) - recent;
     }
 
     let mut processed = 0usize;
-    while budget > 0 {
+    // Every handled row takes a batch slot. Only a submission uses the minute cap.
+    for _ in 0..limit {
+        if sends_left <= 0 {
+            break;
+        }
         match drain_one(pool, provider, policy, claim_user_id).await? {
             Drained::Empty => break,
             Drained::Suppressed => {}
-            Drained::Submitted => budget -= 1,
+            Drained::Submitted => sends_left -= 1,
         }
         processed += 1;
     }
