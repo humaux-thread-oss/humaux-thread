@@ -3251,7 +3251,7 @@ struct RerankStageInput<'a> {
 
 struct RerankReport {
     reranked_count: u32,
-    model: ProvenanceValue,
+    rerank_model_id: ProvenanceValue,
     failure: Option<RerankFailure>,
 }
 
@@ -3298,7 +3298,7 @@ async fn rerank_stage(
     let visible = memory_ids(items);
     let report = |settlement: Settlement<Uuid>| RerankReport {
         reranked_count: settlement.reranked_count,
-        model: settlement.rerank_model_id,
+        rerank_model_id: settlement.rerank_model_id,
         failure: settlement.failure,
     };
     if !input.selected || visible.is_empty() {
@@ -3449,7 +3449,7 @@ where
                 id: format!("{model}@{embedding_version}"),
             },
         ),
-        rerank_model_id: rerank.model.clone(),
+        rerank_model_id: rerank.rerank_model_id.clone(),
         card_builder_version: ProvenanceValue::NotApplicable {},
         profile_fingerprint: request.profile_fingerprint_identity().clone(),
         profile: ProfileBlock {
@@ -4026,7 +4026,7 @@ mod recall_tests {
         .await;
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no rerank call");
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
-        assert_eq!(report.model, ProvenanceValue::NotApplicable {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::NotApplicable {});
         assert_eq!(report.reranked_count, 0);
         assert_eq!(report.failure, None);
     }
@@ -4101,7 +4101,7 @@ mod recall_tests {
         assert_eq!(items.len(), 4);
         assert_eq!(report.reranked_count, 3);
         assert_eq!(
-            report.model,
+            report.rerank_model_id,
             ProvenanceValue::Used {
                 id: pin().model_id().as_str().to_owned()
             }
@@ -4154,7 +4154,11 @@ mod recall_tests {
             let report = rerank_stage(&support, &stage, &mut items, &slots, &texts).await;
             assert_eq!(ids(&items), [1, 2, 3], "{label}: the fused order");
             assert_eq!(report.reranked_count, 0, "{label}");
-            assert_eq!(report.model, ProvenanceValue::CannotEstablish {}, "{label}");
+            assert_eq!(
+                report.rerank_model_id,
+                ProvenanceValue::CannotEstablish {},
+                "{label}"
+            );
             assert_eq!(report.failure, Some(failure), "{label}");
             assert_eq!(port.calls.load(Ordering::SeqCst), 1, "{label}: one call");
         }
@@ -4171,7 +4175,7 @@ mod recall_tests {
             rerank_stage(&support, &input(None, true, 25), &mut items, &slots, &texts).await;
         assert_eq!(ids(&items), [1, 2]);
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
 
         let port = reversing();
         let lane = RerankLane::new(port.clone(), pin());
@@ -4190,7 +4194,7 @@ mod recall_tests {
             Some(RerankFailure::Unavailable),
             "a selected branch that could not score is a failure"
         );
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
         assert_eq!(report.reranked_count, 0);
 
         let mut empty: Vec<MaterializedItem> = Vec::new();
@@ -4203,7 +4207,7 @@ mod recall_tests {
         )
         .await;
         assert_eq!(
-            report.model,
+            report.rerank_model_id,
             ProvenanceValue::NotApplicable {},
             "no visible Memory: nothing was selected to fail"
         );
@@ -4225,7 +4229,7 @@ mod recall_tests {
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no budget, no call");
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
     }
 
     #[tokio::test]
@@ -4250,7 +4254,7 @@ mod recall_tests {
         );
         assert_eq!(ids(&items), [1, 2, 3], "the fused order");
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
         assert_eq!(report.reranked_count, 0);
     }
 
@@ -4300,7 +4304,7 @@ mod recall_tests {
         assert_eq!(ids(&items), [1, 2, 3]);
         assert_eq!(report.reranked_count, 0);
         assert_eq!(report.failure, Some(RerankFailure::Unavailable));
-        assert_eq!(report.model, ProvenanceValue::CannotEstablish {});
+        assert_eq!(report.rerank_model_id, ProvenanceValue::CannotEstablish {});
     }
 
     #[test]

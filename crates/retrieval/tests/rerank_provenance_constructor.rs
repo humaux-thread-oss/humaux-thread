@@ -6,7 +6,7 @@
 //! Invariants: [no DB or network; the scan reads the workspace's `src/` trees under `crates/` and `bins/`; a production
 //!   file is the text before its first `#[cfg(test)]`, whole-line `//` comments dropped; a construction site is a
 //!   `RerankModelId(` that is not the `struct` definition; a `used` assignment is the identifier `rerank_model_id`
-//!   followed by `:` or `=` and then `ProvenanceValue::Used` or `Used {`, so a second site anywhere, in any file, turns
+//!   followed by `:` or `=` and a `Used { ... }` literal with any path prefix. A second site anywhere turns
 //!   the count to 2; the cloud route's `rerank_model_id` (`retrieval-provider` router) is a route descriptor
 //!   `Option<String>`, not provenance, and is held out explicitly with that reason]
 //! Spec: ADR-0084 D-C; ADR-0084 D-G; CLAUDE.md "唯一构造点模式"
@@ -49,12 +49,22 @@ fn used_assignments(source: &str) -> usize {
     let code = production(source);
     code.match_indices("rerank_model_id")
         .filter(|(at, name)| {
+            if code[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                return false;
+            }
             let rest = code[at + name.len()..].trim_start();
-            rest.strip_prefix(':')
+            let Some((path, _)) = rest
+                .strip_prefix(':')
                 .or_else(|| rest.strip_prefix('='))
-                .map(str::trim_start)
-                .is_some_and(|value| {
-                    value.starts_with("ProvenanceValue::Used") || value.starts_with("Used")
+                .and_then(|value| value.trim_start().split_once('{'))
+            else {
+                return false;
+            };
+            let mut segments = path.trim().trim_start_matches("::").rsplit("::");
+            segments.next().is_some_and(|name| name.trim() == "Used")
+                && segments.all(|segment| {
+                    let segment = segment.trim();
+                    !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_')
                 })
         })
         .count()
@@ -164,6 +174,12 @@ fn the_field_scanner_counts_used_assignments_and_nothing_else() {
     );
     assert_eq!(used_assignments("rerank_model_id: Used { id: x }"), 1);
     assert_eq!(
+        used_assignments(
+            "rerank_model_id: humaux_retrieval::envelope::ProvenanceValue::Used{ id: x }"
+        ),
+        1
+    );
+    assert_eq!(
         used_assignments("rerank_model_id: ProvenanceValue::NotApplicable {}"),
         0
     );
@@ -172,6 +188,30 @@ fn the_field_scanner_counts_used_assignments_and_nothing_else() {
         0
     );
     assert_eq!(used_assignments("rerank_model_id: rerank.model.clone()"), 0);
+    assert_eq!(
+        used_assignments("RerankReport { rerank_model_id: settlement.rerank_model_id }"),
+        0
+    );
+    assert_eq!(
+        used_assignments("rerank_model_id: rerank.rerank_model_id.clone()"),
+        0
+    );
+    assert_eq!(
+        used_assignments("RerankReport { rerank_model_id: ::crate_name::Value :: Used { id: x } }"),
+        1
+    );
+    assert_eq!(
+        used_assignments("other_rerank_model_id: Value::Used { id: x }"),
+        0
+    );
+    assert_eq!(
+        used_assignments("rerank_model_id: Value::UsedElsewhere { id: x }"),
+        0
+    );
+    assert_eq!(
+        used_assignments("rerank_model_id: normalize(Value::Used { id: x })"),
+        0
+    );
     assert_eq!(
         used_assignments("// rerank_model_id: ProvenanceValue::Used { id: x }"),
         0

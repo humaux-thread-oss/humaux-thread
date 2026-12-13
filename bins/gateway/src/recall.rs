@@ -1235,6 +1235,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_recall_support_returns_immediately_ready_scores_before_cutoff() {
+        let support = GatewayRecallSupport {
+            log_gate: Arc::new(Semaphore::new(1)),
+            log_deadline: Duration::from_secs(1),
+        };
+        let cutoff = Instant::now() + Duration::from_secs(20);
+        let answer = support
+            .timeout_rerank_until(
+                Duration::from_secs(10),
+                cutoff,
+                Box::pin(std::future::ready(RerankAnswer::Scored {
+                    scores: vec![0.25, 0.75],
+                    model: pin(),
+                })),
+            )
+            .await;
+
+        let Some(RerankAnswer::Scored { scores, .. }) = answer else {
+            panic!("an immediately ready scorer must return scores before cutoff: {answer:?}");
+        };
+        assert_eq!(scores, vec![0.25, 0.75]);
+    }
+
+    #[tokio::test]
     async fn gateway_recall_support_does_not_poll_rerank_after_absolute_cutoff() {
         let support = GatewayRecallSupport {
             log_gate: Arc::new(Semaphore::new(1)),

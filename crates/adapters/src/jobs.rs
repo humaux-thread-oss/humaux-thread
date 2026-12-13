@@ -363,6 +363,8 @@ pub enum DerivedWorkOutcome {
     /// `next_retry_at` pushed out by [`retry_backoff_seconds`] so the release is a backoff and
     /// not a spin.
     Retry,
+    /// The owner must replace a rejected credential before another claim.
+    WaitingKey,
     /// Retry budget exhausted; park the row so the loop stops spending on it.
     Dead,
 }
@@ -372,6 +374,7 @@ impl DerivedWorkOutcome {
         match self {
             Self::Done => "DONE",
             Self::Retry => "PENDING",
+            Self::WaitingKey => "WAITING_KEY",
             Self::Dead => "DEAD",
         }
     }
@@ -716,13 +719,9 @@ pub async fn finish_distill(
     Ok(settled)
 }
 
-/// The `lease_owner` + `attempt` pair IS the fence: the claim bumps `attempt` and rewrites
-/// `lease_owner`, so a settle from a worker whose job somebody else re-claimed matches no row.
-/// There is deliberately NO `lease_expires_at > clock_timestamp()` predicate here — it added
-/// nothing the fencing token did not already guarantee, and it actively rejected the settle of
-/// the ONE worker still legitimately holding the job whenever its own run outlived the lease,
-/// leaving the row PROCESSING-with-expired-lease for the next pass to redo (ADR-0036 D4: the
-/// double-rollup path).
+/// Every settle fences on owner and attempt. Only WAITING_KEY also requires a live lease
+/// because it disables reclaim (§11.7). Publication keeps its atomic DONE fence (ADR-0036 D4).
+/// While parked, next_retry_at marks the rejection for the operator bind in 0361.
 async fn settle_derived_in_txn(
     txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     lease: &DerivedLease<'_>,
@@ -737,9 +736,11 @@ async fn settle_derived_in_txn(
              lease_expires_at = CASE WHEN $5 = 'DONE' THEN lease_expires_at ELSE NULL END, \
              next_retry_at = CASE WHEN $5 = 'PENDING' \
                                   THEN clock_timestamp() + make_interval(secs => $6) \
+                                  WHEN $5 = 'WAITING_KEY' THEN clock_timestamp() \
                                   ELSE next_retry_at END \
          WHERE job_id = $1 AND tenant_id = $2 AND lease_owner = $3 AND attempt = $4 \
-           AND status = 'PROCESSING' AND job_type = 'DERIVED_CONSOLIDATE'",
+           AND status = 'PROCESSING' AND job_type = 'DERIVED_CONSOLIDATE' \
+           AND ($5 <> 'WAITING_KEY' OR lease_expires_at > clock_timestamp())",
     )
     .bind(lease.job_id)
     .bind(lease.tenant_id)
@@ -809,6 +810,7 @@ impl ConsolidationJobPort for ConsolidationDbPool {
         let outcome = match outcome {
             JobOutcome::Done => DerivedWorkOutcome::Done,
             JobOutcome::Retry => DerivedWorkOutcome::Retry,
+            JobOutcome::WaitingKey => DerivedWorkOutcome::WaitingKey,
             JobOutcome::Dead => DerivedWorkOutcome::Dead,
         };
         Ok(settle_derived_consolidation(self, lease, outcome, seconds).await?)

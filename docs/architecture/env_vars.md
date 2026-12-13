@@ -2348,6 +2348,7 @@ modules:
 - registry: gateway
 
 kind:
+- child
 - runtime
 
 processes:
@@ -6667,6 +6668,19 @@ processes:
 modules:
 - `infra-egress::http`
 
+### `HUMAUX_TEST_M11_KEYLESS_RECALL_SCOPE`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::semantic_recall_wiring`
+
 ### `HUMAUX_TEST_PG_DSN`
 - witness: literal
 - registry: raw
@@ -6884,6 +6898,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
