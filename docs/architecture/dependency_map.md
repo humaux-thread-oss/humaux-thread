@@ -6657,6 +6657,7 @@ written by:
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
@@ -6868,6 +6869,22 @@ written by:
 executed by:
 - (no process): `billing-worker::tests::process`
 
+### `control.billing_fixture_recompute_fault`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
+
+### `control.billing_fixture_recompute_hit`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
+
 ### `control.billing_handover_subscription`
 read by:
 
@@ -7027,6 +7044,22 @@ executed by:
 - process(humaux-maintenance): `adapters::meter`
 - process(humaux-private-worker): `adapters::meter`
 - process(humaux-retrieval-worker): `adapters::meter`
+
+### `control.commit_timeout_barrier`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
+
+### `control.commit_timeout_crossed`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
 
 ### `control.complete_scratch_erasure`
 read by:
@@ -7475,6 +7508,7 @@ written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -7593,6 +7627,14 @@ written by:
 executed by:
 - (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
+
+### `control.handover_fault_hits`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
 
 ### `control.hold_memory_get_slot`
 read by:
@@ -8677,6 +8719,7 @@ written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
@@ -9025,6 +9068,14 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.reject_handover_snapshot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
 
 ### `control.reject_partition_key_update`
 read by:
@@ -9543,6 +9594,7 @@ written by:
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -9883,6 +9935,7 @@ written by:
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
@@ -14477,6 +14530,7 @@ executed by:
 
 ### `private.subject_keys`
 read by:
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14555,6 +14609,7 @@ executed by:
 ### `private.subjects`
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -14584,6 +14639,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
@@ -14625,6 +14681,7 @@ read by:
 - process(humaux-gateway): `adapters::document_repo`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
@@ -16393,6 +16450,7 @@ executed by:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -16599,6 +16657,7 @@ executed by:
 - `adapters::tests::retrieve_read_your_writes`
 - `adapters::tests::scheduler_exactly_once`
 - `adapters::tests::serving_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -16699,6 +16758,7 @@ executed by:
 - `adapters::tests::support::operation_receipt_fixture`
 - `adapters::tests::visible_index_count`
 - `billing-worker::tests::process`
+- `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
@@ -17186,7 +17246,7 @@ executed by:
 ## Cargo dependencies
 
 ### humaux-adapters → `tokio` (normal)
-why: process-local bounded lease cache synchronization
+why: lease cache synchronization and billing transaction deadlines
 
 modules naming it:
 - `adapters::audited_read_quota`
@@ -17270,6 +17330,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -17449,6 +17510,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::governance_ops`
@@ -17646,6 +17708,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18375,6 +18438,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18508,6 +18572,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -18658,6 +18723,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -18785,6 +18851,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18905,6 +18972,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -19011,6 +19079,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -20672,6 +20741,7 @@ why: object-safe provider port implementation (§71.2)
 modules naming it:
 - `billing-worker::creem`
 - `billing-worker::creem_egress`
+- `billing-worker::tests::process`
 - `billing-worker::tests::support::fixture_credential`
 - `tests`
 
@@ -20733,6 +20803,7 @@ why: test-only loopback Creem routes (§79.4)
 modules naming it:
 - `billing-worker::fake_creem`
 - `billing-worker::tests::cancel`
+- `billing-worker::tests::process`
 - `tests`
 
 ### humaux-billing-worker → `tokio` (dev)
@@ -24700,6 +24771,14 @@ services (computed):
 
 default run:
 - PostgreSQL
+
+### `crates/adapters/tests/subject_keys_converge.rs`
+db-bound (default run): no
+
+services (computed):
+- PostgreSQL
+
+default run:
 
 ### `crates/adapters/tests/subject_registry_rls.rs`
 db-bound (default run): yes

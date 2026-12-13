@@ -1,0 +1,27 @@
+migration_id = "0361_consolidation_wait_recovery"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.bind_reasoning_domain(uuid,uuid,text,uuid,bigint)') IS NOT NULL
+   AND to_regprocedure('control.resolve_user_reasoning_admission(uuid,bigint,uuid,text)') IS NOT NULL
+   AND to_regclass('ops.jobs') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef
+   AND pg_get_userbyid(p.proowner) = 'role_migration_owner'
+   AND 'search_path=pg_catalog' = ANY(p.proconfig)
+   AND has_function_privilege('role_maintenance', p.oid, 'EXECUTE')
+   AND NOT EXISTS (
+       SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+       WHERE a.privilege_type = 'EXECUTE'
+         AND a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole::oid))
+   AND position('resolve_user_reasoning_admission' IN p.prosrc) > 0
+   AND position('OPERATOR_ATTEST' IN p.prosrc) > 0
+   AND position('WAITING_KEY' IN p.prosrc) > 0 AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid = 'control.bind_reasoning_domain(uuid,uuid,text,uuid,bigint)'::regprocedure
+"""
+
+rollback_or_forward_fix = "Restore the 0208 bind body by forward migration before rolling back the worker. Preserve the existing ACL, jobs and attempt tokens."
+backup_restore_requirement = "Function replacement only. Existing jobs and route history remain covered by their normal backups."
