@@ -2311,9 +2311,9 @@ fn m04_c2b_different_b_serializes_handover() {
                     tokio::task::block_in_place(|| insert_payload_admin(admin, &b2_payload));
                     let observe = async {
                         wait_for_quota(admin, tenant, &order.second_fetches).await;
-                        tokio::task::block_in_place(|| {
-                            deliver_for_admin(admin, "order_c", "active", other, "sub_c");
-                        });
+                        let deliver_other =
+                            || deliver_for_admin(admin, "order_c", "active", other, "sub_c");
+                        tokio::task::block_in_place(deliver_other);
                         assert_eq!(process_one(pool, &provider, config).await, Ok(true));
                         assert_eq!(
                             remote.lock().unwrap().requests,
