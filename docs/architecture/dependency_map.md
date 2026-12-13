@@ -6657,6 +6657,7 @@ written by:
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
@@ -9561,6 +9562,7 @@ written by:
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -9901,6 +9903,7 @@ written by:
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
@@ -14492,6 +14495,7 @@ executed by:
 
 ### `private.subject_keys`
 read by:
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14570,6 +14574,7 @@ executed by:
 ### `private.subjects`
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -14599,6 +14604,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
@@ -16408,6 +16414,7 @@ executed by:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -16613,6 +16620,7 @@ executed by:
 - `adapters::tests::retrieve_read_your_writes`
 - `adapters::tests::scheduler_exactly_once`
 - `adapters::tests::serving_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -17285,6 +17293,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -17463,6 +17472,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::governance_ops`
@@ -17659,6 +17669,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18381,6 +18392,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18514,6 +18526,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -18664,6 +18677,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -18790,6 +18804,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18910,6 +18925,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -19016,6 +19032,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
@@ -24701,6 +24718,14 @@ services (computed):
 
 default run:
 - PostgreSQL
+
+### `crates/adapters/tests/subject_keys_converge.rs`
+db-bound (default run): no
+
+services (computed):
+- PostgreSQL
+
+default run:
 
 ### `crates/adapters/tests/subject_registry_rls.rs`
 db-bound (default run): yes
