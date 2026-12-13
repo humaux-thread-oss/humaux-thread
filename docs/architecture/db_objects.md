@@ -8129,6 +8129,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8190,6 +8191,7 @@ foreign keys (outgoing):
 - fk: tenant_id, project_id -> private.continuity_projects (NOT NULL)
 
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -16409,6 +16411,7 @@ foreign keys (outgoing):
 - fk: tenant_id, src_id -> private.continuity_projects (NOT NULL)
 
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `private-worker::tests::m29_attribution_e2e`

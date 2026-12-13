@@ -10113,6 +10113,7 @@ executed by:
 
 ### `coord.task_runs`
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -10154,6 +10155,7 @@ executed by:
 
 ### `coord.tasks`
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14168,6 +14170,7 @@ executed by:
 
 ### `private.project_task_relations`
 read by:
+- (no process): `adapters::brief_read`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -16563,6 +16566,7 @@ executed by:
 ### `PostgreSQL(role_gateway)`
 - `adapters::audited_read_quota`
 - `adapters::billing_repo`
+- `adapters::brief_read`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
@@ -17346,6 +17350,7 @@ modules naming it:
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
+- `adapters::brief_read`
 - `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
 - `adapters::consolidate_repo`
@@ -17528,6 +17533,7 @@ modules naming it:
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
+- `adapters::brief_read`
 - `adapters::byok`
 - `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
@@ -17732,6 +17738,7 @@ modules naming it:
 why: retrieval compiler/handoff types this adapter serves
 
 modules naming it:
+- `adapters::brief_read`
 - `adapters::context_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_read`
@@ -17792,6 +17799,7 @@ modules naming it:
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
+- `adapters::brief_read`
 - `adapters::byok`
 - `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
@@ -17867,6 +17875,7 @@ modules naming it:
 - `adapters::tests::contribution_pipeline`
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_reasoner`
+- `adapters::tests::coord_task_project`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
@@ -17931,7 +17940,9 @@ modules naming it:
 - `adapters::stream_repo`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::candidates`
+- `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
+- `adapters::tests::coord_task_project`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
@@ -18002,6 +18013,7 @@ modules naming it:
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
+- `adapters::brief_read`
 - `adapters::byok`
 - `adapters::confirm_token_repo`
 - `adapters::consolidate_repo`
@@ -18332,6 +18344,7 @@ modules naming it:
 - `adapters::applicability_repo`
 - `adapters::audit_sink`
 - `adapters::billing_processor_repo`
+- `adapters::brief_read`
 - `adapters::byok`
 - `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
@@ -18744,6 +18757,7 @@ modules naming it:
 - `adapters::applicability_repo`
 - `adapters::audit_sink`
 - `adapters::billing_processor_repo`
+- `adapters::brief_read`
 - `adapters::byok`
 - `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
@@ -19086,6 +19100,7 @@ modules naming it:
 - `application::bearer`
 - `application::billing`
 - `application::billing_process`
+- `application::brief`
 - `application::confirm`
 - `application::consolidate`
 - `application::consolidation_execution`
@@ -19140,6 +19155,7 @@ modules naming it:
 why: assemble_handoff's return type crosses into retrieval::handoff
 
 modules naming it:
+- `application::brief`
 - `application::continuity`
 - `application::recall_read`
 - `application::retrieve`
@@ -19149,6 +19165,7 @@ modules naming it:
 why: trusted recall stream family and card slot identity
 
 modules naming it:
+- `application::brief`
 - `application::projection_execution`
 - `application::projection_maintenance`
 - `application::recall_read`
@@ -19237,6 +19254,7 @@ why: JSON payload construction for continuity/contribution_execution/entitlement
 
 modules naming it:
 - `application::billing`
+- `application::brief`
 - `application::cimd`
 - `application::consolidation_execution`
 - `application::continuity`
@@ -19278,6 +19296,7 @@ modules naming it:
 - `application::auth`
 - `application::billing`
 - `application::billing_process`
+- `application::brief`
 - `application::cimd`
 - `application::confirm`
 - `application::consolidate`
@@ -25243,7 +25262,7 @@ default run:
 - `crates/adapters/tests/contribution_execution_repo.rs:42` [table-undeclared] (line) — static source-text guard; no DB connection
 - `crates/application/Cargo.toml:45` [cargo-usedby] (line) — declared but named by no module today; kept for the use-case error type (removal is a code change, out of card 26 scope)
 - `crates/application/src/auth.rs:403` [table-undeclared] (line) — names the table only in a panic message; no DB access here
-- `crates/application/src/continuity.rs:1443` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
+- `crates/application/src/continuity.rs:1453` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:42` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
 - `crates/public-pool/src/completeness.rs:379` [table-undeclared] (line) — §57.1 names the missing relation; no SQL reads it in this module
 - `crates/retrieval/src/envelope.rs:2226` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
