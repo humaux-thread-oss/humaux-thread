@@ -2,9 +2,9 @@
 //! Depends-on: crates=[humaux-projection, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio,
 //!   uuid]; services=[PostgreSQL(owner) r=[ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_evidence_links, private.memory_records] w=[control.memberships, control.users, control.workspace_memberships, control.private_reasoning_domains,
 //!   control.tenants, control.workspaces, ops.outbox, projection.stream_log, private.evidence_objects, private.memory_evidence,
-//!   private.memory_records], PostgreSQL(role_gateway)
+//!   private.memory_records, private.memory_projects, private.context_bindings], PostgreSQL(role_gateway)
 //!   r=[private.continuity_facet_slots, private.continuity_facet_versions] x=[private.publish_continuity_facet]];
-//!   env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::brief_read, application::brief, projection::serving, contracts::config_registry, adapters::continuity_repo, adapters::postgres,
+//!   env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::brief_read, adapters::context_repo, application::brief, projection::serving, contracts::config_registry, adapters::continuity_repo, adapters::postgres,
 //!   adapters::continuity_read, application::continuity, domain::context, domain::continuity, domain::error, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [G-M14-1: two overlapping publishes of one scalar slot leave exactly one version, one winner and one
@@ -926,12 +926,9 @@ struct MergePrivacyFixture {
     evidence_a: humaux_adapters::continuity_repo::ContinuityEvidenceSource,
 }
 
-fn merge_privacy_fixture(mut handle: Handle) -> MergePrivacyFixture {
-    let user_a = Uuid::now_v7();
-    let user_b = Uuid::now_v7();
-    handle.users.extend([user_a, user_b]);
-    let mut admin = handle.admin();
-    for user in [user_a, user_b] {
+fn seed_members(admin: &mut Client, handle: &mut Handle, users: &[Uuid]) {
+    handle.users.extend_from_slice(users);
+    for &user in users {
         admin
             .execute(
                 "INSERT INTO control.users(user_id,state) VALUES($1,'ACTIVE')",
@@ -950,6 +947,13 @@ fn merge_privacy_fixture(mut handle: Handle) -> MergePrivacyFixture {
              VALUES($1,$2,$3,'MEMBER','ACTIVE')",
             &[&handle.tenant, &handle.workspace, &user]).unwrap();
     }
+}
+
+fn merge_privacy_fixture(mut handle: Handle) -> MergePrivacyFixture {
+    let user_a = Uuid::now_v7();
+    let user_b = Uuid::now_v7();
+    let mut admin = handle.admin();
+    seed_members(&mut admin, &mut handle, &[user_a, user_b]);
     admin.execute(
         "UPDATE private.memory_records SET visibility_class='USER_PRIVATE',visibility_user_id=$2 \
          WHERE memory_id=$1", &[&handle.memory, &user_a]).unwrap();
@@ -1467,5 +1471,199 @@ fn g_m14_3_brief_prefix_survives_next_actions_publish() {
         let next = &tail[1]["content"]["Items"][0];
         assert_eq!(next["facet_version_id"], next_id.to_string());
         assert_ne!(first.tail, after.tail);
+    });
+}
+
+fn seed_brief_rule(
+    admin: &mut Client,
+    tenant: Uuid,
+    user: Uuid,
+    project: Option<ProjectId>,
+    label: &str,
+    pinned: bool,
+) -> (Uuid, String) {
+    let mut tx = admin.transaction().unwrap();
+    let content = json!({"rule": label});
+    let evidence: Uuid = tx
+        .query_one(
+            "INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class, \
+             origin_class,visibility_class,visibility_user_id,reasoning_domain_id) \
+             SELECT $1,'EVENT',sha256(convert_to($2,'UTF8')),'PRIVATE','DirectUserInput', \
+             'USER_PRIVATE',$3,reasoning_domain_id FROM control.private_reasoning_domains \
+             WHERE tenant_id=$1 RETURNING evidence_id",
+            &[&tenant, &label, &user],
+        )
+        .unwrap()
+        .get(0);
+    let id: Uuid = tx
+        .query_one(
+            "INSERT INTO private.memory_records(tenant_id,memory_type,content,visibility_class, \
+             visibility_user_id,authority_class,confidence,status,asserted_at) \
+             VALUES($1,'CONSTRAINT',$2,'USER_PRIVATE',$3,'ProjectConstraint',1,'active',now()) \
+             RETURNING memory_id",
+            &[&tenant, &content, &user],
+        )
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode) \
+         VALUES($1,$2,'PRIMARY','SNAPSHOT')",
+        &[&id, &evidence],
+    )
+    .unwrap();
+    if let Some(project) = project {
+        tx.execute(
+            "INSERT INTO private.memory_projects(tenant_id,memory_id,project_id,relation, \
+             source_kind,rule_id_ver,decision_evidence_id) \
+             VALUES($1,$2,$3,'ATTRIBUTED_TO','DECLARED','declared@1',$4)",
+            &[&tenant, &id, &project.0, &evidence],
+        )
+        .unwrap();
+    }
+    if pinned {
+        tx.execute(
+            "INSERT INTO private.context_bindings(tenant_id,memory_id,mode,scope_kind,scope_id,created_by) \
+             VALUES($1,$2,'PINNED','USER',$3,$3)",
+            &[&tenant, &id, &user],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    (id, content.to_string())
+}
+
+fn assert_brief_candidates(
+    rt: &Runtime,
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    workspace: WorkspaceId,
+    mut mandatory: [Uuid; 6],
+    mut pins: [Uuid; 3],
+) {
+    use humaux_adapters::context_repo::fetch_frozen;
+    use humaux_domain::{context::MandatoryRow, ids::Scope};
+
+    mandatory.sort_unstable();
+    pins.sort_unstable();
+    let ids = |rows: &[MandatoryRow]| {
+        let mut ids: Vec<_> = rows.iter().map(|row| row.memory_id().0).collect();
+        ids.sort_unstable();
+        ids
+    };
+    for workspace_id in [None, Some(workspace)] {
+        let scope = Scope {
+            tenant_id: auth.tenant_id(),
+            user_id: auth.user_id(),
+            workspace_id,
+            repository_id: None,
+            task_id: None,
+            run_id: None,
+            agent_id: None,
+        };
+        let frozen = rt.block_on(fetch_frozen(pool, auth, &scope)).unwrap();
+        assert_eq!(ids(frozen.mandatory.rows()), mandatory);
+        assert_eq!(frozen.pinned.expected(), 3);
+        assert_eq!(ids(frozen.pinned.rows()), pins);
+        let remaining = frozen.pinned.excluding_mandatory(&frozen.mandatory);
+        assert!(remaining.rows().is_empty());
+        let excluded: Vec<_> = remaining.excluded().iter().map(|id| id.0).collect();
+        assert_eq!(excluded, pins);
+    }
+}
+
+#[test]
+fn g_m14_3_brief_scopes_mandatory_and_overlapping_user_pins() {
+    use humaux_application::brief::{BriefRequest, read_brief};
+    use humaux_domain::context::BriefBudget;
+    use humaux_projection::serving::StreamFamily;
+
+    let name = "g_m14_3_brief_scopes_mandatory_and_overlapping_user_pins";
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let mut admin = handle.admin();
+        let user = Uuid::now_v7();
+        seed_members(&mut admin, &mut handle, &[user]);
+        let auth = merge_scope(&handle, user);
+        let workspace = WorkspaceId(handle.workspace);
+        let rt = runtime();
+        let pool = gateway_pool(&rt, &handle.gateway_dsn);
+        let a = ProjectId(handle.project);
+        let second = RegisterContinuityProject {
+            workspace_id: workspace,
+            project_id: ProjectId::new(),
+            title: "second brief project",
+        };
+        let b = rt
+            .block_on(continuity_repo::register_project(&pool, &auth, &second))
+            .unwrap();
+        let mut rule = |project, label: &str, pinned| {
+            seed_brief_rule(&mut admin, handle.tenant, user, project, label, pinned)
+        };
+        let plain = (
+            handle.memory,
+            json!({"continuity": "publish source"}).to_string(),
+        );
+        let pin = rule(None, &"user pin ".repeat(256), true);
+        let plain_a = rule(Some(a), "A rule", false);
+        let pin_a = rule(Some(a), &"A pin ".repeat(700), true);
+        let plain_b = rule(Some(b), "B rule", false);
+        let pin_b = rule(Some(b), &"B pin ".repeat(700), true);
+        assert_brief_candidates(
+            &rt,
+            &pool,
+            &auth,
+            workspace,
+            [plain.0, pin.0, plain_a.0, pin_a.0, plain_b.0, pin_b.0],
+            [pin.0, pin_a.0, pin_b.0],
+        );
+
+        let port = humaux_adapters::brief_read::PostgresBriefReader(Arc::new(pool));
+        let family = StreamFamily::new(
+            auth.tenant_id(),
+            "workspace",
+            handle.workspace,
+            "knowledge",
+            "brief",
+        );
+        let key = family.with_version("v1");
+        for (project, mut expected, fits, overflows) in [
+            (None, vec![&plain, &pin], 4_096, 2_048),
+            (Some(a), vec![&plain, &pin, &plain_a, &pin_a], 16_384, 4_096),
+            (Some(b), vec![&plain, &pin, &plain_b, &pin_b], 16_384, 4_096),
+        ] {
+            let read = |cap| {
+                let request = BriefRequest {
+                    authorization: &auth,
+                    workspace,
+                    project,
+                    run: None,
+                    family: &family,
+                    key: &key,
+                };
+                let budget = BriefBudget::new(cap, 60, 0, 0).unwrap();
+                let result = rt.block_on(read_brief(&port, request, budget)).unwrap();
+                assert_eq!(result.project, project);
+                result.brief
+            };
+            let brief = read(fits).unwrap();
+            let prefix = serde_json::to_value(&brief.prefix).unwrap();
+            let sections = &prefix["sections"];
+            assert_eq!(sections[0]["kind"], "UserPinned");
+            assert_eq!(sections[0]["content"]["Items"], json!([]));
+            assert_eq!(sections[1]["kind"], "Mandatory");
+            let items = sections[1]["content"]["Items"].as_array().unwrap();
+            expected.sort_unstable_by_key(|row| row.0);
+            assert_eq!(items.len(), expected.len(), "{project:?}");
+            let mut manifest = Vec::new();
+            for (item, (id, body)) in items.iter().zip(expected) {
+                assert_eq!(item["memory_id"], id.to_string());
+                assert_eq!(item["body"], body.as_str());
+                manifest.push(id.to_string());
+            }
+            let failure = read(overflows).unwrap_err();
+            assert!(failure.failed_sections.is_empty());
+            assert_eq!(failure.budget.cap_tokens(), overflows);
+            assert!(failure.required > u64::from(overflows));
+            assert_eq!(failure.manifest, manifest);
+        }
     });
 }

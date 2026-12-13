@@ -133,6 +133,7 @@ impl<Authorization: ContinuityReadAuthorization> BriefReadPort<Authorization>
             input.availability[kind as usize] = SectionAvailability::Available;
             for row in rows {
                 let id = row.memory_id();
+                // Issue #322: Live links require a selected match. Unresolved preserves user eligibility without granting reuse.
                 if let MemoryAttribution::Resolved(links) =
                     read_memory_attribution(&mut tx, narrowed.tenant_id().0, id.0)
                         .await
