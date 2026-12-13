@@ -1,0 +1,21 @@
+migration_id = "0360_knowledge_backup_receipts"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT EXISTS (SELECT FROM pg_constraint
+ WHERE conrelid = to_regclass('ops.backup_receipts') AND contype = 'c' AND convalidated
+   AND conname = 'backup_receipts_backup_type_check'
+   AND pg_get_constraintdef(oid) = 'CHECK ((backup_type = ANY (ARRAY[''full''::text, ''diff''::text, ''incr''::text])))')
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (SELECT FROM pg_constraint
+ WHERE conrelid = to_regclass('ops.backup_receipts') AND contype = 'c' AND convalidated
+   AND conname = 'backup_receipts_backup_type_check'
+   AND pg_get_constraintdef(oid) = 'CHECK ((backup_type = ANY (ARRAY[''full''::text, ''diff''::text, ''incr''::text, ''knowledge''::text])))')
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Apply the expanded CHECK and deploy the physical receipt filters before enabling knowledge writes. Leave the expanded CHECK in place on writer rollback. Once any knowledge receipt exists, keep compatible readers and preserve every receipt through a forward fix."
+backup_restore_requirement = "No data rewrite. The validated superset admits all existing receipts. Use the normal pre-migration restore point under §46.1."
