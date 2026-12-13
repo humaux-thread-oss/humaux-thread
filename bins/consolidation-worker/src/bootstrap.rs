@@ -270,6 +270,36 @@ async fn probe_connection(connector: &impl ConnectConsolidationPool) -> ExitCode
     }
 }
 
+async fn run_grounding_rechecks(
+    pool: &ConsolidationDbPool,
+    config: &DispatchConfig,
+    resident: bool,
+) -> Result<(), ModeFailure> {
+    match grounding_iteration(dispatch_grounding_rechecks(
+        pool,
+        &config.lease_owner,
+        config.lease_seconds,
+        config.batch,
+    ))
+    .await
+    {
+        Ok((0, 0)) => {}
+        Ok((deferred, lost_lease)) => {
+            println!("{BIN}: grounding recheck pass deferred={deferred} lost_lease={lost_lease}")
+        }
+        Err(failure) if resident => {
+            eprintln!("{BIN}: grounding recheck pass failed: {}", failure.error)
+        }
+        Err(failure) => {
+            return Err(ModeFailure::runtime(format!(
+                "grounding recheck pass failed: {}",
+                failure.error
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// ADR-0036 `--run-once` (one bounded pass, then exit — `claimed == 0` exits zero promptly
 /// instead of spinning) / `--serve` (the same pass on
 /// `HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS` until the process is killed).
@@ -354,28 +384,7 @@ async fn dispatch_mode(
                 )));
             }
         }
-        match grounding_iteration(dispatch_grounding_rechecks(
-            &pool,
-            &config.lease_owner,
-            config.lease_seconds,
-            config.batch,
-        ))
-        .await
-        {
-            Ok((0, 0)) => {}
-            Ok((deferred, lost_lease)) => println!(
-                "{BIN}: grounding recheck pass deferred={deferred} lost_lease={lost_lease}"
-            ),
-            Err(failure) if resident => {
-                eprintln!("{BIN}: grounding recheck pass failed: {}", failure.error)
-            }
-            Err(failure) => {
-                return Err(ModeFailure::runtime(format!(
-                    "grounding recheck pass failed: {}",
-                    failure.error
-                )));
-            }
-        }
+        run_grounding_rechecks(&pool, &config, resident).await?;
         let Some(interval) = poll_interval else {
             return Ok(());
         };
