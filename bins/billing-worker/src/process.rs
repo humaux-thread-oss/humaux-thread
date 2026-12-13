@@ -49,6 +49,12 @@ pub async fn process_one(
                 .await
                 .map_err(|_| ErrorCode::DependencyUnavailable)?
         },
+        async |reference| {
+            let until = provider_deadline(Instant::now(), deadline, budget)?;
+            timeout_at(until, provider.cancel_subscription_now(reference))
+                .await
+                .map_err(|_| ErrorCode::DependencyUnavailable)?
+        },
         config,
     );
     timeout_at(deadline, attempt)
