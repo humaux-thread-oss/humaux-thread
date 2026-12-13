@@ -927,7 +927,7 @@ pub async fn backup_status_facts(
     let rows = sqlx::query(
         "SELECT backup_label, outcome = 'VERIFIED', backup_started_at, backup_stopped_at FROM ( \
            SELECT DISTINCT ON (backup_label) backup_label, outcome, backup_started_at, backup_stopped_at \
-           FROM ops.backup_receipts WHERE backup_label IS NOT NULL \
+           FROM ops.backup_receipts WHERE backup_type IN ('full', 'diff', 'incr') AND backup_label IS NOT NULL \
            ORDER BY backup_label, recorded_at DESC) latest ORDER BY backup_started_at",
     )
     .fetch_all(&mut *txn)
@@ -945,7 +945,7 @@ pub async fn backup_status_facts(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     let row = sqlx::query(
         "WITH v AS (SELECT coalesce(max(backup_started_at), '-infinity'::timestamptz) AS v \
-                    FROM ops.backup_receipts WHERE outcome = 'VERIFIED') \
+                    FROM ops.backup_receipts WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED') \
          SELECT (SELECT min(observed_at) FROM ops.wal_archive_failures, v WHERE observed_at > v.v), \
                 (SELECT max(observed_at) FROM ops.wal_archive_failures), \
                 (SELECT a.last_failed_time FROM pg_stat_archiver a \
@@ -1022,7 +1022,8 @@ impl BackupEvidencePort for MaintenanceDbPool {
         // dep: PostgreSQL(role_maintenance) — ops.backup_receipts SELECT (0234)
         sqlx::query_scalar(
             "SELECT set_repo_bytes FROM ops.backup_receipts \
-             WHERE outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1",
+             WHERE backup_type IN ('full', 'diff', 'incr') AND outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL \
+             ORDER BY recorded_at DESC LIMIT 1",
         )
         .fetch_optional(self.pool())
         .await
@@ -1070,7 +1071,7 @@ pub async fn newest_verified_set(
     let row = sqlx::query(
         "SELECT l.backup_label, s.manifest_sha256, l.backup_stopped_at FROM ( \
            SELECT DISTINCT ON (backup_label) backup_label, outcome, backup_stopped_at \
-             FROM ops.backup_receipts WHERE backup_label IS NOT NULL \
+             FROM ops.backup_receipts WHERE backup_type IN ('full', 'diff', 'incr') AND backup_label IS NOT NULL \
             ORDER BY backup_label, recorded_at DESC) l \
            JOIN ops.backup_sets s ON s.backup_label = l.backup_label \
           WHERE l.outcome = 'VERIFIED' ORDER BY l.backup_stopped_at DESC NULLS LAST LIMIT 1",

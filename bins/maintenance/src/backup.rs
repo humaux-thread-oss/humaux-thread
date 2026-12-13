@@ -29,7 +29,7 @@
 use std::{fmt::Display, process::Command};
 
 use humaux_application::knowledge_backup::{
-    self, BackupEvidencePort, BackupReceipt, BackupStatusFacts,
+    self, BackupEvidencePort, BackupReceipt, BackupReceiptKind, BackupStatusFacts,
 };
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -405,6 +405,7 @@ pub async fn run(_args: &Args, connector: &impl ConnectMaintenancePool) -> Resul
     let min_free: i64 = env_parsed(MIN_FREE)?;
     let pool = pool(connector).await?;
     let mut receipt = BackupReceipt {
+        kind: BackupReceiptKind::Full,
         repo_max_bytes: Some(repo_max),
         min_free_bytes: Some(min_free),
         ..BackupReceipt::default()
@@ -575,6 +576,7 @@ pub async fn verify(args: &Args, connector: &impl ConnectMaintenancePool) -> Res
     };
     let set = set_of(&info, &label);
     let mut receipt = BackupReceipt {
+        kind: BackupReceiptKind::Full,
         backup_label: Some(label.clone()),
         backup_started_at: set.and_then(|s| epoch(&s["timestamp"]["start"])),
         backup_stopped_at: set.and_then(|s| epoch(&s["timestamp"]["stop"])),
