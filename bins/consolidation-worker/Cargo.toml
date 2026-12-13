@@ -58,7 +58,7 @@ hex = "0.4"
 # `inference_client::UdsInferenceClient` implements `PrivateReasoningPort`, which is itself
 # declared with `#[async_trait::async_trait]` — same version pin
 # `crates/application`/`crates/adapters` already use.
-# why: async-trait dependency; used-by: [consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::derived_dispatch_e2e, consolidation-worker::tests::run_once_e2e, tests]
+# why: async-trait dependency; used-by: [consolidation-worker::bootstrap, consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::derived_dispatch_e2e, consolidation-worker::tests::run_once_e2e, tests]
 async-trait = "0.1"
 
 [dev-dependencies]

@@ -16174,6 +16174,7 @@ executed by:
 - `billing-worker::tests::fetch`
 - `billing-worker::tests::process`
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::tests::derived_dispatch_e2e`
 - `consolidation-worker::tests::ops_listener`
 - `gateway::admission`
 - `gateway::main`
@@ -20921,6 +20922,7 @@ modules naming it:
 why: async-trait dependency
 
 modules naming it:
+- `consolidation-worker::bootstrap`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
