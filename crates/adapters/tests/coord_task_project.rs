@@ -2,13 +2,13 @@
 //!   `coord_task_repo::set_task_project_in_txn` writes `coord.tasks.project_id` and, in the same transaction, closes the
 //!   old Project CONTAINS Task revision and opens the new one at one DB-clock instant; no other caller can write a
 //!   CONTAINS revision.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
+//! Depends-on: crates=[humaux-application, humaux-projection, humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
 //!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
 //!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subject_roles, private.subjects]
 //!   x=[coord.change_task_customer_binding], PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding],
 //!   PostgreSQL(role_migration_owner)];
-//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
+//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::brief_read, adapters::continuity_repo, application::brief, projection::serving, adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
 //!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
 //! Called-by: [cargo-test]
@@ -1629,5 +1629,80 @@ fn adr0141_rebind_and_revoke_serialize() {
             assert_eq!(after.customer, (!revoke_first).then_some(customer));
             assert_eq!(after.stored_binding_version, (!revoke_first).then_some(2));
         }
+    });
+}
+
+#[test]
+fn g_m14_3_brief_resolves_visible_explicit_then_current_contains_then_user() {
+    use humaux_adapters::{
+        brief_read::PostgresBriefReader,
+        continuity_repo::{RegisterContinuityProject, register_project},
+    };
+    use humaux_application::brief::{BriefReadPort, BriefRequest};
+    use humaux_projection::serving::StreamFamily;
+    use std::sync::Arc;
+    run_db_fixture::<Fixture, _>("g_m14_3_brief_project_resolution", |mut handle| {
+        let first = ProjectId::new();
+        let second = ProjectId::new();
+        let workspace = WorkspaceId(handle.workspace_id);
+        for project in [first, second] {
+            handle
+                .rt
+                .block_on(register_project(
+                    &handle.runtime,
+                    &handle.auth,
+                    &RegisterContinuityProject {
+                        workspace_id: workspace,
+                        project_id: project,
+                        title: "brief fixture",
+                    },
+                ))
+                .unwrap();
+        }
+        let port = PostgresBriefReader(Arc::new(
+            handle.rt.block_on(handle.fresh_runtime()).unwrap(),
+        ));
+        let family = StreamFamily::new(
+            handle.auth.tenant_id(),
+            "workspace",
+            workspace.0,
+            "knowledge",
+            "brief",
+        );
+        let key = family.with_version("v1");
+        let authz = authorization_evidence(&mut handle);
+        let task = submit(&handle);
+        let run = claim(&handle, task);
+        let read = |explicit, fence| {
+            handle
+                .rt
+                .block_on(port.read_snapshot(BriefRequest {
+                    authorization: &handle.auth,
+                    workspace,
+                    project: explicit,
+                    run: Some((run.task_run_id, fence)),
+                    family: &family,
+                    key: &key,
+                }))
+                .map(|snap| snap.project)
+        };
+        assert_eq!(read(None, run.fencing_token), Ok(None));
+        move_task(&handle, authz, task, first.0).unwrap();
+        assert_eq!(read(None, run.fencing_token), Ok(Some(first)));
+        assert_eq!(read(Some(second), run.fencing_token), Ok(Some(second)));
+        assert_eq!(
+            read(Some(ProjectId::new()), run.fencing_token),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            read(
+                None,
+                humaux_domain::coordination::FencingToken(run.fencing_token.0 + 1)
+            ),
+            Ok(None)
+        );
+        move_task(&handle, authz, task, second.0).unwrap();
+        assert_eq!(read(None, run.fencing_token), Ok(Some(second)));
+        purge_relations(&mut handle);
     });
 }

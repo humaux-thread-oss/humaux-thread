@@ -1,6 +1,6 @@
 //! `application::continuity` — §25.3 continuity 产品的装配入口（G80-31 的被测调用路径）。
 //! Depends-on: crates=[async-trait, hex, humaux-domain, humaux-retrieval, serde, serde_json, sha2, uuid]; services=[]; env=[]; modules=[domain::authority, domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::compiler, retrieval::envelope, retrieval::handoff]
-//! Called-by: [adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, gateway::bootstrap, gateway::continuity, gateway::mcp_application, tests]
+//! Called-by: [adapters::brief_read, application::brief, adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, gateway::bootstrap, gateway::continuity, gateway::mcp_application, tests]
 //! Invariants: [facet_completeness is the one FACET_COMPLETE predicate: only ContinuityStatus::Current covers a
 //!   required facet, and an empty required profile fails closed (§22.0, ADR-0110 D-D)]
 //! Spec: §25.3; §25.3.1; §22.2; §22.0; ADR-0110
@@ -211,6 +211,16 @@ pub struct VerifiedCurrentFacet {
 }
 
 impl VerifiedCurrentFacet {
+    /// Source identities retained for the brief's customer-closure check in the same transaction.
+    pub fn source_ids(&self) -> (&[Uuid], &[Uuid]) {
+        (&self.memory_source_ids, &self.evidence_source_ids)
+    }
+
+    /// The selected immutable version and its verified body in the same snapshot.
+    pub(crate) fn version_and_body(&self) -> (Uuid, &Value) {
+        (self.facet_version_id, &self.body)
+    }
+
     /// Constructs a current facet only after binding the exact PostgreSQL `jsonb::text` bytes
     /// to the stored database digest. Parsing happens after that check, so no caller can pair an
     /// arbitrary [`Value`] with an unrelated hash or redefine the database canonical bytes.

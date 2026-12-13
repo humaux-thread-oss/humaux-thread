@@ -820,6 +820,107 @@ fn submission_unknown_is_never_resent() {
     });
 }
 
+#[test]
+fn enqueue_minimizes_payload_for_direct_suppression() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "enqueue_minimizes_payload_for_direct_suppression",
+        |mut handle| {
+            let allowed = unique_email("retention-allowed");
+            let denied = unique_email("retention-denied");
+            let allowlist = RecipientAllowlist::only([allowed.as_str()]);
+            let metadata = serde_json::json!({
+                "keep": "synthetic-metadata",
+                "count": 7,
+                "active": true,
+                "optional": null,
+                "labels": ["sample", 2],
+                "details": {"category": "example"},
+            });
+            for (to, outcome, state, reason, has_code) in [
+                (
+                    &allowed,
+                    outbox::EnqueueOutcome::Queued,
+                    "QUEUED",
+                    None,
+                    true,
+                ),
+                (
+                    &denied,
+                    outbox::EnqueueOutcome::Suppressed,
+                    "SUPPRESSED",
+                    Some(outbox::ALLOWLIST_SUPPRESSION_REASON),
+                    false,
+                ),
+            ] {
+                let mut request = req(&handle, to, EmailStream::Transactional);
+                request.from_email = "sender@example.invalid".to_string();
+                request.subject = "Synthetic notification".to_string();
+                request.payload = metadata.clone();
+                request.payload["code"] = serde_json::json!("synthetic-placeholder");
+                let key = format!("retention-{}", Uuid::new_v4());
+                if !has_code {
+                    request.idempotency_key = Some(key.clone());
+                }
+                let actual = handle
+                    .rt
+                    .block_on(outbox::enqueue(&handle.gateway, &request, &allowlist))
+                    .expect("enqueue synthetic notification");
+                assert_eq!(actual, outcome);
+                let row = handle
+                    .admin
+                    .query_one(
+                        "SELECT state, last_error, payload ? 'code', \
+                                (payload ->> 'keep') IS NOT DISTINCT FROM 'synthetic-metadata', \
+                                payload, to_jsonb(outbox) \
+                         FROM ops.email_outbox AS outbox WHERE user_id = $1 AND to_email = $2",
+                        &[&handle.user_id, to],
+                    )
+                    .expect("synthetic outbox row");
+                assert_eq!(row.get::<_, String>(0), state);
+                assert_eq!(row.get::<_, Option<&str>>(1), reason);
+                assert!(row.get::<_, bool>(3), "{state} row must retain metadata");
+                assert_eq!(
+                    row.get::<_, bool>(2),
+                    has_code,
+                    "{state} row has incorrect temporary field presence"
+                );
+                let expected_payload = if has_code {
+                    &request.payload
+                } else {
+                    &metadata
+                };
+                assert_eq!(
+                    &row.get::<_, serde_json::Value>(4),
+                    expected_payload,
+                    "{state} row must match the full typed payload"
+                );
+
+                if !has_code {
+                    let before = row.get::<_, serde_json::Value>(5);
+                    request.payload = serde_json::json!({"keep": "replay"});
+                    let allow_all = RecipientAllowlist::allow_all();
+                    let replay = handle
+                        .rt
+                        .block_on(outbox::enqueue(&handle.gateway, &request, &allow_all))
+                        .expect("replay synthetic notification");
+                    assert_eq!(replay, outbox::EnqueueOutcome::Duplicate);
+                    let after = handle
+                        .admin
+                        .query_one(
+                            "SELECT to_jsonb(outbox) FROM ops.email_outbox AS outbox \
+                             WHERE idempotency_key = $1",
+                            &[&key],
+                        )
+                        .expect("exactly one outbox row after replay")
+                        .get::<_, serde_json::Value>(0);
+                    assert_eq!(after, before, "replay must leave the row unchanged");
+                }
+            }
+        },
+    );
+}
+
 /// M02-5: the plaintext login code is scrubbed from `payload` at the earliest point it is not
 /// needed — in the in-flight UPDATE (covers the crash case) and in settle (SENT / FAILED /
 /// SUPPRESSED) — never left behind past the row's life.
@@ -947,6 +1048,126 @@ fn drain_takes_highest_priority_first() {
     });
 }
 
+fn queue_by_priority(handle: &Handle) -> [String; 3] {
+    let addresses = [
+        unique_email("first"),
+        unique_email("second"),
+        unique_email("third"),
+    ];
+    for (to, priority) in addresses.iter().zip(EmailPriority::ALL) {
+        let mut request = req(handle, to, EmailStream::Transactional);
+        request.priority = priority;
+        let outcome = handle
+            .rt
+            .block_on(outbox::enqueue(
+                &handle.gateway,
+                &request,
+                &RecipientAllowlist::allow_all(),
+            ))
+            .expect("enqueue");
+        assert_eq!(outcome, outbox::EnqueueOutcome::Queued);
+    }
+    addresses
+}
+
+#[test]
+fn drain_limit_counts_suppressed_rows() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>("drain_limit_counts_suppressed_rows", |mut handle| {
+        let [first, second, third] = queue_by_priority(&handle);
+        let provider = RecordingEmailProvider::new();
+        let policy = SendPolicy {
+            allowlist: RecipientAllowlist::parse(Some("")),
+            max_sends_per_minute: None,
+        };
+        assert_eq!(drain(&handle, &provider, &policy, 0), 0);
+        assert_eq!(drain(&handle, &provider, &policy, 1), 1);
+        assert_eq!(state_of(&mut handle, &first), "SUPPRESSED");
+        assert_eq!(state_of(&mut handle, &second), "QUEUED");
+        assert_eq!(state_of(&mut handle, &third), "QUEUED");
+        assert!(provider.sent().is_empty());
+        let events: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM ops.email_delivery_events e \
+                 JOIN ops.email_outbox o USING (outbox_id) \
+                 WHERE o.user_id = $1 AND e.event_type = 'SUPPRESSED'",
+                &[&handle.user_id],
+            )
+            .expect("suppression events")
+            .get(0);
+        assert_eq!(events, 1);
+    });
+}
+
+fn recent_sends(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM ops.email_outbox WHERE sent_at > now() - interval '1 minute'",
+            &[],
+        )
+        .expect("count query")
+        .get(0)
+}
+
+#[test]
+fn drain_limit_keeps_the_send_slot_after_suppression() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "drain_limit_keeps_the_send_slot_after_suppression",
+        |mut handle| {
+            let [first, second, third] = queue_by_priority(&handle);
+            let provider = RecordingEmailProvider::new();
+            let mut policy = SendPolicy {
+                allowlist: RecipientAllowlist::parse(Some(&format!("{second},{third}"))),
+                max_sends_per_minute: Some(0),
+            };
+            assert_eq!(drain(&handle, &provider, &policy, 3), 0);
+            assert_eq!(state_of(&mut handle, &first), "QUEUED");
+            let cap = u32::try_from(recent_sends(&mut handle) + 1).expect("small cap");
+            policy.max_sends_per_minute = Some(cap);
+            assert_eq!(drain(&handle, &provider, &policy, 3), 2);
+            assert_eq!(state_of(&mut handle, &first), "SUPPRESSED");
+            assert_eq!(state_of(&mut handle, &second), "SENT");
+            assert_eq!(state_of(&mut handle, &third), "QUEUED");
+            let sent = provider.sent();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].to, second);
+        },
+    );
+}
+
+#[test]
+fn rejected_attempt_consumes_the_last_send_slot() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<OutboxFixture, _>(
+        "rejected_attempt_consumes_the_last_send_slot",
+        |mut handle| {
+            let [first, second, third] = queue_by_priority(&handle);
+            let provider = RecordingEmailProvider::new();
+            provider.push_outcome(ScriptedOutcome::Err(
+                EmailErrorKind::Rejected,
+                "550 mailbox unavailable".to_string(),
+            ));
+            let cap = u32::try_from(recent_sends(&mut handle) + 1).expect("small cap");
+            let policy = SendPolicy {
+                allowlist: RecipientAllowlist::allow_all(),
+                max_sends_per_minute: Some(cap),
+            };
+
+            assert_eq!(drain(&handle, &provider, &policy, 3), 1);
+            assert_eq!(state_of(&mut handle, &first), "FAILED");
+            assert_eq!(drain(&handle, &provider, &policy, 3), 0);
+            assert_eq!(state_of(&mut handle, &second), "QUEUED");
+            assert_eq!(state_of(&mut handle, &third), "QUEUED");
+            let attempts = provider.sent();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].to, first);
+        },
+    );
+}
+
 /// M22 D11: the per-minute cap bounds sends begun in the window; the rest stay QUEUED.
 #[test]
 fn send_cap_bounds_one_minute_window() {
@@ -964,14 +1185,7 @@ fn send_cap_bounds_one_minute_window() {
                 .expect("enqueue");
         }
         // The cap is queue-wide, so size it relative to what other rows already used this minute.
-        let recent: i64 = handle
-            .admin
-            .query_one(
-                "SELECT count(*) FROM ops.email_outbox WHERE sent_at > now() - interval '1 minute'",
-                &[],
-            )
-            .expect("count query")
-            .get(0);
+        let recent = recent_sends(&mut handle);
         let policy = SendPolicy {
             allowlist: RecipientAllowlist::allow_all(),
             max_sends_per_minute: Some(u32::try_from(recent + 2).expect("small cap")),

@@ -1,6 +1,6 @@
 //! `retrieval::envelope` — §23 Recall Result Envelope.
 //! Depends-on: crates=[humaux-domain, humaux-telemetry, serde, serde_json]; services=[]; env=[]; modules=[domain::context::budget_views, domain::error, domain::grounding_read, retrieval::compiler, retrieval::completeness, retrieval::planner, retrieval::request, telemetry::degrade]
-//! Called-by: [adapters::context_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
+//! Called-by: [application::brief, adapters::context_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
 //! Invariants: [A2 compares the Qdrant point count with the ledger's ProjectionReads points, never with ticket
 //!   counts (ADR-0057 D-A); build_projection_block is the only place completeness_ratio / current are computed
 //!   and the only producer of PROJECTION_INVISIBLE_LOSS / PROJECTION_LAG, composed loss-then-lag (ADR-0057 D-E);

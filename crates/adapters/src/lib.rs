@@ -19,6 +19,7 @@ pub mod batch;
 pub mod billing_processor_repo;
 /// C4 (M04 D7): the webhook inbox door of §71.3, `role_gateway` INSERT only.
 pub mod billing_repo;
+pub mod brief_read;
 pub mod byok;
 /// ADR-0113: isolated candidate-only proposal and confirmation API.
 pub mod candidate_repo;

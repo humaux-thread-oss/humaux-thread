@@ -1,7 +1,7 @@
 //! `retrieval::brief` — §25.3 pure brief assembly preserves the stable prefix byte domain.
 //! Depends-on: crates=[humaux-domain, serde, serde_json, sha2]; services=[];
 //!   env=[]; modules=[domain::context::budget_views]
-//! Called-by: []
+//! Called-by: [adapters::brief_read, application::brief]
 //! Invariants: [prefix has no clock, score, map, request id or tail; fixed section order]
 //! Spec: §25.3; §25.4; §25.5; §57.1; §78.1; §80.1
 use humaux_domain::context::budget_views::BriefBudgetView;

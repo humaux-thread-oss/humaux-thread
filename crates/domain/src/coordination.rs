@@ -1,6 +1,6 @@
 //! `domain::coordination` — M18 task-run vocabulary: the §30.1 task state closed set and the §30.2 fencing token.
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[]
-//! Called-by: [adapters::coord_repo, adapters::coord_task_repo, adapters::operation_receipt, adapters::remember, application::coordination, application::remember, gateway::mcp_application, gateway::recall, tests]
+//! Called-by: [application::brief, adapters::coord_repo, adapters::coord_task_repo, adapters::operation_receipt, adapters::remember, application::coordination, application::remember, gateway::mcp_application, gateway::recall, tests]
 //! Invariants: [TaskState is the §30.1 seven-value closed set and its DB spelling equals the coord.tasks.state CHECK
 //!   (§78.2, adapters/tests/coord_task_run.rs); a FencingToken is only meaningful against the same task's current
 //!   coord.tasks.fencing_seq]
@@ -9,6 +9,9 @@
 //! §30.2: Compare lease ownership, expiry, and fencing against the database clock in the transaction that reads the task.
 
 use uuid::Uuid;
+
+const COMPLETED: &str = "COMPLETED";
+const FAILED: &str = "FAILED";
 
 /// Provenance of a confirmed task customer binding (ADR-0141).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,14 +59,29 @@ impl TaskState {
             Self::Claimed => "CLAIMED",
             Self::Working => "WORKING",
             Self::Blocked => "BLOCKED",
-            Self::Completed => "COMPLETED",
-            Self::Failed => "FAILED",
+            Self::Completed => COMPLETED,
+            Self::Failed => FAILED,
             Self::Cancelled => "CANCELLED",
         }
     }
 
     pub fn from_db_str(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|state| state.as_db_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskRunOutcome {
+    Completed,
+    Failed,
+}
+
+impl TaskRunOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => COMPLETED,
+            Self::Failed => FAILED,
+        }
     }
 }
 
