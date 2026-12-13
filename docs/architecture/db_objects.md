@@ -14114,6 +14114,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
@@ -14992,6 +14993,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
@@ -15376,6 +15378,7 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::i4_scan`
@@ -18048,6 +18051,7 @@ written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `adapters::private_projection_registry`
 - process(cargo-xtask): `maintenance::switch_visible`
