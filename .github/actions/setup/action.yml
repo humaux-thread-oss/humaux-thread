@@ -8,6 +8,10 @@ name: humaux-thread setup
 # has no other writer.
 description: Pinned Rust toolchain, cache, gitleaks fixture, runbook §2 cluster provisioning
 inputs:
+  provision_db:
+    description: Provision roles and migrate the caller's PostgreSQL service
+    required: false
+    default: "true"
   save_cache:
     description: save this run's target dir to the rust-cache; false still restores. targeted.yml's rerank-parity job passes false, because ci.yml writes that key too (#194)
     required: false
@@ -74,6 +78,7 @@ runs:
     # lines, masked, and exported to the job env (testkit::role_login_dsn and the
     # process-level DSNs the launchers read); they never reach the log.
     - name: provision roles (runbook §2) + apply migrations (§46)
+      if: ${{ inputs.provision_db != 'false' }}
       shell: bash
       run: |
         set -euo pipefail

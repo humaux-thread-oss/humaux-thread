@@ -78,8 +78,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # The same composite action as ci.yml and targeted.yml (pinned toolchain, lld, rust-cache, runbook §2 cluster).
+      # Experiments have no PostgreSQL service to provision (#6).
       - uses: ./.github/actions/setup
+        with:
+          provision_db: "false"
 
       - name: cargo xtask <subcommand> <args>
         shell: bash
