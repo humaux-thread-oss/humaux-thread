@@ -320,6 +320,9 @@ fn shared_text_sessions_preserve_scope_and_retained_deadline() {
         let opened = upload.create(&owner, request()).await.unwrap();
         let session = opened.session_id;
         upload.put_chunk(&owner, session, 0, data).await.unwrap();
+        let pending = upload.read_session(&owner, session).await.unwrap();
+        assert_eq!(pending.state, "PENDING", "uncommitted shared text session");
+        assert_eq!(pending.deadline_at, opened.deadline_at);
         upload
             .commit(&owner, session, Sha256::digest(data).into())
             .await
