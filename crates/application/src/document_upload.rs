@@ -31,6 +31,11 @@ pub struct DocumentUploadReceipt {
     pub deadline_at: OffsetDateTime,
 }
 
+pub struct DocumentUploadSessionStatus {
+    pub state: String,
+    pub deadline_at: OffsetDateTime,
+}
+
 #[async_trait]
 pub trait DocumentUploadPort: Send + Sync {
     async fn create(
@@ -38,6 +43,13 @@ pub trait DocumentUploadPort: Send + Sync {
         scope: &AuthorizationScope,
         request: CreateDocumentUpload,
     ) -> Result<DocumentUploadReceipt, ErrorCode>;
+
+    /// Reads the owner's persisted quarantine session state and fixed deadline.
+    async fn read_session(
+        &self,
+        scope: &AuthorizationScope,
+        session_id: Uuid,
+    ) -> Result<DocumentUploadSessionStatus, ErrorCode>;
 
     async fn put_chunk(
         &self,

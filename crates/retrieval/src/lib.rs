@@ -16,6 +16,7 @@ pub mod compiler;
 pub mod completeness;
 pub mod envelope;
 pub mod fusion;
+pub mod graph;
 pub mod handoff;
 pub mod planner;
 pub mod predicate_eval;

@@ -6,10 +6,12 @@
 //!   ops.retrieval_embedding_rpc_calls, ops.retrieval_query_log, private.evidence_subjects,
 //!   private.memory_subjects, private.subject_roles, private.subjects, projection.private_memory_points,
 //!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
-//!   PostgreSQL(owner) w=[projection.card_profile_policies, projection.embedding_fingerprints, projection.rebuild_runs] x=[projection.sparse_coverage_identity],
+//!   PostgreSQL(owner) w=[projection.card_profile_policies, projection.embedding_fingerprints, projection.rebuild_runs,
+//!   projection.stream_checkpoints] x=[projection.sparse_coverage_identity],
 //!   PostgreSQL(role_maintenance) x=[projection.rebuild_open, projection.rebuild_close],
 //!   PostgreSQL(role_retrieval_worker), Qdrant(*),
-//!   UDS(retrieval-worker), UDS(serve)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN,
+//!   UDS(retrieval-worker), UDS(serve), subprocess(semantic_recall_wiring)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN,
+//!   HUMAUX_TEST_M11_KEYLESS_RECALL_SCOPE,
 //!   HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant,
 //!   adapters::retrieve,
@@ -551,13 +553,22 @@ fn bootstrap_with_version(
     handle: &Handle,
     raw: &BTreeMap<String, String>,
     projection_version: &str,
+    family: (&str, &str),
+) -> ContextBootstrap {
+    bootstrap_for_domain(handle.reasoning_domain_id, raw, projection_version, family)
+}
+
+fn bootstrap_for_domain(
+    reasoning_domain_id: Uuid,
+    raw: &BTreeMap<String, String>,
+    projection_version: &str,
     (domain, projection_kind): (&str, &str),
 ) -> ContextBootstrap {
     let policy = RememberPolicy::new(
         // ADR-0054 D-D: the family only — no default (tenant, workspace) pair.
         ProcessFamily::new("workspace", domain, projection_kind, projection_version)
             .expect("trusted family"),
-        handle.reasoning_domain_id,
+        reasoning_domain_id,
         Duration::from_secs(60),
         DataClass::Internal,
         VisibilityClass::WorkspaceShared,
@@ -1492,6 +1503,13 @@ impl LogEnv {
     }
 
     fn runtime(&self) -> Arc<SemanticRecallRuntime> {
+        Self::runtime_on(self.transport.clone(), self.registry.clone())
+    }
+
+    fn runtime_on(
+        transport: Arc<HttpIntraCellTransport>,
+        registry: IntraCellResourceRegistry,
+    ) -> Arc<SemanticRecallRuntime> {
         let port: Arc<dyn RetrievalEmbeddingPort> =
             Arc::new(FixedOutcomePort::new(RetrievalEmbeddingOutcome::Embedded {
                 vector: fixed_vector(LOG_SEED_TEXT),
@@ -1503,8 +1521,8 @@ impl LogEnv {
         Arc::new(
             SemanticRecallRuntime::new(
                 port,
-                self.transport.clone(),
-                self.registry.clone(),
+                transport,
+                registry,
                 SemanticRecallVersions {
                     embedding_version: EMBEDDING_VERSION.to_owned(),
                     dimension: DIMENSION,
@@ -2014,6 +2032,184 @@ fn a_failing_log_insert_does_not_fail_the_recall() {
             env.teardown(&handle);
         },
     );
+}
+
+fn recall_without_installed_log_key(ids: [Uuid; 5]) {
+    use humaux_domain::{
+        identity::{AuthorizationScope, BoundedSet, PrincipalId},
+        ids::UserId,
+    };
+
+    let [
+        tenant_id,
+        user_id,
+        workspace_id,
+        reasoning_domain_id,
+        request_id,
+    ] = ids;
+    let workspace = WorkspaceId(workspace_id);
+    let auth = AuthorizationScope::new(
+        TenantId(tenant_id),
+        PrincipalId(user_id),
+        Some(UserId(user_id)),
+        BoundedSet::new([workspace]).expect("one workspace"),
+    );
+    let registry = cell_registry(
+        CellId(Uuid::now_v7()),
+        CallerId("gateway-wiring-test".to_owned()),
+    );
+    let runtime = LogEnv::runtime_on(qdrant_transport(&registry), registry);
+    let bootstrap = bootstrap_for_domain(
+        reasoning_domain_id,
+        &BTreeMap::new(),
+        "v1",
+        ("knowledge", "ingest"),
+    );
+    tokio::runtime::Runtime::new()
+        .expect("child runtime")
+        .block_on(async {
+            // dep: PostgreSQL(role_gateway) — only the parent's verified fixture connection is passed to the child.
+            let pool = humaux_adapters::postgres::RuntimeDbPool::connect(&required(
+                "HUMAUX_GATEWAY_PG_DSN",
+            ))
+            .await
+            .expect("child role_gateway fixture pool");
+            let output = recall::search(
+                ContextRecallReadWiring::new(Arc::new(pool)),
+                runtime,
+                Arc::new(CanonicalCatalog::load().expect("catalog")),
+                auth,
+                request_id,
+                bootstrap,
+                recall_request("m11 keyless query log", workspace_id),
+            )
+            .await
+            .expect("missing log digest preserves the recall answer")
+            .finish(humaux_telemetry::metrics::record_final_classification);
+            assert!(!output.is_error);
+            assert_eq!(output.structured_content["completeness"]["returned"], 1);
+        });
+}
+
+#[test]
+fn query_log_m11_138_unset_key_answers_and_reports_without_a_row() {
+    // Fixture::isolate installs a process-global key. The fresh test process uses its default unset state.
+    if let Ok(scope) = std::env::var("HUMAUX_TEST_M11_KEYLESS_RECALL_SCOPE") {
+        recall_without_installed_log_key(
+            serde_json::from_str(&scope).expect("child fixture identity"),
+        );
+        return;
+    }
+
+    run_db_fixture::<Fixture, _>(
+        "semantic_recall_wiring_query_log_unset_key",
+        |mut handle| {
+            handle.assert_gateway_login();
+            let mut admin = handle.owner_client().expect("owner client");
+            humaux_testkit::disposable::require_disposable(&mut admin).expect("disposable fixture");
+            let env = LogEnv::seed(&mut handle);
+            let request_id = Uuid::now_v7();
+            let scope = [
+                handle.tenant_id,
+                handle.user_id,
+                handle.workspace_id,
+                handle.reasoning_domain_id,
+                request_id,
+            ];
+            // dep: subprocess(semantic_recall_wiring) — isolate the global key and capture actual operator stderr.
+            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "query_log_m11_138_unset_key_answers_and_reports_without_a_row",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(
+                    "HUMAUX_TEST_M11_KEYLESS_RECALL_SCOPE",
+                    serde_json::to_string(&scope).expect("child fixture identity"),
+                )
+                .env("HUMAUX_GATEWAY_PG_DSN", handle.gateway_dsn_for_process())
+                .env("HUMAUX_TEST_QDRANT_PORT", qdrant_port().to_string())
+                .output()
+                .expect("run keyless fixture child");
+            let rows = log_rows(&mut admin, handle.tenant_id);
+            env.teardown(&handle);
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            let stderr = String::from_utf8_lossy(&child.stderr);
+            assert!(
+                child.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "keyless child failed: {stdout}\n{stderr}"
+            );
+            let diagnostic = format!(
+                "humaux-gateway: recall request_id={request_id} query_log_failed reason=token_keys_unset"
+            );
+            assert_eq!(
+                stderr.lines().filter(|line| *line == diagnostic).count(),
+                1,
+                "{stderr}"
+            );
+            assert!(rows.is_empty(), "the failed digest left no query-log row");
+            eprintln!("{diagnostic}");
+        },
+    );
+}
+
+#[test]
+fn query_log_m11_138_unserved_projection_answers_and_logs_unknowns() {
+    run_db_fixture::<Fixture, _>("semantic_recall_wiring_query_log_unserved", |mut handle| {
+        handle.assert_gateway_login();
+        let mut admin = handle.owner_client().expect("owner client");
+        humaux_testkit::disposable::require_disposable(&mut admin).expect("disposable fixture");
+        let env = LogEnv::seed(&mut handle);
+        assert_eq!(
+            // dep: PostgreSQL(owner) — keep the fixture family initialized without a serving version.
+            admin.execute(
+                "UPDATE projection.stream_checkpoints SET serving=false \
+                 WHERE tenant_id=$1 AND scope_kind='workspace' AND scope_id=$2 AND domain='knowledge' \
+                   AND projection_kind='ingest' AND projection_version='v1' AND serving",
+                &[&handle.tenant_id, &handle.workspace_id],
+            ).expect("mark the fixture checkpoint unserved"),
+            1
+        );
+        let answer = env.recall(&handle, "m11 unserved query log");
+        let rows = if answer.is_ok() {
+            wait_log_rows(&mut admin, handle.tenant_id, 1)
+        } else {
+            Vec::new()
+        };
+        env.teardown(&handle);
+
+        let output = answer.expect("initialized unserved projection still answers");
+        assert!(!output.is_error);
+        let envelope = &output.structured_content;
+        assert_eq!(envelope["completeness"]["reason"], "no_serving_projection");
+        assert_eq!(envelope["items"], serde_json::json!([]));
+        assert_eq!(envelope["completeness"]["candidate_count"], 0);
+        assert_eq!(envelope["completeness"]["returned"], 0);
+        assert!(envelope["pipeline"]["projection"]["visible"].is_null());
+        assert!(envelope["provenance"].get("stage_ms").is_none());
+
+        let [row] = rows.as_slice() else {
+            panic!("expected one unserved query-log row, got {}", rows.len());
+        };
+        assert_eq!(
+            (row.tenant_id, row.workspace_id, row.user_id),
+            (handle.tenant_id, handle.workspace_id, Some(handle.user_id))
+        );
+        assert_eq!(
+            (
+                row.candidates,
+                row.returned,
+                row.visible,
+                row.stage_ms.as_ref()
+            ),
+            (0, 0, None, None)
+        );
+        assert_eq!(
+            Some(i64::from(row.cand_k)),
+            envelope["provenance"]["profile"]["cand_k"].as_i64()
+        );
+    });
 }
 
 // ============================================================================
@@ -2680,6 +2876,62 @@ fn hybrid_recall_returns_a_lexical_only_memory_only_with_the_sparse_leg_on() {
             on["provenance"]["stage_ms"]
         );
         env.teardown(&handle);
+    });
+}
+
+/// With sparse configured and readiness intact, the tenant text policy selects whether the real BM25 leg runs.
+/// `SkippedByPolicy` is an internal branch decision; the current public lane encoding remains `not_required`.
+#[test]
+fn sparse_ready_recall_runs_bm25_only_when_text_policy_allows_it() {
+    run_db_fixture::<Fixture, _>("semantic_recall_wiring_sparse_policy", |mut handle| {
+        handle.assert_gateway_login();
+        let env = HybridEnv::seed(&mut handle, "sparse_policy");
+        let target = env.memories[4].to_string();
+        let nearest = [env.memories[0].to_string(), env.memories[1].to_string()];
+
+        let allowed = env
+            .recall_under(&handle, Shape::Real, Some(true), None, &[], None)
+            .expect("allowed sparse recall");
+        assert_eq!(returned_ids(&allowed), [target, nearest[0].clone()]);
+        assert_eq!(allowed["completeness"]["lanes"]["sparse"], "ok");
+        assert_eq!(
+            env.sparse_bodies.lock().unwrap().len(),
+            1,
+            "real BM25 request"
+        );
+
+        env.sparse_bodies.lock().unwrap().clear();
+        let restricted = env
+            .recall_under(
+                &handle,
+                Shape::Real,
+                Some(true),
+                None,
+                &[],
+                Some(text_processing_forbidden),
+            )
+            .expect("policy-skipped sparse recall still answers densely");
+        env.teardown(&handle);
+
+        assert_eq!(
+            returned_ids(&restricted),
+            nearest,
+            "dense answer is intact: {restricted}"
+        );
+        assert_eq!(restricted["completeness"]["lanes"]["dense"], "ok");
+        assert_eq!(
+            restricted["completeness"]["lanes"]["sparse"],
+            "not_required"
+        );
+        assert_eq!(
+            restricted["provenance"]["profile"]["lanes"],
+            serde_json::json!(["dense"])
+        );
+        assert!(!has_degradation(&restricted, "SPARSE_LANE_UNAVAILABLE"));
+        assert!(
+            env.sparse_bodies.lock().unwrap().is_empty(),
+            "policy skip sends no BM25 request"
+        );
     });
 }
 

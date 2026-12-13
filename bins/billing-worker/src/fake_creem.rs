@@ -68,6 +68,10 @@ pub async fn start_controlled(
             Arc::new(AtomicU16::new(failure_status.unwrap_or(0))),
             order,
         ));
+    serve(router).await
+}
+
+pub async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     // dep: HTTP(loopback) — §79.4 isolated provider double; no external network.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -84,7 +88,7 @@ async fn read(
     headers: HeaderMap,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
-    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some(TEST_KEY) {
+    if !authenticated(&headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let (index, parameter) = if uri.path() == "/v1/subscriptions" {
@@ -110,4 +114,8 @@ async fn read(
         }
     }
     Ok(Json(objects[index].clone()))
+}
+
+pub fn authenticated(headers: &HeaderMap) -> bool {
+    headers.get("x-api-key").and_then(|v| v.to_str().ok()) == Some(TEST_KEY)
 }

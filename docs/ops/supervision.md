@@ -479,7 +479,7 @@ Three more supervised units on the same host, every listener on loopback by an *
 | unit | listen | notes |
 |---|---|---|
 | Prometheus | `--web.listen-address=127.0.0.1:9090`, `--storage.tsdb.retention.time=30d` | scrapes the eight ops listeners above (`targets/*.json`, written by the deployer from the eight `*_METRICS_ADDR` values, labels `{job: humaux-<process>, mode: <mode>}`) and the collector; loads `invariants.rules.yml` + `alerts.rules.yml`; **no** remote-write / OTLP receiver, admin or lifecycle flag (`deploy/prometheus/check-compose.sh` refuses them); reload = SIGHUP |
-| Alertmanager | `--web.listen-address=127.0.0.1:9093 --cluster.listen-address=` (empty: no gossip listener) | default route → the log sink, `Watchdog` → its own receiver every 5 min; both URLs come from `url_file`s outside the repo |
+| Alertmanager | `--web.listen-address=127.0.0.1:9093 --data.retention=192h --cluster.listen-address=` (empty: no gossip listener) | default route → the log sink, `Watchdog` → its own receiver every 5 min; both URLs come from `url_file`s outside the repo |
 | OTel Collector (core) | OTLP `127.0.0.1:4317/4318`, own telemetry `127.0.0.1:8888` | terminates OTLP at `debug`; carries no application traffic until an SDK producer exists; `up{job="otelcol"}` is its liveness |
 
 Restart policy: always restart, each. Start them after PostgreSQL and before traffic; they depend on

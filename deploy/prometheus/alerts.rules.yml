@@ -255,14 +255,14 @@ groups:
       # `max by (instance)` on every operand keeps the per-host series the scrape actually produces (job, mode and
       # instance) equal on both sides of each division; without it a {job,mode,instance} operand never matches a {}
       # tenant gauge and the term silently disappears. label_replace gives each term a resource label so `or` keeps
-      # both, and min() collapses them to the one sample the report reads.
+      # both. Keep each resource's lowest estimate for the report before taking the global minimum.
       # The `and on (instance) (... > 0)` guards exclude zero denominators: busy 0 gives +Inf and tenants 0 gives
       # +Inf/NaN, and a host with no demand has no finite additional-user count, so the rule emits no sample there
       # rather than a made-up one (§4.4 "not scanned" ≠ "none").
       # ponytail: the linear model is a lead-approved starting value; replace it after X-M22-3 if off by >25 %.
-      - record: capacity:additional_users
+      - record: capacity:additional_users_by_resource
         expr: >-
-          min(
+          min by (resource) (
           label_replace(
           ((0.70 - max by (instance) (host_cpu_busy_ratio)) / (max by (instance) (host_cpu_busy_ratio) / max by (instance) (tenants_active_7d)))
           and on (instance) (max by (instance) (host_cpu_busy_ratio) > 0)
@@ -275,6 +275,19 @@ groups:
           and on (instance) (max by (instance) (tenants_active_7d) > 0),
           "resource", "cpu_psi", "", "")
           )
+
+      - record: capacity:additional_users
+        expr: min(capacity:additional_users_by_resource)
+
+      # D4: keep the alert identity stable when the bottleneck changes between weekly reports.
+      - alert: CapacityHeadroomReport
+        expr: capacity:additional_users
+        labels:
+          severity: info
+        annotations:
+          additional_users: '{{ printf "%.2f" $value }}'
+          limiting_resource: >-
+            {{ with query `bottomk(1, capacity:additional_users_by_resource)` }}{{ label "resource" (first .) }}{{ end }}
 
       # D3 CPU warning: >70 % busy for 15 m. `for:` is spelled in seconds on this one row so mutations.sh's
       # drop-`for:` token occurs exactly once (the `lag` row keeps the only 10 m token, ADR-0063 D-F).

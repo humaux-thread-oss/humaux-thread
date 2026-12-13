@@ -60,7 +60,7 @@ use humaux_domain::{
     confirm::{ConfirmToken, DestructiveOp},
     context::BindingPurpose,
     continuity::{ContinuityFacetKind, ProjectId},
-    coordination::{FencingToken, TaskRunId, TaskState},
+    coordination::{FencingToken, TaskRunId, TaskRunOutcome},
     dataclass::DataClass,
     error::ErrorCode,
     evidence::payload_sha256,
@@ -2418,12 +2418,12 @@ impl GatewayMcpApplication {
                         TaskWire::Complete { run, summary } => {
                             require_run_task(tasks.as_ref(), scope, run.task, run.run).await?;
                             tasks.complete(scope, run.run, run.token, &summary).await?;
-                            json!({"task_id": run.task.0, "state": TaskState::Completed.as_db_str()})
+                            json!({"task_id": run.task.0, "state": TaskRunOutcome::Completed.as_str()})
                         }
                         TaskWire::Fail { run, summary } => {
                             require_run_task(tasks.as_ref(), scope, run.task, run.run).await?;
                             tasks.fail(scope, run.run, run.token, &summary).await?;
-                            json!({"task_id": run.task.0, "state": TaskState::Failed.as_db_str()})
+                            json!({"task_id": run.task.0, "state": TaskRunOutcome::Failed.as_str()})
                         }
                     };
                     catalog.validate_output(ToolName::Coordinate, &result)?;
@@ -3196,7 +3196,7 @@ impl GatewayMcpApplication {
                 operation,
                 Some(workspace),
                 raw_arguments,
-                |request| async move {
+                |request, _| async move {
                     let runtime = self
                         .semantic_recall
                         .as_ref()
@@ -3333,15 +3333,20 @@ impl GatewayMcpApplication {
                 operation,
                 requested_workspace,
                 raw_arguments,
-                move |request| async move {
-                    recall::search(
+                move |request, deadline| async move {
+                    recall::search_with_reference(
                         reads,
                         runtime,
                         catalog,
                         request.authorization().clone(),
                         request.request_id(),
                         bootstrap,
-                        (input, project_context),
+                        recall::RecallReadRequest {
+                            input,
+                            project_context,
+                            startup: None,
+                            execution_deadline: Some(deadline),
+                        },
                     )
                     .await
                 },
