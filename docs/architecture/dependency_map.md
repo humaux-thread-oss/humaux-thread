@@ -7044,6 +7044,22 @@ executed by:
 - process(humaux-private-worker): `adapters::meter`
 - process(humaux-retrieval-worker): `adapters::meter`
 
+### `control.commit_timeout_barrier`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
+
+### `control.commit_timeout_crossed`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
+
 ### `control.complete_scratch_erasure`
 read by:
 
@@ -7610,6 +7626,14 @@ written by:
 executed by:
 - (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
+
+### `control.handover_fault_hits`
+read by:
+- (no process): `billing-worker::tests::process`
+
+written by:
+
+executed by:
 
 ### `control.hold_memory_get_slot`
 read by:
@@ -9043,6 +9067,14 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::reasoning_route_onboarding`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.reject_handover_snapshot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `billing-worker::tests::process`
 
 ### `control.reject_partition_key_update`
 read by:
@@ -20734,6 +20766,7 @@ why: test-only loopback Creem routes (§79.4)
 modules naming it:
 - `billing-worker::fake_creem`
 - `billing-worker::tests::cancel`
+- `billing-worker::tests::process`
 - `tests`
 
 ### humaux-billing-worker → `tokio` (dev)
