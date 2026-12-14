@@ -1202,13 +1202,13 @@ impl CommitAckFault {
         match self {
             Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
             // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-            Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_get_slot(",
+            Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_read_slot(",
             Self::ReadSettlement
             | Self::ReadSettlementAndReadback
             | Self::RejectedReadSettlement
             | Self::LateRelease { .. } => {
                 // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-                b"FROM control.finish_memory_get_slot("
+                b"FROM control.finish_memory_read_slot("
             }
         }
     }
@@ -1360,7 +1360,7 @@ async fn forward_client_to_postgres(
     fault: CommitAckFault,
 ) -> Result<(), String> {
     // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-    const READBACK: &[u8] = b"FROM control.read_memory_get_slot(";
+    const READBACK: &[u8] = b"FROM control.lookup_memory_read_slot(";
     let statement = fault.statement();
     let keep = statement.len().max(READBACK.len()) - 1;
     let mut buffer = [0_u8; 8_192];
@@ -16492,6 +16492,20 @@ fn read_with_unknown_commit(
     memory: Uuid,
     fault: CommitAckFault,
 ) -> (u16, Value) {
+    memory_read_with_unknown_commit(
+        handle,
+        bearer,
+        json!({"action":"get", "memory_id": memory}),
+        fault,
+    )
+}
+
+fn memory_read_with_unknown_commit(
+    handle: &Handle,
+    bearer: &str,
+    arguments: Value,
+    fault: CommitAckFault,
+) -> (u16, Value) {
     let rt = handle.rt.handle().clone();
     rt.block_on(async {
         let proxy = start_commit_ack_proxy(fault).await.expect("isolated commit proxy");
@@ -16499,15 +16513,45 @@ fn read_with_unknown_commit(
             .expect("checked gateway runtime through the loopback proxy");
         let (address, server) = start(application(handle, runtime)).await;
         let headers = tool_call_headers("memory", bearer);
-        let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get", "memory_id": memory})));
+        let body = rpc(1, "tools/call", call_params("memory", arguments));
         let response = try_raw_request(address, &headers, &body).await;
         stop_server(server).await.expect("stop read quota server");
         let observations = proxy.shutdown().await.expect("join commit proxy");
         assert_eq!(observations, (true, true, true, false),
             "{fault:?}: observed the intended statement, dropped its response and saw a status read; response={response:?}");
-        println!("memory.get COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
+        println!("memory read COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
         response.expect("HTTP response after ambiguous commit")
     })
+}
+
+#[test]
+fn memory_enumeration_recovers_the_same_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        with_single_read_quota("enumeration_commit_ack", |handle, bearer| {
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let (plan, epoch) = receipt_journal_plan(handle);
+            let (status, response) = memory_read_with_unknown_commit(
+                handle,
+                bearer,
+                json!({"action":"enumerate"}),
+                fault,
+            );
+            assert_eq!(status, 200, "{response}");
+            assert!(assert_enumeration_response(&response, &[memory]).is_none());
+            let counts: (i64, i64, i64) = handle.admin.query_one(
+                "SELECT count(*), count(*) FILTER (WHERE h.operation='memory.enumerate'
+                    AND h.state='CONSUMED' AND h.plan_version_id=$2 AND h.authorization_epoch=$3
+                    AND j.operation=h.operation AND j.operation_id=h.request_id
+                    AND j.principal_id=h.principal_id AND j.authorization_epoch=h.authorization_epoch
+                    AND j.event_id=h.journal_event_id),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+                 FROM control.memory_get_lease_slots h JOIN ops.usage_journal j
+                 USING (tenant_id,lease_id,window_start,slot) WHERE h.tenant_id=$1",
+                &[&handle.tenant_id, &plan, &epoch],
+            ).map(|row| (row.get(0), row.get(1), row.get(2))).unwrap();
+            assert_eq!(counts, (1, 1, 0), "{fault:?}");
+        });
+    }
 }
 
 #[test]
@@ -16787,7 +16831,7 @@ fn read_quota_memory_get_parallel_internal_key_charges_once() {
                     let waiters = observe_gateway_quota_wait(
                         &mut handle.admin,
                         blocker,
-                        "read_memory_get_slot(",
+                        "lookup_memory_read_slot(",
                     )
                     .await;
                     tokio::task::block_in_place(|| {

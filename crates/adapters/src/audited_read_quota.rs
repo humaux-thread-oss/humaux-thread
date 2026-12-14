@@ -1,5 +1,5 @@
 //! `adapters::audited_read_quota` — PG binding for the commercial read port and its §77 audit envelope.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(role_gateway) x=[control.finish_memory_get_slot, control.hold_memory_get_slot, control.read_memory_get_slot]]; env=[]; modules=[adapters::meter, adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(role_gateway) x=[control.finish_memory_read_slot, control.hold_memory_read_slot, control.lookup_memory_read_slot]]; env=[]; modules=[adapters::meter, adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [commits each quota transition and its quota audit in one transaction]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
@@ -25,18 +25,36 @@ use sqlx::{
 use std::{sync::atomic::AtomicBool, time::Duration};
 use tokio::time::{Instant, timeout, timeout_at};
 
+/// Server-resolved operations eligible for a projected read lease (§72.2.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryReadOperation {
+    Get,
+    Enumerate,
+}
+
+impl MemoryReadOperation {
+    pub const ALL: [Self; 2] = [Self::Get, Self::Enumerate];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "memory.get",
+            Self::Enumerate => "memory.enumerate",
+        }
+    }
+}
+
 /// Request-scoped access to the existing runtime pool.
 pub struct PostgresReadQuota<'a> {
     pool: &'a RuntimeDbPool,
-    use_memory_get_leases: bool,
+    use_memory_read_leases: bool,
 }
 
 impl<'a> PostgresReadQuota<'a> {
     /// Wire the runtime pool at bootstrap.
-    pub fn new(pool: &'a RuntimeDbPool, use_memory_get_leases: bool) -> Self {
+    pub fn new(pool: &'a RuntimeDbPool, use_memory_read_leases: bool) -> Self {
         Self {
             pool,
-            use_memory_get_leases,
+            use_memory_read_leases,
         }
     }
 
@@ -47,8 +65,19 @@ impl<'a> PostgresReadQuota<'a> {
         request: &ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<Option<ReadLeaseHold>, ErrorCode> {
+        self.reserve_memory_read(auth, request, audit, MemoryReadOperation::Get)
+            .await
+    }
+
+    async fn reserve_memory_read(
+        &self,
+        auth: &AuthorizationScope,
+        request: &ReadReservationRequest<'_>,
+        audit: &AuditEvent,
+        operation: MemoryReadOperation,
+    ) -> Result<Option<ReadLeaseHold>, ErrorCode> {
         let id = validate_request_audit(auth, audit, McpAuditAction::McpQuotaReserved)?;
-        if request.operation != "memory.get"
+        if request.operation != operation.as_str()
             || audit.resource_id != request.operation
             || audit.result != "OK"
             || request.authorization_epoch < 0
@@ -63,13 +92,13 @@ impl<'a> PostgresReadQuota<'a> {
         let deadline = Instant::now() + request.timeout;
         let identity = OperationIdentity {
             id,
-            name: request.operation,
+            name: operation.as_str(),
             fingerprint: request.fingerprint,
             authorization_epoch: request.authorization_epoch,
         };
         // A retry for an existing hold must not take a slot released for another request.
         if self
-            .read_back(auth, identity, None, deadline)
+            .read_back(auth, &identity, None, deadline)
             .await?
             .is_some()
         {
@@ -83,13 +112,13 @@ impl<'a> PostgresReadQuota<'a> {
         };
         let (txn, hold) = timeout_at(
             deadline,
-            self.prepare_hold(auth, request, audit, id, binding),
+            self.prepare_hold(auth, &identity, audit, operation, binding),
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
         if !matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
             let status = self
-                .read_back(auth, hold.identity(), Some(hold.binding), deadline)
+                .read_back(auth, &hold.identity(), Some(hold.binding), deadline)
                 .await?;
             if !matches!(status, Some(s) if s.state == MemoryGetLeaseState::Held) {
                 return Err(ErrorCode::DependencyUnavailable);
@@ -101,20 +130,14 @@ impl<'a> PostgresReadQuota<'a> {
     async fn prepare_hold(
         &self,
         auth: &AuthorizationScope,
-        request: &ReadReservationRequest<'_>,
+        identity: &OperationIdentity<'_>,
         audit: &AuditEvent,
-        id: Uuid,
+        operation: MemoryReadOperation,
         binding: BindingSlot,
     ) -> Result<(Transaction<'_, Postgres>, ReadLeaseHold), ErrorCode> {
         // dep: PostgreSQL(role_gateway) — the held slot and its RESERVED audit share one commit.
         let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
         quota_repo::bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
-        let identity = OperationIdentity {
-            id,
-            name: request.operation,
-            fingerprint: request.fingerprint,
-            authorization_epoch: request.authorization_epoch,
-        };
         let (plan, valid_for) =
             hold_read_slot(&mut txn, auth, identity, binding, audit.event_id.0).await?;
         let mut audit = audit.clone();
@@ -123,12 +146,13 @@ impl<'a> PostgresReadQuota<'a> {
         Ok((
             txn,
             ReadLeaseHold {
-                id,
+                id: identity.id,
+                operation,
                 plan,
                 binding,
                 valid_for,
-                fingerprint: request.fingerprint.to_owned(),
-                authorization_epoch: request.authorization_epoch,
+                fingerprint: identity.fingerprint.to_owned(),
+                authorization_epoch: identity.authorization_epoch,
                 returned: AtomicBool::new(false),
             },
         ))
@@ -138,7 +162,7 @@ impl<'a> PostgresReadQuota<'a> {
     async fn read_back(
         &self,
         auth: &AuthorizationScope,
-        identity: OperationIdentity<'_>,
+        identity: &OperationIdentity<'_>,
         expected: Option<BindingSlot>,
         deadline: Instant,
     ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
@@ -167,9 +191,24 @@ impl<'a> PostgresReadQuota<'a> {
         audit: &AuditEvent,
         duration: Duration,
     ) -> Result<bool, ErrorCode> {
+        if hold.operation != MemoryReadOperation::Get {
+            return Err(ErrorCode::Conflict);
+        }
+        self.settle_memory_read(auth, hold, consume, audit, duration)
+            .await
+    }
+
+    async fn settle_memory_read(
+        &self,
+        auth: &AuthorizationScope,
+        hold: &ReadLeaseHold,
+        consume: bool,
+        audit: &AuditEvent,
+        duration: Duration,
+    ) -> Result<bool, ErrorCode> {
         let (finish_now, action) = settlement_action(audit, consume)?;
         let id = validate_request_audit(auth, audit, action)?;
-        if id != hold.id || audit.resource_id != "memory.get" {
+        if id != hold.id || audit.resource_id != hold.operation.as_str() {
             return Err(ErrorCode::Conflict);
         }
         let deadline = Instant::now() + duration;
@@ -182,7 +221,7 @@ impl<'a> PostgresReadQuota<'a> {
         let reusable = if matches!(timeout_at(deadline, txn.commit()).await, Ok(Ok(()))) {
             reusable_on_commit
         } else {
-            self.read_back(auth, hold.identity(), Some(hold.binding), deadline)
+            self.read_back(auth, &hold.identity(), Some(hold.binding), deadline)
                 .await
                 .ok()
                 .flatten()
@@ -225,7 +264,7 @@ impl<'a> PostgresReadQuota<'a> {
         let decision = finish_read_slot(
             &mut txn,
             auth,
-            hold.identity(),
+            &hold.identity(),
             hold.binding,
             consume,
             quota_audit.event_id.0,
@@ -257,7 +296,7 @@ impl<'a> PostgresReadQuota<'a> {
             false
         } else {
             // Read the release proof in its own transaction before a late COMMIT acknowledgement.
-            read_slot_status(&mut txn, auth, hold.identity(), Some(hold.binding))
+            read_slot_status(&mut txn, auth, &hold.identity(), Some(hold.binding))
                 .await?
                 .is_some_and(|status| {
                     status.reusable
@@ -311,14 +350,14 @@ struct ReadSlotStatus {
 async fn hold_read_slot(
     txn: &mut Transaction<'_, Postgres>,
     auth: &AuthorizationScope,
-    identity: OperationIdentity<'_>,
+    identity: &OperationIdentity<'_>,
     binding: BindingSlot,
     audit: Uuid,
 ) -> Result<(Uuid, Duration), ErrorCode> {
     let slot = binding.read_identity();
     let row = sqlx::query(
-        "SELECT plan_version_id,expires_at,observed_at FROM control.hold_memory_get_slot(
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        "SELECT plan_version_id,expires_at,observed_at FROM control.hold_memory_read_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
     )
     .bind(auth.tenant_id().0)
     .bind(identity.id)
@@ -331,6 +370,7 @@ async fn hold_read_slot(
     .bind(slot.window_start)
     .bind(slot.index)
     .bind(audit)
+    .bind(identity.name)
     .fetch_one(&mut **txn)
     .await
     .map_err(quota_repo::db_error)?;
@@ -349,15 +389,15 @@ async fn hold_read_slot(
 async fn finish_read_slot(
     txn: &mut Transaction<'_, Postgres>,
     auth: &AuthorizationScope,
-    identity: OperationIdentity<'_>,
+    identity: &OperationIdentity<'_>,
     binding: BindingSlot,
     consume: bool,
     audit: Uuid,
 ) -> Result<ReadSlotDecision, ErrorCode> {
     let slot = binding.read_identity();
     let row = sqlx::query(
-        "SELECT state,event_id,transitioned FROM control.finish_memory_get_slot(
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        "SELECT state,event_id,transitioned FROM control.finish_memory_read_slot(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(auth.tenant_id().0)
     .bind(identity.id)
@@ -371,6 +411,7 @@ async fn finish_read_slot(
     .bind(slot.index)
     .bind(consume)
     .bind(audit)
+    .bind(identity.name)
     .fetch_one(&mut **txn)
     .await
     .map_err(quota_repo::db_error)?;
@@ -384,18 +425,19 @@ async fn finish_read_slot(
 async fn read_slot_status(
     txn: &mut Transaction<'_, Postgres>,
     auth: &AuthorizationScope,
-    identity: OperationIdentity<'_>,
+    identity: &OperationIdentity<'_>,
     expected: Option<BindingSlot>,
 ) -> Result<Option<ReadSlotStatus>, ErrorCode> {
     let row = sqlx::query(
         "SELECT state,event_id,reusable,lease_id,gateway_boot_id,fence_generation,window_start,slot
-           FROM control.read_memory_get_slot($1,$2,$3,$4,$5)",
+           FROM control.lookup_memory_read_slot($1,$2,$3,$4,$5,$6)",
     )
     .bind(auth.tenant_id().0)
     .bind(identity.id)
     .bind(auth.principal().0)
     .bind(identity.authorization_epoch)
     .bind(identity.fingerprint)
+    .bind(identity.name)
     .fetch_optional(&mut **txn)
     .await
     .map_err(quota_repo::db_error)?;
@@ -430,6 +472,7 @@ async fn read_slot_status(
 
 pub struct ReadLeaseHold {
     id: Uuid,
+    operation: MemoryReadOperation,
     plan: Uuid,
     binding: BindingSlot,
     valid_for: Duration,
@@ -442,7 +485,7 @@ impl ReadLeaseHold {
     fn identity(&self) -> OperationIdentity<'_> {
         OperationIdentity {
             id: self.id,
-            name: "memory.get",
+            name: self.operation.as_str(),
             fingerprint: &self.fingerprint,
             authorization_epoch: self.authorization_epoch,
         }
@@ -498,9 +541,13 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
         request: ReadReservationRequest<'_>,
         audit: &AuditEvent,
     ) -> Result<PostgresReadReservation, ErrorCode> {
-        if self.use_memory_get_leases
-            && request.operation == "memory.get"
-            && let Some(hold) = self.reserve_memory_get(auth, &request, audit).await?
+        if self.use_memory_read_leases
+            && let Some(operation) = MemoryReadOperation::ALL
+                .into_iter()
+                .find(|op| op.as_str() == request.operation)
+            && let Some(hold) = self
+                .reserve_memory_read(auth, &request, audit, operation)
+                .await?
         {
             return Ok(PostgresReadReservation::Leased {
                 valid_for: hold.valid_for,
@@ -534,7 +581,7 @@ impl ReadQuotaStore for PostgresReadQuota<'_> {
         let reservation = match reservation {
             Some(PostgresReadReservation::Leased { hold, .. }) => {
                 return self
-                    .settle_memory_get(auth, hold, consume, audit, duration)
+                    .settle_memory_read(auth, hold, consume, audit, duration)
                     .await;
             }
             Some(PostgresReadReservation::Legacy(reservation)) => Some(reservation),
