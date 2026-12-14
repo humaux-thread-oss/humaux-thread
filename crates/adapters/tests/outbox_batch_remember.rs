@@ -423,6 +423,79 @@ fn begin_batch_full_replay_is_idempotent() {
     });
 }
 
+#[test]
+fn begin_batch_rejects_replay_count_changes() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>("begin_batch_rejects_replay_count_changes", |mut handle| {
+        let scope = scope_id();
+        let hour = std::time::Duration::from_secs(3600);
+        let expiry = OffsetDateTime::now_utc() + hour;
+        let cases = [3, 1].map(|count| {
+            let key = format!("replay-2-to-{count}");
+            let issue = |declared_count, expires_at| {
+                handle.rt.block_on(batch::begin_batch(
+                    &handle.batch_issuer,
+                    BeginBatchCommand {
+                        tenant_id: handle.tenant_id,
+                        scope_kind: "workspace".to_string(),
+                        scope_id: scope,
+                        client_batch_id: key.clone(),
+                        declared_count,
+                        expires_at,
+                    },
+                ))
+            };
+            let mut tickets = || {
+                handle.admin.query(
+                    "SELECT ticket_id, batch_id, ordinal, expires_at FROM private.ingest_tickets \
+                     WHERE tenant_id = $1 AND client_batch_id = $2 ORDER BY ordinal",
+                    &[&handle.tenant_id, &key],
+                )
+                .expect("read committed tickets")
+                .into_iter()
+                .map(|row| (
+                    row.get::<_, Uuid>(0),
+                    row.get::<_, Uuid>(1),
+                    row.get::<_, i32>(2),
+                    row.get::<_, std::time::SystemTime>(3),
+                ))
+                .collect::<Vec<_>>()
+            };
+            let first = issue(2, expiry).expect("issue two tickets");
+            let before = tickets();
+            let changed = issue(count, expiry + hour);
+            let after = tickets();
+            let replay = issue(2, expiry + hour);
+            let final_rows = tickets();
+            eprintln!(
+                "2->{count}: first={first:?} before={before:?} changed={changed:?} \
+                 after={after:?} replay={replay:?} final={final_rows:?}"
+            );
+            (count, first, before, changed, after, replay, final_rows)
+        });
+
+        for (count, first, before, changed, after, replay, final_rows) in cases {
+            assert_eq!(first.issued, 2);
+            assert_eq!(before.len(), 2);
+            assert_eq!([before[0].2, before[1].2], [1, 2]);
+            for (_, batch_id, _, expires_at) in &before {
+                assert_eq!(*batch_id, first.batch_id);
+                assert_eq!(*expires_at, std::time::SystemTime::from(first.expires_at));
+            }
+            if let Err(batch::BatchError::Db(error)) = &changed {
+                panic!("2->{count}: database failure cannot establish CONFLICT: {error}");
+            }
+            assert!(changed.is_err(), "§34.2: 2->{count} must return CONFLICT");
+            assert_eq!(after, before, "2->{count} changed committed tickets");
+            let replay = replay.expect("same-count replay must succeed");
+            assert_eq!(replay.batch_id, first.batch_id);
+            assert_eq!(replay.issued, first.issued);
+            assert_eq!(replay.expires_at, first.expires_at);
+            assert_eq!(final_rows, before, "same-count replay changed tickets");
+        }
+    });
+}
+
 /// G23-1c injection 1 (§60.1): `GRANT INSERT ON private.ingest_tickets TO role_gateway`, no
 /// code path changed, no data written. This must flip the static "发票权唯一" check red — the
 /// same live query `xtask/src/rls_check.rs` runs (§48.2: `INSERT` grantees on
