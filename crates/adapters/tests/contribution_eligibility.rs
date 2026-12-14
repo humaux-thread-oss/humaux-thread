@@ -4,11 +4,13 @@
 //!   verdict set equals the Rust set and the notice categories equal the unit types.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, sqlx, tokio, uuid];
 //!   services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.contribution_notices, control.private_reasoning_domains,
-//!   control.tenants, control.users, ops.outbox, private.evidence_affects, private.evidence_objects,
+//!   control.tenants, control.users, control.workspaces, ops.outbox, private.continuity_projects,
+//!   private.evidence_affects, private.evidence_objects,
 //!   private.evidence_subjects, private.memory_affects, private.memory_applicability, private.memory_evidence,
-//!   private.memory_records, private.memory_subjects, private.subject_relations, private.subject_roles, private.subjects,
+//!   private.memory_projects, private.memory_records, private.memory_subjects, private.project_subject_relations,
+//!   private.subject_relations, private.subject_roles, private.subjects,
 //!   projection.stream_checkpoints, projection.stream_log] x=[private.contribution_eligibility,
-//!   private.contribution_unit_type], PostgreSQL(role_gateway), PostgreSQL(role_maintenance),
+//!   private.contribution_unit_type, private.memory_in_project], PostgreSQL(role_gateway), PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_private_worker), PostgreSQL(role_public_worker)]; env=[HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::contribution_eligibility, adapters::forget_repo, adapters::postgres, domain::authority,
 //!   domain::dataclass, domain::error, domain::ids, domain::note, humaux-testkit, projection::stream, testkit::disposable,
@@ -1178,6 +1180,59 @@ fn g_m20_5_r_tombstoned_closure_evidence_is_evidence_deleted() {
     );
 }
 
+/// G-M20-5 (s): only the attributed memory reaches the customer through a current project edge.
+#[test]
+fn g_m20_5_s_project_customer_link() {
+    run_db_fixture::<EligibilityFixture, _>("g_m20_5_s_project_customer_link", |mut h| {
+        let t = h.new_tenant();
+        let user = h.new_user();
+        h.publish_notice(&["FIX"]);
+        let evidence = h.evidence(t, "INTERNAL", None);
+        let memory = h.memory(t, Some(NoteKind::Fix), &supporting(&[evidence]));
+        let other = h.memory(t, Some(NoteKind::Fix), &supporting(&[evidence]));
+        let project: Uuid = h.admin.query_one(
+            "WITH w AS (INSERT INTO control.workspaces (tenant_id, name) VALUES ($1, 'fixture') RETURNING workspace_id) \
+             INSERT INTO private.continuity_projects (project_id, tenant_id, workspace_id, title) \
+             SELECT uuidv7(), $1, workspace_id, 'fixture' FROM w RETURNING project_id",
+            &[&t.id],
+        ).expect("project").get(0);
+        h.admin.execute(
+            "INSERT INTO private.memory_projects \
+               (tenant_id, memory_id, project_id, relation, source_kind, rule_id_ver, decision_evidence_id) \
+             VALUES ($1, $2, $3, 'ATTRIBUTED_TO', 'DECLARED', 'declared@1', $4)",
+            &[&t.id, &memory, &project, &evidence],
+        ).expect("declared attribution");
+        assert_eq!(h.verdict(t.id, user, memory), EligibilityVerdict::Eligible);
+
+        let customer = h.subject(t, "BUSINESS", true);
+        let brand = h.subject(t, "BRAND", false);
+        h.relation(t, (brand, customer, "OWNED_BY"), evidence);
+        let linked = [("SERVES", customer), ("TARGETS", brand)].map(|(kind, dst)| {
+            let relation = Uuid::now_v7();
+            let append = |admin: &mut Client, revision: i64, valid: &str| {
+                admin.execute(
+                    "INSERT INTO private.project_subject_relations \
+                       (tenant_id, relation_id, revision, src_id, dst_id, relation_kind, valid, decided_by, \
+                        factual_evidence_ids, authorization_evidence_id) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7::text::tstzmultirange, 'rule:fixture@1', '{}', $8)",
+                    &[&t.id, &relation, &revision, &project, &dst, &kind, &valid, &evidence],
+                ).expect("project relation revision");
+            };
+            append(&mut h.admin, 1, "{[2020-01-01,2021-01-01)}");
+            let active = h.verdict(t.id, user, memory);
+            assert_eq!(h.verdict(t.id, user, other), EligibilityVerdict::Eligible);
+            append(&mut h.admin, 2, "{}");
+            assert_eq!(h.verdict(t.id, user, memory), EligibilityVerdict::Eligible);
+            active
+        });
+        assert_eq!(
+            linked,
+            [EligibilityVerdict::PersonOrCustomerLink; 2],
+            "SERVES, TARGETS"
+        );
+    });
+}
+
 /// §78.2: the verdicts the function returns equal [`EligibilityVerdict::ALL`], both ways, and the function is the owner-owned
 /// SECURITY DEFINER the migration declares.
 #[test]
@@ -1226,7 +1281,7 @@ fn verdict_literals_equal_the_rust_set_and_the_function_is_pinned() {
     );
 }
 
-/// ADR-0090 D-A, ADR-0096 D-F: the body of the predicate names no applicability, project-attribution or public object.
+/// ADR-0090 D-A, ADR-0096 D-F: attribution can only add a subject to the customer exclusion.
 #[test]
 fn the_predicate_body_reads_no_applicability_or_public_object() {
     run_db_fixture::<EligibilityFixture, _>(
@@ -1241,10 +1296,26 @@ fn the_predicate_body_reads_no_applicability_or_public_object() {
                 .expect("function definition")
                 .get(0);
             assert!(definition.contains("memory_evidence"), "sentinel positive");
+            let definition = definition.to_ascii_lowercase();
+            assert_eq!(definition.matches("memory_in_project").count(), 1);
+            let sql = definition.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (seed, walk) = sql
+                .split_once("and private.memory_in_project(p_tenant_id, p_memory_id, pr.src_id)")
+                .expect("the sole M29 call must require a live attribution");
+            assert!(seed.contains("if exists (with recursive seed(subject_id) as ("));
+            assert!(seed.ends_with(
+                "union select pr.dst_id from (select distinct on (r.relation_id) r.src_id, r.dst_id, \
+                 r.relation_kind, r.valid from private.project_subject_relations r where r.tenant_id = p_tenant_id \
+                 order by r.relation_id, r.revision desc) pr where pr.relation_kind in ('serves', 'targets') \
+                 and pr.valid <> '{}'::tstzmultirange "
+            ));
+            assert!(walk.starts_with("), edge(src_id, dst_id) as ("));
+            assert!(
+                walk.contains("then return 'person_or_customer_link'; end if; return 'eligible';")
+            );
             for forbidden in [
                 "memory_applicability",
                 "memory_project",
-                "memory_in_project",
                 "evidence_projects",
                 "public.",
             ] {
