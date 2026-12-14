@@ -1842,6 +1842,98 @@ fn memory_enumerate_lease_rolls_back_releases_and_replays_once() {
 }
 
 #[test]
+fn memory_enumerate_consumed_excludes_legacy_grep() {
+    assert_enumerate_excludes_grep(MemoryGetLeaseState::Consumed);
+}
+
+#[test]
+fn memory_enumerate_held_excludes_legacy_grep() {
+    assert_enumerate_excludes_grep(MemoryGetLeaseState::Held);
+}
+
+#[test]
+fn memory_enumerate_released_excludes_legacy_grep() {
+    assert_enumerate_excludes_grep(MemoryGetLeaseState::Released);
+}
+
+fn assert_enumerate_excludes_grep(state: MemoryGetLeaseState) {
+    run_db_fixture::<Fixture, _>("enumerate_then_grep", |mut handle| {
+        let (plan, mut lease) = memory_get_compat_lease(&mut handle);
+        let operation = "memory.enumerate";
+        lease.operation = Some(operation);
+        let request = Uuid::new_v4();
+        commit_get_hold(&handle, request, plan, &lease, 0).unwrap();
+        let consumed = state == MemoryGetLeaseState::Consumed;
+        if state != MemoryGetLeaseState::Held {
+            let (_, _, changed) =
+                finish_get_hold(&handle, request, plan, (&lease, 0), consumed, true).unwrap();
+            assert!(changed);
+        }
+        let (stored, event, _) = read_slot_as(&handle, request, 0, lease.operation)
+            .unwrap()
+            .expect("committed enumerate slot");
+        assert_eq!(stored, state.as_str());
+        assert_eq!(event.is_some(), consumed);
+        let before = (0, 1, i64::from(consumed));
+        assert_eq!(read_charge_rows(&mut handle, request, operation), before);
+
+        let other = Uuid::new_v4();
+        assert!(matches!(
+            reserve_legacy_get(&handle, other, "memory.grep"),
+            Ok(PostgresReadReservation::Legacy(r)) if r.request_id() == other
+        ));
+        assert_eq!(
+            read_charge_rows(&mut handle, other, "memory.grep"),
+            (1, 0, 0)
+        );
+
+        let outcome =
+            reserve_legacy_get(&handle, request, "memory.grep").map(
+                |reservation| match reservation {
+                    PostgresReadReservation::Legacy(r) => {
+                        assert_eq!(r.request_id(), request);
+                        "Legacy"
+                    }
+                    PostgresReadReservation::Leased { .. } => "Leased",
+                },
+            );
+        let after = read_charge_rows(&mut handle, request, operation);
+        assert_eq!(
+            (outcome, after),
+            (Err(ErrorCode::Conflict), before),
+            "memory.enumerate {} then same-key memory.grep: result, (legacy reservations, plan audits, journal)",
+            state.as_str()
+        );
+    });
+}
+
+#[test]
+fn memory_grep_legacy_reservation_excludes_enumerate_lease() {
+    run_db_fixture::<Fixture, _>("grep_then_enumerate", |mut handle| {
+        let (plan, mut lease) = memory_get_compat_lease(&mut handle);
+        lease.operation = Some("memory.enumerate");
+        let request = Uuid::new_v4();
+        assert!(matches!(
+            reserve_legacy_get(&handle, request, "memory.grep"),
+            Ok(PostgresReadReservation::Legacy(_))
+        ));
+        assert_eq!(
+            get_sqlstate(commit_get_hold(&handle, request, plan, &lease, 0)),
+            "40001"
+        );
+        assert_eq!(
+            read_charge_rows(&mut handle, request, "memory.enumerate"),
+            (1, 0, 0)
+        );
+    });
+}
+
+#[test]
+fn memory_enumerate_overlap_excludes_legacy_grep_in_both_orders() {
+    assert_read_overlap(Some("memory.enumerate"), "memory.grep");
+}
+
+#[test]
 fn memory_enumerate_without_a_plan_and_other_reads_stay_legacy() {
     run_db_fixture::<Fixture, _>("memory_read_legacy_routing", |mut handle| {
         handle.seed_current_entitlement_and_window(8);
