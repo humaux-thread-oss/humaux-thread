@@ -1934,6 +1934,251 @@ fn memory_enumerate_overlap_excludes_legacy_grep_in_both_orders() {
 }
 
 #[test]
+fn memory_enumerate_held_excludes_pin_on_another_slot() {
+    assert_enumerate_excludes_pin(MemoryGetLeaseState::Held);
+}
+
+#[test]
+fn memory_enumerate_released_excludes_pin_on_another_slot() {
+    assert_enumerate_excludes_pin(MemoryGetLeaseState::Released);
+}
+
+fn enumerate_pin_lease(handle: &mut Handle) -> (Uuid, GetLease) {
+    let (plan, mut lease) = memory_get_compat_lease(handle);
+    assert_eq!(lease.lease.granted_slots, 2);
+    lease.operation = Some("memory.enumerate");
+    (plan, lease)
+}
+
+fn assert_enumerate_excludes_pin(state: MemoryGetLeaseState) {
+    run_db_fixture::<Fixture, _>("enumerate_then_pin", |mut handle| {
+        let (plan, lease) = enumerate_pin_lease(&mut handle);
+        let request = Uuid::new_v4();
+        commit_get_hold(&handle, request, plan, &lease, 0).unwrap();
+        let released = state == MemoryGetLeaseState::Released;
+        if released {
+            assert!(
+                finish_get_hold(&handle, request, plan, (&lease, 0), false, true)
+                    .unwrap()
+                    .2
+            );
+        }
+        let before = read_slot_as(&handle, request, 0, lease.operation).unwrap();
+        assert_eq!(before, Some((state.as_str().to_owned(), None, released)));
+        assert_eq!(
+            read_charge_rows(&mut handle, request, "memory.enumerate"),
+            (0, 1, 0)
+        );
+        let result = spend_read_slot(&handle, &lease.lease, request, 1, "memory.pin");
+        let after = read_slot_as(&handle, request, 0, lease.operation).unwrap();
+        let rows = read_charge_rows(&mut handle, request, "memory.enumerate");
+        let pins = matching_pin_spends(&mut handle, request, plan, lease.id, 1);
+        assert_eq!(
+            (result, after, rows, pins),
+            (Err(ErrorCode::Conflict), before, (0, 1, 0), 0),
+            "{state:?} enumerate slot 0 then same-key pin slot 1: result, read, rows, matching pin"
+        );
+    });
+}
+
+fn matching_pin_spends(
+    handle: &mut Handle,
+    request: Uuid,
+    plan: Uuid,
+    lease: Uuid,
+    slot: i32,
+) -> i64 {
+    // dep: PostgreSQL(owner) — distinguish the exact pin from any unrelated journal row.
+    handle.admin.query_one(
+        "SELECT count(*) FROM ops.usage_journal j JOIN control.quota_leases l
+           USING (tenant_id,lease_id,window_start)
+         WHERE j.tenant_id=$1 AND j.operation_id=$2 AND j.operation='memory.pin'
+           AND j.principal_id=$3 AND j.authorization_epoch=0 AND j.request_fingerprint=repeat('a',64)
+           AND l.plan_version_id=$4 AND j.lease_id=$5 AND j.slot=$6 AND j.charge_class='ORDINARY'",
+        &[&handle.tenant_id, &request, &handle.principal_id, &plan, &lease, &slot],
+    ).unwrap().get(0)
+}
+
+#[test]
+fn memory_pin_excludes_same_key_enumerate_on_another_slot() {
+    run_db_fixture::<Fixture, _>("pin_then_enumerate", |mut handle| {
+        let (plan, lease) = enumerate_pin_lease(&mut handle);
+        let request = Uuid::new_v4();
+        assert!(matches!(
+            spend_read_slot(&handle, &lease.lease, request, 1, "memory.pin"),
+            Ok(SpendResult::Inserted(_))
+        ));
+        assert_eq!(
+            get_sqlstate(commit_get_hold(&handle, request, plan, &lease, 0)),
+            "40001"
+        );
+        assert_eq!(
+            read_charge_rows(&mut handle, request, "memory.enumerate"),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            matching_pin_spends(&mut handle, request, plan, lease.id, 1),
+            1
+        );
+    });
+}
+
+#[test]
+fn memory_enumerate_release_allows_fresh_pin_keys_on_both_slots() {
+    run_db_fixture::<Fixture, _>("enumerate_fresh_pin", |mut handle| {
+        let (plan, lease) = enumerate_pin_lease(&mut handle);
+        let request = Uuid::new_v4();
+        commit_get_hold(&handle, request, plan, &lease, 0).unwrap();
+        for slot in [1, 0] {
+            if slot == 0 {
+                assert!(
+                    finish_get_hold(&handle, request, plan, (&lease, 0), false, true)
+                        .unwrap()
+                        .2
+                );
+            }
+            let fresh = Uuid::new_v4();
+            assert!(matches!(
+                spend_read_slot(&handle, &lease.lease, fresh, slot, "memory.pin"),
+                Ok(SpendResult::Inserted(_))
+            ));
+            assert_eq!(
+                matching_pin_spends(&mut handle, fresh, plan, lease.id, slot),
+                1
+            );
+        }
+        assert_eq!(
+            read_charge_rows(&mut handle, request, "memory.enumerate"),
+            (0, 1, 0)
+        );
+    });
+}
+
+#[test]
+fn memory_enumerate_blocks_concurrent_pin_on_another_slot() {
+    assert_pin_read_overlap(true);
+}
+
+#[test]
+fn memory_pin_blocks_concurrent_enumerate_on_another_slot() {
+    assert_pin_read_overlap(false);
+}
+
+async fn cross_slot_attempt(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    request: Uuid,
+    lease: GetLease,
+    plan: Uuid,
+    audit: &AuditEvent,
+    read: bool,
+) -> Result<(), ErrorCode> {
+    if read {
+        match hold_get_slot_in_txn(txn, auth, request, &lease, 0, audit.event_id).await {
+            Ok(issued) => assert_eq!(issued, plan),
+            Err(error) => {
+                assert_eq!(get_sqlstate::<()>(Err(error)), "40001");
+                return Err(ErrorCode::Conflict);
+            }
+        }
+        audit_event_insert_in_txn(txn, AuditTenant::Authenticated(auth), audit)
+            .await
+            .unwrap();
+    } else {
+        bind_get_fixture(txn, auth).await.unwrap();
+        let spent = meter::spend_in_txn(
+            txn,
+            auth,
+            &lease.lease.slot(1).unwrap(),
+            OperationIdentity {
+                id: request,
+                name: "memory.pin",
+                fingerprint: &"a".repeat(64),
+                authorization_epoch: 0,
+            },
+            ChargeClass::Ordinary,
+        )
+        .await?;
+        assert!(matches!(spent, SpendResult::Inserted(_)));
+    }
+    Ok(())
+}
+
+fn assert_pin_read_overlap(read_first: bool) {
+    run_db_fixture::<Fixture, _>("enumerate_pin_overlap", |mut handle| {
+        let (plan, lease) = enumerate_pin_lease(&mut handle);
+        let request = Uuid::new_v4();
+        let mut audit = get_slot_audit(&handle, request, plan, McpAuditAction::McpQuotaReserved);
+        audit.resource_id = "memory.enumerate".into();
+        let dsn = handle.gateway_application_dsn("cross-slot-writer");
+        // dep: PostgreSQL(role_gateway) — keep the winning transaction open until the waiter is observed.
+        let mut writer = handle.rt.block_on(PgConnection::connect(&dsn)).unwrap();
+        // dep: PostgreSQL(role_gateway) — both admission paths must hold the winning key until commit.
+        let mut txn = handle.rt.block_on(writer.begin()).unwrap();
+        let pid = handle.rt.block_on(async {
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *txn)
+                .await
+                .unwrap();
+            cross_slot_attempt(
+                &mut txn,
+                &handle.auth,
+                request,
+                lease,
+                plan,
+                &audit,
+                read_first,
+            )
+            .await
+            .unwrap();
+            pid
+        });
+        assert_eq!(
+            read_charge_rows(&mut handle, request, "memory.enumerate"),
+            (0, 0, 0)
+        );
+        let waiter = format!("cross-slot-{}", request.simple());
+        let dsn = handle.gateway_application_dsn(&waiter);
+        let auth = handle.auth.clone();
+        let contender = handle.rt.spawn(async move {
+            // dep: PostgreSQL(role_gateway) — commit a successful contender to expose any second owner.
+            let mut conn = PgConnection::connect(&dsn).await.unwrap();
+            let mut txn = conn.begin().await.unwrap();
+            let result =
+                cross_slot_attempt(&mut txn, &auth, request, lease, plan, &audit, !read_first)
+                    .await;
+            if result.is_ok() {
+                txn.commit().await.unwrap();
+            } else {
+                txn.rollback().await.unwrap();
+            }
+            result
+        });
+        let wait = wait_for_memory_get_blocker(&mut handle.admin, &waiter, pid);
+        handle.rt.block_on(txn.commit()).unwrap();
+        let outcome = handle.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), contender)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let rows = read_charge_rows(&mut handle, request, "memory.enumerate");
+        let pins = matching_pin_spends(&mut handle, request, plan, lease.id, 1);
+        let expected = if read_first { (0, 1, 0) } else { (0, 0, 1) };
+        assert_eq!(
+            (wait.as_deref(), outcome, rows, pins),
+            (
+                Some("advisory"),
+                Err(ErrorCode::Conflict),
+                expected,
+                i64::from(!read_first)
+            ),
+            "read_first={read_first}: blocker, contender, durable rows, matching pin"
+        );
+    });
+}
+
+#[test]
 fn memory_enumerate_without_a_plan_and_other_reads_stay_legacy() {
     run_db_fixture::<Fixture, _>("memory_read_legacy_routing", |mut handle| {
         handle.seed_current_entitlement_and_window(8);

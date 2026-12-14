@@ -23231,6 +23231,102 @@ async fn replay_persisted_pin(
 }
 
 #[test]
+fn native_mcp_released_enumeration_excludes_same_key_confirmed_pin() {
+    assert_confirmed_pin_after_enumeration(true);
+}
+
+#[test]
+fn native_mcp_released_enumeration_allows_fresh_key_confirmed_pin() {
+    assert_confirmed_pin_after_enumeration(false);
+}
+
+fn assert_confirmed_pin_after_enumeration(same_key: bool) {
+    run_db_fixture::<Fixture, _>("enumerate_confirmed_pin", |mut handle| {
+        let credential = wiring_remember_credential(
+            &mut handle,
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+        );
+        handle.seed_current_entitlement_and_window(8);
+        let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 2);
+        let binding = MeteredBinding {
+            op: DestructiveOp::MemoryPin,
+            memory: handle.seed_workspace_visible_context_record().memory_id,
+            task: None,
+        };
+        let epoch = receipt_journal_epoch(&mut handle);
+        let auth = binding_fixture_auth(&handle, credential.api_key_id);
+        let token = handle.rt.block_on(async {
+            let runtime = handle.fresh_runtime().await.unwrap();
+            let (address, server) = start(application(&handle, runtime)).await;
+            let bearer = &credential.bearer;
+            let (status, denied) = enumerate_call(
+                address,
+                bearer,
+                json!({"action":"enumerate","cursor":"not-a-cursor"}),
+            )
+            .await;
+            assert_eq!(status, 400, "{denied}");
+            assert_eq!(denied["error"]["data"]["code"], "INVALID_INPUT");
+            let token = binding.mint(address, bearer, 2).await;
+            stop_server(server).await.unwrap();
+            token
+        });
+        // dep: PostgreSQL(owner) — only the server's durable read supplies the original key.
+        let row = handle.admin.query_one(
+            "SELECT request_id,lease_id FROM control.memory_get_lease_slots
+             WHERE tenant_id=$1 AND principal_id=$2 AND authorization_epoch=$3 AND plan_version_id=$4
+               AND operation='memory.enumerate' AND state='RELEASED' AND slot=0
+               AND terminal_audit_id IS NOT NULL AND journal_event_id IS NULL",
+            &[&handle.tenant_id, &credential.api_key_id, &epoch, &plan],
+        ).expect("the admitted enumeration released slot zero");
+        let read: Uuid = row.get(0);
+        let lease: Uuid = row.get(1);
+        let args = json!({"action":"pin","memory_id":binding.memory,"confirm_token":token});
+        let key = BindingOperationKey {
+            id: if same_key { read } else { Uuid::now_v7() },
+            fingerprint: hex::encode(Sha256::digest(args.to_string().as_bytes())),
+            epoch: Some(epoch),
+        };
+        assert_eq!(binding_meter_facts(&mut handle, binding), (0, 0, 0, 0));
+        assert_eq!(token_consumed(&mut handle, &token), Some(false));
+        let outcome = handle
+            .rt
+            .block_on(invoke_binding_key(&handle, &auth, binding, &key, &token))
+            .map(|pin| pin.inserted);
+        let facts = pin_charge_facts(&mut handle);
+        let pinned = pinned_rows(&mut handle, binding.memory).0;
+        let consumed = token_consumed(&mut handle, &token);
+        let matching: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation_id=$2
+               AND principal_id=$3 AND operation='memory.pin' AND lease_id=$4 AND slot=1
+               AND authorization_epoch=$5 AND request_fingerprint=$6",
+                &[
+                    &handle.tenant_id,
+                    &key.id,
+                    &credential.api_key_id,
+                    &lease,
+                    &epoch,
+                    &key.fingerprint,
+                ],
+            )
+            .unwrap()
+            .get(0);
+        let expected = if same_key {
+            (Err(ErrorCode::Conflict), (0, 0, None), 0, Some(false), 0)
+        } else {
+            (Ok(true), (1, 0, Some(plan)), 1, Some(true), 1)
+        };
+        assert_eq!(
+            (outcome, facts, pinned, consumed, matching),
+            expected,
+            "same_key={same_key}: confirmed pin, ledger, active pins, token consumed, matching slot 1"
+        );
+    });
+}
+
+#[test]
 fn native_mcp_confirmed_pin_leases_replay_and_rollback() {
     run_db_fixture::<Fixture, _>(
         "native_mcp_confirmed_pin_leases_replay_and_rollback",
