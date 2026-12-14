@@ -16163,6 +16163,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `adapters::retrieve`
@@ -16175,6 +16176,7 @@ written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::evidence_repo`
@@ -16216,6 +16218,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
@@ -16226,6 +16229,7 @@ written by:
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `gateway::tests::recall_provenance`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::distill_repo`

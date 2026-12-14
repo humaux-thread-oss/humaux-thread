@@ -18,7 +18,7 @@
 //!   adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning, adapters::qdrant,
 //!   adapters::rebuild, adapters::retrieval_provisioning, adapters::retrieve, adapters::stream_repo, adapters::tests::support::a2_fixture,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::scratch_qdrant,
-//!   adapters::tests::support::throwaway_db, application::projection_execution, application::projection_maintenance, domain::authority, domain::confirm,
+//!   adapters::tests::support::throwaway_db, application::knowledge_backup, application::projection_execution, application::projection_maintenance, domain::authority, domain::confirm,
 //!   domain::egress, domain::error, domain::ids, domain::ticket_family, humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource,
 //!   infra-cell::transport, projection::embedding_fingerprint, projection::note_chunks, projection::serving]
 //! Called-by: [cargo-test]
@@ -30,7 +30,7 @@
 //!   role_retrieval_worker for the fingerprint binding, the settles and the worker); every refusal is asserted by
 //!   SQLSTATE or typed error, never by message text alone]
 //! Spec: Baseline §15.2; §37.2; §44; §6.2.2; ADR-0064 D-A; ADR-0064 D-B; ADR-0064 D-C; ADR-0064 D-D; ADR-0064 D-E;
-//!   ADR-0064 D-J; ADR-0064 D-O; ADR-0068; ADR-0083 D-B
+//!   §78.2; ADR-0064 D-J; ADR-0064 D-O; ADR-0068; ADR-0083 D-B
 
 #[path = "support/throwaway_db.rs"]
 #[allow(dead_code)]
@@ -2792,6 +2792,29 @@ fn rebuild_verdicts_match_the_runs_check() {
             .map(|v| v.as_db_str().to_owned())
             .collect();
         assert_eq!(in_db, in_rust, "{def}");
+    });
+}
+
+#[test]
+fn backup_receipt_kinds_match_the_deployed_check() {
+    use humaux_application::knowledge_backup::BackupReceiptKind;
+
+    run_db_fixture::<S1Contract, _>("backup_receipt_kinds_match_the_deployed_check", |mut c| {
+        let definition: String = c
+            .client
+            .query_one(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+                 WHERE conrelid = 'ops.backup_receipts'::regclass AND contype = 'c' \
+                   AND conname = 'backup_receipts_backup_type_check' AND convalidated",
+                &[],
+            )
+            .expect("validated backup_type CHECK")
+            .get(0);
+        let mut database: Vec<_> = definition.split('\'').skip(1).step_by(2).collect();
+        let mut rust = BackupReceiptKind::ALL.map(BackupReceiptKind::as_str);
+        database.sort_unstable();
+        rust.sort_unstable();
+        assert_eq!(database, rust, "{definition}");
     });
 }
 
