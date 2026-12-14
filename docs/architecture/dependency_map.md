@@ -20093,7 +20093,9 @@ modules naming it:
 why: parse PR-controlled public vocabulary
 
 modules naming it:
+- `public-pool::tests::vocab`
 - `public-pool::vocab::model`
+- `tests`
 
 ### humaux-public-pool → `humaux-contracts` (dev)
 why: mechanism registry parsing in the observation test
