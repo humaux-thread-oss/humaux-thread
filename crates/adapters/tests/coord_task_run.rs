@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use humaux_adapters::coord_repo::{self, VerifiedTaskRun};
 use humaux_adapters::postgres::{PoolSettings, RuntimeDbPool};
 use humaux_adapters::retrieve;
-use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
+use humaux_domain::coordination::{FencingToken, TaskKind, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TaskId, TenantId, WorkspaceId};
@@ -414,6 +414,80 @@ fn g_t04a_3_non_owner_rejected() {
     });
 }
 
+/// G-M18-24 (kind only): compare the deployed CHECK before exercising the submit path.
+#[test]
+fn g_m18_24_task_kind_matches_db() {
+    run_db_fixture::<CoordFixture, _>("g_m18_24_task_kind_matches_db", |mut h| {
+        let def: String = h
+            .admin
+            .query_one(
+                "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum] \
+                 WHERE c.conrelid = 'coord.tasks'::regclass AND c.conname = 'tasks_kind_check' \
+                   AND c.contype = 'c' AND c.convalidated AND a.attname = 'kind' AND a.attnotnull",
+                &[],
+            )
+            .expect("validated tasks_kind_check on coord.tasks.kind NOT NULL")
+            .get(0);
+        let db: BTreeSet<_> = def.split('\'').skip(1).step_by(2).collect();
+        let rust: BTreeSet<_> = TaskKind::ALL.into_iter().map(TaskKind::as_db_str).collect();
+        assert_eq!(
+            db, rust,
+            "G-M18-24 tasks_kind_check vs TaskKind::ALL: {def}"
+        );
+        assert_eq!(rust.len(), TaskKind::ALL.len(), "distinct kind labels");
+        assert_eq!(rust, BTreeSet::from(["WORK", "GROUP", "MILESTONE"]));
+
+        let task = submit(&h, &scope(&h));
+        let submitted: String = h
+            .admin
+            .query_one(
+                "SELECT kind FROM coord.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .expect("submitted task")
+            .get(0);
+        assert_eq!(submitted, "WORK");
+        for (kind, label) in [
+            (TaskKind::Work, "WORK"),
+            (TaskKind::Group, "GROUP"),
+            (TaskKind::Milestone, "MILESTONE"),
+        ] {
+            let stored: String = h
+                .admin
+                .query_one(
+                    "UPDATE coord.tasks SET kind = $2 WHERE task_id = $1 RETURNING kind",
+                    &[&task.0, &kind.as_db_str()],
+                )
+                .expect("valid task kind")
+                .get(0);
+            assert_eq!(stored, label);
+            assert_eq!(TaskKind::from_db_str(&stored), Some(kind));
+        }
+        let default: String = h
+            .admin
+            .query_one(
+                "UPDATE coord.tasks SET kind = DEFAULT WHERE task_id = $1 RETURNING kind",
+                &[&task.0],
+            )
+            .expect("task kind default")
+            .get(0);
+        assert_eq!(default, "WORK");
+        assert_eq!(TaskKind::from_db_str("work"), None);
+        let error = h
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET kind = 'work' WHERE task_id = $1",
+                &[&task.0],
+            )
+            .expect_err("lowercase kind");
+        assert_eq!(
+            error.as_db_error().and_then(|e| e.constraint()),
+            Some("tasks_kind_check")
+        );
+    });
+}
+
 /// G-T04a-4 (§78.2): the `tasks_state_check` labels equal `TaskState::ALL` as a set, and every
 /// label round-trips.
 #[test]
@@ -515,6 +589,72 @@ fn wait_blocked_by(admin: &mut Client, pid: i32, minimum: i64, timeout: Duration
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn legacy_blocked_stops_queued_claims() {
+    run_db_fixture::<CoordFixture, _>("legacy_blocked_stops_queued_claims", |mut h| {
+        let a = scope(&h);
+        let b = scope(&h);
+        let task = submit(&h, &a);
+        let (rt, raw, gateway) = (&h.rt, &h.raw, &h.gateway);
+        std::thread::scope(|s| {
+            let mut gate = rt.block_on(begin_scoped(raw, &a));
+            let pid: i32 = rt
+                .block_on(
+                    sqlx::query_scalar(
+                        "UPDATE coord.tasks SET state = 'BLOCKED' \
+                         WHERE task_id = $1 AND state = 'SUBMITTED' RETURNING pg_backend_pid()",
+                    )
+                    .bind(task.0)
+                    .fetch_one(&mut *gate),
+                )
+                .expect("seed legacy row under lock");
+            let first = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &a, task, TTL)));
+            let second = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &b, task, TTL)));
+            wait_blocked_by(&mut h.admin, pid, 2, Duration::from_secs(15));
+            rt.block_on(gate.commit()).expect("publish BLOCKED");
+            assert_eq!(
+                first.join().expect("first claimant"),
+                Err(ErrorCode::Conflict)
+            );
+            assert_eq!(
+                second.join().expect("second claimant"),
+                Err(ErrorCode::Conflict)
+            );
+        });
+
+        let hidden = scope_in(h.tenant_id, WorkspaceId::new().0);
+        let foreign = scope_in(TenantId::new().0, WorkspaceId::new().0);
+        for caller in [&hidden, &foreign] {
+            assert_eq!(claim(&h, caller, task), Err(ErrorCode::NotFound));
+        }
+        let submitter_elsewhere = AuthorizationScope::new(
+            a.tenant_id(),
+            a.principal(),
+            a.user_id(),
+            hidden.allowed_workspace_ids().clone(),
+        );
+        assert_eq!(
+            claim(&h, &submitter_elsewhere, task),
+            Err(ErrorCode::NotFound)
+        );
+        let row = h.admin.query_one(
+            "SELECT state, fencing_seq, (SELECT count(*) FROM coord.task_runs WHERE task_id = $1) \
+             FROM coord.tasks WHERE task_id = $1",
+            &[&task.0],
+        ).expect("legacy task");
+        assert_eq!(row.get::<_, String>(0), "BLOCKED");
+        assert_eq!(row.get::<_, i64>(1), 0);
+        assert_eq!(row.get::<_, i64>(2), 0);
+
+        let ready = submit(&h, &a);
+        let run = claim(&h, &b, ready).expect("ordinary submitted task");
+        assert_eq!(run.fencing_token, FencingToken(1));
+        complete(&h, &b, run.task_run_id, run.fencing_token).expect("close control");
+        assert_eq!(task_state(&mut h, ready), "COMPLETED");
+        assert_eq!(claim(&h, &a, ready), Err(ErrorCode::Conflict));
+    });
 }
 
 #[test]

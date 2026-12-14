@@ -1,8 +1,8 @@
-//! `adapters::tests::project_rollup` — G-M14-5 on the real 0271 doors.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[] w=[control.tenants, control.workspaces, control.private_reasoning_domains, private.continuity_projects, private.subjects, private.evidence_objects, private.events, private.project_subject_relations, private.subject_relations, private.continuity_facet_versions, private.continuity_facet_slots], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::project_rollup, domain::continuity, domain::error, domain::identity, domain::ids, domain::subject]
+//! `adapters::tests::project_rollup` — G-M14-5 and ADR-0101 project rollups on PostgreSQL.
+//! Depends-on: crates=[humaux-adapters, humaux-domain, serde_json, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[] w=[control.tenants, control.workspaces, control.private_reasoning_domains, private.continuity_projects, private.subjects, private.evidence_objects, private.events, private.project_subject_relations, private.subject_relations, private.continuity_facet_versions, private.continuity_facet_slots], PostgreSQL(role_gateway) x=[private.read_project_rollup]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::project_rollup, domain::continuity, domain::error, domain::identity, domain::ids, domain::subject]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 both faults hit exact count/set assertions; fixtures and grants roll back in one transaction; missing CI inputs fail]
-//! Spec: Baseline §6.1.4; §25.3.1; §79.2; §80.1; ADR-0095 D-C
+//! Spec: Baseline §6.1.4; §25.3.1; §79.2; §80.1; ADR-0095 D-C; ADR-0101 D-D
 
 use std::collections::BTreeSet;
 
@@ -119,6 +119,10 @@ async fn owner_connection() -> PgConnection {
 }
 
 async fn fixture(connection: &mut PgConnection) -> Fixture<'_> {
+    fixture_with_tree(connection, None).await
+}
+
+async fn fixture_with_tree(connection: &mut PgConnection, tree: Option<[Uuid; 2]>) -> Fixture<'_> {
     // dep: PostgreSQL(owner) — §79.2 fixture writes remain in one rolled-back transaction.
     let mut tx = connection.begin().await.unwrap();
     let tenant = sqlx::query_scalar(
@@ -153,6 +157,20 @@ async fn fixture(connection: &mut PgConnection) -> Fixture<'_> {
     let a = project(&mut tx, tenant, workspaces[0], "visible-a").await;
     let b = project(&mut tx, tenant, workspaces[1], "visible-b").await;
     let hidden = project(&mut tx, tenant, workspaces[2], "hidden-secret-title").await;
+    if let Some([child, root]) = tree {
+        sqlx::query(
+            "INSERT INTO private.continuity_projects \
+             (tenant_id,workspace_id,project_id,title,parent_id) \
+             VALUES ($1,$2,$3,'root',NULL), ($1,$2,$4,'child',$3)",
+        )
+        .bind(tenant)
+        .bind(workspaces[0])
+        .bind(root)
+        .bind(child)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
     for id in [a, b, hidden] {
         serve(&mut tx, [tenant, id, brand, evidence]).await;
     }
@@ -282,6 +300,56 @@ async fn project_scope_and_channel_door_are_exact() {
             ErrorCode::NotFound
         );
     }
+    fx.tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn project_rollup_includes_subtree_but_channel_lookup_stays_exact() {
+    let mut connection = owner_connection().await;
+    let mut tree = [Uuid::now_v7(), Uuid::now_v7()];
+    tree.sort_unstable();
+    let [child, root] = tree;
+    let mut fx = fixture_with_tree(&mut connection, Some(tree)).await;
+    for (id, channel) in [(root, "alibaba_intl"), (child, "1688")] {
+        set_channel_in_txn(&mut fx.tx, &fx.scope, ProjectId(id), channel)
+            .await
+            .unwrap();
+    }
+    let workspaces: Vec<_> = fx
+        .scope
+        .allowed_workspace_ids()
+        .iter()
+        .map(|w| w.0)
+        .collect();
+    let exact: serde_json::Value =
+        sqlx::query_scalar("SELECT private.read_project_rollup($1,$2,'PROJECT',$3)")
+            .bind(fx.scope.tenant_id().0)
+            .bind(root)
+            .bind(workspaces)
+            .fetch_one(&mut *fx.tx)
+            .await
+            .unwrap();
+    assert_eq!(exact["visible_count"], 1);
+    assert_eq!(exact["children"].as_array().unwrap().len(), 1);
+    assert_eq!(exact["children"][0]["project_id"], root.to_string());
+    assert_eq!(exact["children"][0]["channel_key"], "alibaba_intl");
+
+    let rollup = read_in_txn(
+        &mut fx.tx,
+        &fx.scope,
+        RollupTarget::Project(ProjectId(root)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rollup.visible_count, 2, "ADR-0101 D-D: root and child");
+    assert_eq!(
+        rollup
+            .children
+            .iter()
+            .map(|c| (c.project_id.0, c.channel_key.as_deref()))
+            .collect::<Vec<_>>(),
+        [(child, Some("1688")), (root, Some("alibaba_intl"))]
+    );
     fx.tx.rollback().await.unwrap();
 }
 

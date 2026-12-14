@@ -20979,9 +20979,80 @@ fn evidence_body(handle: &mut Handle, evidence_id: Uuid) -> (Vec<u8>, Option<Val
     (sha, payload)
 }
 
+async fn assert_correction_read(
+    address: SocketAddr,
+    bearer: &str,
+    workspace: Uuid,
+    (memory, evidence, text, authority): (Uuid, Uuid, &str, &str),
+    successor: Option<Uuid>,
+) {
+    let (status, plain) = memory_get_in(address, bearer, 10, memory, Some(workspace)).await;
+    assert_eq!(status, 200, "{plain}");
+    if successor.is_some() {
+        assert_memory_not_found(&plain);
+        assert!(!plain.to_string().contains(text), "{plain}");
+    } else {
+        let items = memory_items(assert_tool_response(&plain, ToolName::Memory));
+        assert_eq!(items.len(), 1, "{plain}");
+        assert_eq!(items[0]["memory_id"], json!(memory));
+        assert_eq!(items[0]["content"], text);
+        for key in ["status", "superseded_by", "provenance"] {
+            assert!(
+                items[0].get(key).is_none(),
+                "default get exposed {key}: {plain}"
+            );
+        }
+
+        let (status, hits) = memory_call(
+            address,
+            bearer,
+            11,
+            json!({"action":"grep","workspace_id":workspace,"pattern":"Weekly review"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{hits}");
+        let page = assert_tool_response(&hits, ToolName::Memory);
+        assert_eq!(page["total_matching_lines"], 1, "{hits}");
+        let rows = memory_items(page);
+        assert_eq!(rows.len(), 1, "{hits}");
+        assert_eq!(rows[0]["memory_id"], json!(memory));
+        assert_eq!(rows[0]["line"], text);
+        assert_eq!(rows[0]["status"], "active");
+    }
+
+    let (status, history) = memory_call(
+        address,
+        bearer,
+        12,
+        json!({"action":"get","workspace_id":workspace,"memory_id":memory,"include_history":true}),
+    )
+    .await;
+    assert_eq!(status, 200, "{history}");
+    let items = memory_items(assert_tool_response(&history, ToolName::Memory));
+    assert_eq!(items.len(), 1, "{history}");
+    let item = &items[0];
+    assert_eq!(item["memory_id"], json!(memory));
+    assert_eq!(item["content"], text);
+    assert_eq!(item["provenance"]["primary_evidence_id"], json!(evidence));
+    assert_eq!(item["provenance"]["origin"], "DirectUserInput");
+    assert_eq!(item["provenance"]["authority_class"], authority);
+    if authority == "UserCorrection" {
+        assert_eq!(item["provenance"]["event_kind"], "USER_CORRECTION");
+    }
+    if let Some(next) = successor {
+        assert_eq!(item["status"], "superseded");
+        assert_eq!(item["superseded_by"], json!(next));
+    } else {
+        assert_eq!(item["status"], "active");
+        assert!(item.get("superseded_by").is_none(), "{history}");
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // One HTTP fixture carries the whole correction acceptance gate.
 fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
+    const ORIGINAL: &str = "Weekly review on Friday";
+    const CORRECTED: &str = "Weekly review on Thursday";
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -20996,7 +21067,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
             &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
             96,
         );
-        let m = handle.seed_workspace_visible_context_record();
+        let m = handle.seed_workspace_visible_context_record_with_content(&json!(ORIGINAL));
 
         // The original Evidence body, captured before the correction runs.
         let body_before = tokio::task::block_in_place(|| evidence_body(&mut handle, m.evidence_id));
@@ -21009,11 +21080,17 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
         runtime_handle.block_on(async {
             let (address, server) = start(app).await;
             let bearer = credential.bearer.as_str();
+            let workspace = handle.workspace_id;
+            let read = |version, successor| {
+                assert_correction_read(address, bearer, workspace, version, successor)
+            };
+            let original = (m.memory_id, m.evidence_id, ORIGINAL, "ProjectConstraint");
+            read(original, None).await;
 
             // Correct M1 with new content.
             let token = mint_correct_token(address, bearer, 1, m.memory_id).await;
             let (status, done) =
-                correct_call(address, bearer, 2, m.memory_id, "the corrected fact", Some(&token))
+                correct_call(address, bearer, 2, m.memory_id, CORRECTED, Some(&token))
                     .await;
             assert_eq!(status, 200, "confirmed correct: {done}");
             assert_ne!(done["result"]["isError"], true, "{done}");
@@ -21080,7 +21157,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     (row.get(0), row.get(1))
                 };
                 assert_eq!(e2_kind, "USER_CORRECTION");
-                assert_eq!(e2_payload, json!("the corrected fact"), "E2 carries the new text");
+                assert_eq!(e2_payload, json!(CORRECTED), "E2 carries the new text");
 
                 // ACCEPTANCE: the ORIGINAL Evidence body is unchanged byte-for-byte. If the
                 // adapter were changed to UPDATE M1's Evidence text in place, this goes red.
@@ -21133,7 +21210,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
 
             // Replay of the same confirmed call returns the original success, no second version.
             let (status, replay) =
-                correct_call(address, bearer, 3, m.memory_id, "the corrected fact", Some(&token))
+                correct_call(address, bearer, 3, m.memory_id, CORRECTED, Some(&token))
                     .await;
             assert_eq!(status, 200, "{replay}");
             assert_eq!(
@@ -21141,7 +21218,15 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                 m2.to_string(),
                 "replay is idempotent (same M2), never a second correction"
             );
+            let replayed = assert_tool_response(&replay, ToolName::Memory);
+            for field in ["superseded", "evidence_id", "stream_seq", "commit_seq"] {
+                assert_eq!(replayed[field], structured[field], "replay changed {field}");
+            }
             tokio::task::block_in_place(|| {
+                let tenant = handle.tenant_id;
+                assert_eq!(count_rows(&mut handle, EVIDENCE_OF_TENANT, tenant), 2);
+                let memories = "SELECT count(*) FROM private.memory_records WHERE tenant_id=$1";
+                assert_eq!(count_rows(&mut handle, memories, tenant), 2, "only M1 and M2 after replay");
                 let versions: i64 = handle
                     .admin
                     .query_one(
@@ -21153,6 +21238,9 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     .get(0);
                 assert_eq!(versions, 1, "exactly one M2");
             });
+            let corrected = (m2, e2, CORRECTED, "UserCorrection");
+            read(corrected, None).await;
+            read(original, Some(m2)).await;
 
             // ACCEPTANCE: the correction is itself restorable via card 3 (memory.restore undoes
             // the SUPERSEDE(USER_CORRECTION) within the window).
@@ -21200,6 +21288,8 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     "restoring a correction leaves exactly one active version (M1), never two"
                 );
             });
+            read(original, None).await;
+            read(corrected, Some(m.memory_id)).await;
 
             stop_server(server).await.expect("server shutdown");
         });
