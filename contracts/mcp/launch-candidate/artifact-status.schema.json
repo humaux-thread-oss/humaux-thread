@@ -8,9 +8,9 @@
   },
   "properties": {
     "action": { "const": "status" },
-    "artifact_id": { "type": "string", "format": "uuid" },
+    "session_id": { "type": "string", "format": "uuid" },
     "workspace_id": { "type": "string", "format": "uuid" }
   },
-  "required": ["action", "artifact_id"],
+  "required": ["action", "session_id"],
   "additionalProperties": false
 }
