@@ -192,11 +192,13 @@ impl Vocabulary {
             .map(concept)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| vec![e])?;
-        let relations = value
-            .get("relations")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let relations = match value.get("relations") {
+            None => &[][..],
+            Some(Value::Array(items)) => items.as_slice(),
+            Some(_) => return Err(vec!["vocab_v1.toml: relations must be an array".into()]),
+        };
+        let relations = relations
+            .iter()
             .map(relation)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| vec![e])?;

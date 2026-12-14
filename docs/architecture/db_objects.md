@@ -451,6 +451,7 @@ written by:
 
 executed by:
 - (no process): `adapters::candidate_repo`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::confirm_token_repo`
@@ -566,6 +567,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::request_guard`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `adapters::membership_repo`
 - process(cargo-xtask): `adapters::provisioning`
@@ -2176,6 +2178,7 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
 
 executed by:
@@ -2645,6 +2648,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
@@ -3066,6 +3070,7 @@ read by:
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
@@ -7633,6 +7638,7 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_rls`
@@ -8794,6 +8800,7 @@ read by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -12577,6 +12584,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -13818,6 +13826,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -13852,6 +13861,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -15180,6 +15190,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::memory_in_project`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -15269,6 +15280,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -16369,6 +16381,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
@@ -16614,6 +16627,7 @@ written by:
 
 executed by:
 - (no process): `adapters::project_rollup`
+- (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -18518,6 +18532,7 @@ written by:
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::measure`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::rebuild_cli`
@@ -18720,6 +18735,7 @@ written by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::distill_hop_e2e`

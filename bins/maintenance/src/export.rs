@@ -989,23 +989,33 @@ impl Replay {
 
     fn complete(&self, txn: &mut Transaction<'_>, request: Uuid) -> Result<Value> {
         let recovery = &self.recovery;
-        let row = txn.query_opt(
-            "SELECT tenant_id::text, encode(manifest_hash,'hex') FROM control.deletion_requests WHERE deletion_request_id=$1",
-            &[&request],
-        ).map_err(|_| fail("cannot inspect frozen completion request"))?
+        let row = txn
+            .query_opt(
+                "SELECT tenant_id::text, encode(manifest_hash,'hex'),
+                        scope_kind = 'EVIDENCE_CLOSURE' AND confirm_token_id IS NOT NULL
+                        AND logical_deleted_at IS NOT NULL AND completed_at IS NULL
+                 FROM control.deletion_requests WHERE deletion_request_id=$1",
+                &[&request],
+            )
+            .map_err(|_| fail("cannot inspect frozen completion request"))?
             .ok_or_else(|| fail("completion request is absent"))?;
         let tenant: String = row.get(0);
         let manifest = row
             .get::<_, Option<String>>(1)
             .ok_or_else(|| fail("COMMITTED_CONFIRMATION: frozen manifest absent"))?;
+        let pending_closure: bool = row.get(2);
         let restore = recovery.inventory_digest();
         let clearance = recovery.completion_witness(request, &manifest, "copy-clearance")?;
         let drain = recovery.completion_witness(request, &manifest, "work-drain")?;
         // dep: PostgreSQL(role_migration_owner) — the 0339 receipt commits as the scratch owner.
         txn.batch_execute("SET LOCAL ROLE role_migration_owner")
             .map_err(|_| fail("cannot assume scratch completion owner"))?;
-        txn.query_one("SELECT set_config('humaux.tenant_id',$1,true)", &[&tenant])
-            .map_err(|_| fail("cannot select completion tenant"))?;
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true),
+                    CASE WHEN $2 THEN set_config('humaux.evidence_purge_request',$3::uuid::text,true) END",
+            &[&tenant, &pending_closure, &request],
+        )
+        .map_err(|_| fail("cannot select completion tenant"))?;
         txn.query_one(
             "SELECT control.complete_scratch_erasure($1,$2,$3,
                 decode($4,'hex'),decode($5,'hex'),decode($6,'hex'))",
