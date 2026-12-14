@@ -629,6 +629,16 @@ fn legacy_blocked_stops_queued_claims() {
         for caller in [&hidden, &foreign] {
             assert_eq!(claim(&h, caller, task), Err(ErrorCode::NotFound));
         }
+        let submitter_elsewhere = AuthorizationScope::new(
+            a.tenant_id(),
+            a.principal(),
+            a.user_id(),
+            hidden.allowed_workspace_ids().clone(),
+        );
+        assert_eq!(
+            claim(&h, &submitter_elsewhere, task),
+            Err(ErrorCode::NotFound)
+        );
         let row = h.admin.query_one(
             "SELECT state, fencing_seq, (SELECT count(*) FROM coord.task_runs WHERE task_id = $1) \
              FROM coord.tasks WHERE task_id = $1",
