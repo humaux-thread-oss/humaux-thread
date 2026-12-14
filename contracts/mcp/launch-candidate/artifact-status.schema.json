@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "x-humaux-operation": {
+    "operation_key": "artifact.status",
+    "required_scope": "artifact:manage",
+    "feature_key": "mcp.billable_operations.per_period",
+    "meter_kind": "ordinary1"
+  },
+  "properties": {
+    "action": { "const": "status" },
+    "artifact_id": { "type": "string", "format": "uuid" },
+    "workspace_id": { "type": "string", "format": "uuid" }
+  },
+  "required": ["action", "artifact_id"],
+  "additionalProperties": false
+}
