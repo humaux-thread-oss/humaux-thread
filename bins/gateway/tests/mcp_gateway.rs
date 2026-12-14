@@ -16226,16 +16226,74 @@ fn read_quota_memory_get_reuses_released_lease_slot() {
 
 #[test]
 fn read_quota_memory_enumerate_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_lease",
+        json!({"action":"enumerate"}),
+        |handle| {
+            let peer = handle.seed_peer_user();
+            let private = handle.seed_workspace_visible_context_record();
+            set_record_user_visibility(handle, &private, peer);
+            handle.seed_workspace_visible_context_record().memory_id
+        },
+        |response, memory| assert!(assert_enumeration_response(response, &[memory]).is_none()),
+    );
+}
+
+#[test]
+fn read_quota_memory_enumerate_candidates_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_candidates_lease",
+        json!({"action":"enumerate","candidates":true}),
+        |handle| {
+            let source = handle.seed_workspace_visible_context_record();
+            seed_pending_candidate(
+                handle,
+                source.evidence_id,
+                "UserPreference",
+                "PREFERENCE",
+                &json!({"title":"Prefer Rust","key_claim":"Prefer Rust for new services."}),
+            )
+        },
+        |response, (id, sha)| {
+            let result = assert_tool_response(response, ToolName::Memory);
+            let items = result["candidates"].as_array().expect("candidates");
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["candidate_id"], id.to_string());
+            assert_eq!(items[0]["candidate_sha256"], sha);
+        },
+    );
+}
+
+#[test]
+fn read_quota_memory_enumerate_subjects_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_subjects_lease",
+        json!({"action":"enumerate","subjects":true}),
+        |handle| seed_subject_row(handle, "Example organisation"),
+        |response, subject| {
+            let result = assert_tool_response(response, ToolName::Memory);
+            assert_eq!(result["subjects"].as_array().expect("subjects").len(), 1);
+            assert_eq!(
+                listed_subject_ids(response),
+                BTreeSet::from([subject.to_string()])
+            );
+        },
+    );
+}
+
+fn assert_enumeration_lease<T>(
+    name: &str,
+    arguments: Value,
+    seed: impl FnOnce(&mut Handle) -> T,
+    assert_response: impl FnOnce(&Value, T),
+) {
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    run_db_fixture::<Fixture, _>("read_quota_memory_enumerate_lease", |mut handle| {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
         let credential = enumeration_credential(&mut handle, "lease");
         handle.seed_current_entitlement_and_window(1);
-        let peer = handle.seed_peer_user();
-        let private = handle.seed_workspace_visible_context_record();
-        set_record_user_visibility(&mut handle, &private, peer);
-        let memory = handle.seed_workspace_visible_context_record().memory_id;
+        let expected = seed(&mut handle);
         let (plan, epoch) = receipt_journal_plan(&mut handle);
         let tenant = handle.tenant_id;
         let projected: Option<Uuid> = handle
@@ -16250,13 +16308,12 @@ fn read_quota_memory_enumerate_charges_its_own_lease_once() {
         let (status, response) = handle.rt.block_on(async {
             let runtime = handle.fresh_runtime().await.expect("read quota runtime");
             let (address, server) = start(application(&handle, runtime)).await;
-            let response =
-                enumerate_call(address, &credential.bearer, json!({"action":"enumerate"})).await;
+            let response = enumerate_call(address, &credential.bearer, arguments).await;
             stop_server(server).await.expect("stop read quota fixture");
             response
         });
         assert_eq!(status, 200, "{response}");
-        assert!(assert_enumeration_response(&response, &[memory]).is_none());
+        assert_response(&response, expected);
 
         let audits = handle.admin.query(
             "SELECT request_id::uuid,actor_id::uuid,action,result,metadata->>'plan'
