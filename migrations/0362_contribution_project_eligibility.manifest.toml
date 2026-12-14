@@ -1,0 +1,26 @@
+migration_id = "0362_contribution_project_eligibility"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('private.contribution_eligibility(uuid,uuid)') IS NOT NULL
+   AND to_regprocedure('private.memory_in_project(uuid,uuid,uuid)') IS NOT NULL
+   AND to_regclass('private.project_subject_relations') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+   AND p.provolatile = 's' AND p.prorettype = 'text'::regtype
+   AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+   AND (SELECT array_agg(a.grantee ORDER BY a.grantee) FROM aclexplode(p.proacl) a
+         WHERE a.privilege_type = 'EXECUTE') =
+       (SELECT array_agg(oid ORDER BY oid) FROM pg_roles
+         WHERE rolname IN ('role_migration_owner', 'role_private_worker'))
+   AND has_function_privilege('role_private_worker', p.oid, 'EXECUTE')
+   AND NOT has_function_privilege('role_private_worker', p.oid, 'EXECUTE WITH GRANT OPTION')
+   AND has_function_privilege(p.proowner, 'private.memory_in_project(uuid,uuid,uuid)', 'EXECUTE') AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid = 'private.contribution_eligibility(uuid,uuid)'::regprocedure
+"""
+
+rollback_or_forward_fix = "Forward-fix the exclusion in place. Keep selection disabled until verified, preserving owner, ACL and verdict order."
+backup_restore_requirement = "Function replacement only. No row or grant changes."

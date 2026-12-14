@@ -246,3 +246,17 @@ table keeps its own runs; the lines there moved when the file grew.
 
 r7 and r7p are two independent reds for one fault: the manifest postcheck refuses the grant at migrate time, and, with the
 postcheck loosened, test (j) still refuses it at run time.
+
+## Amendment 3 (M20-DEBT-01, 2026-12-14) — D-A project links (0362)
+
+The exclusion in amendment 2 also starts at the destinations of tenant-local `SERVES` and `TARGETS` edges from a
+project to which the memory is currently attributed. Use the highest revision per relation, skip empty `valid` and
+apply no time window. The same outward `OWNED_BY` and `PART_OF` walk applies. A reached person or customer gives
+`PERSON_OR_CUSTOMER_LINK` at its existing position in the verdict order.
+
+The sole exception to the sentinel's reader ban is one positive `private.memory_in_project(tenant, memory, project)`
+call (0282, ADR-0110 D-F) in that exclusion seed. Direct attribution reads remain forbidden. No project can grant
+eligibility. The caller, execution context, rights and publication policy are unchanged.
+
+G-M20-5 (s), targeted run 49217348372 at `0a9b8a2a` on PostgreSQL 19, reproduced `ELIGIBLE` for both a project
+serving a customer and one targeting a brand owned by a customer. The original function-body sentinel passed.
