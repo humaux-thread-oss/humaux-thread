@@ -9913,6 +9913,7 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::confirm_token_retention`
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_rls`
@@ -12088,6 +12089,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -13509,6 +13511,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::memory_in_project`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -13550,6 +13553,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -14165,6 +14169,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
@@ -20088,7 +20093,9 @@ modules naming it:
 why: parse PR-controlled public vocabulary
 
 modules naming it:
+- `public-pool::tests::vocab`
 - `public-pool::vocab::model`
+- `tests`
 
 ### humaux-public-pool → `humaux-contracts` (dev)
 why: mechanism registry parsing in the observation test

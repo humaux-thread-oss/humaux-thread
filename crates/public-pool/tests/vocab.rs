@@ -1,5 +1,5 @@
 //! `public-pool::tests::vocab` — Real-PostgreSQL vocabulary loader and closed-set contracts (G-M20-16, §78.2).
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, tokio, toml];
 //!   services=[PostgreSQL(any) r=[public.concepts, public.concept_labels, public.concept_relations] w=[public.concepts, public.concept_labels, public.concept_relations], PostgreSQL(role_public_worker)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, domain::error, humaux-testkit, public-pool::vocab, public-pool::vocab::model]
 //! Called-by: [cargo-test]
@@ -17,6 +17,32 @@ use std::collections::BTreeSet;
 
 const SOURCE: &str = include_str!("../../../contracts/public/vocab_v1.toml");
 const LOCK: &str = include_str!("../../../contracts/public/vocab_ids.lock");
+
+#[test]
+fn relations_must_be_an_array_when_present() {
+    let omitted = SOURCE.replacen("relations = []", "", 1);
+    for source in [SOURCE, &omitted] {
+        let vocab = Vocabulary::parse(source, LOCK).expect("empty or omitted relations");
+        assert!(vocab.relations.is_empty());
+    }
+
+    let edge = r#"{ from_id = "knowledge-fix", to_id = "knowledge-decision", kind = "RELATED" }"#;
+    let valid = format!("relations = [{edge}]\n{omitted}");
+    let vocab = Vocabulary::parse(&valid, LOCK).expect("one valid relation");
+    assert_eq!(vocab.relations.len(), 1);
+    let relation = &vocab.relations[0];
+    assert_eq!(relation.from, "knowledge-fix");
+    assert_eq!(relation.to, "knowledge-decision");
+    assert_eq!(relation.kind, RelationKind::Related);
+
+    let invalid = format!("relations = {edge}\n{omitted}");
+    let document: toml::Value = toml::from_str(&invalid).expect("valid TOML");
+    assert!(document["relations"].is_table());
+    assert_eq!(
+        Vocabulary::parse(&invalid, LOCK).unwrap_err(),
+        ["vocab_v1.toml: relations must be an array"]
+    );
+}
 
 fn check_set(admin: &mut Client, constraint: &str, expected: BTreeSet<&str>, count: usize) {
     assert_eq!(expected.len(), count, "Rust closed set count: {constraint}");
