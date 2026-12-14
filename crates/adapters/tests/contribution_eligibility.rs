@@ -10,7 +10,7 @@
 //!   private.memory_projects, private.memory_records, private.memory_subjects, private.project_subject_relations,
 //!   private.subject_relations, private.subject_roles, private.subjects,
 //!   projection.stream_checkpoints, projection.stream_log] x=[private.contribution_eligibility,
-//!   private.contribution_unit_type], PostgreSQL(role_gateway), PostgreSQL(role_maintenance),
+//!   private.contribution_unit_type, private.memory_in_project], PostgreSQL(role_gateway), PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_private_worker), PostgreSQL(role_public_worker)]; env=[HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::contribution_eligibility, adapters::forget_repo, adapters::postgres, domain::authority,
 //!   domain::dataclass, domain::error, domain::ids, domain::note, humaux-testkit, projection::stream, testkit::disposable,
@@ -1281,7 +1281,7 @@ fn verdict_literals_equal_the_rust_set_and_the_function_is_pinned() {
     );
 }
 
-/// ADR-0090 D-A, ADR-0096 D-F: the body of the predicate names no applicability, project-attribution or public object.
+/// ADR-0090 D-A, ADR-0096 D-F: attribution can only add a subject to the customer exclusion.
 #[test]
 fn the_predicate_body_reads_no_applicability_or_public_object() {
     run_db_fixture::<EligibilityFixture, _>(
@@ -1296,10 +1296,26 @@ fn the_predicate_body_reads_no_applicability_or_public_object() {
                 .expect("function definition")
                 .get(0);
             assert!(definition.contains("memory_evidence"), "sentinel positive");
+            let definition = definition.to_ascii_lowercase();
+            assert_eq!(definition.matches("memory_in_project").count(), 1);
+            let sql = definition.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (seed, walk) = sql
+                .split_once("and private.memory_in_project(p_tenant_id, p_memory_id, pr.src_id)")
+                .expect("the sole M29 call must require a live attribution");
+            assert!(seed.contains("if exists (with recursive seed(subject_id) as ("));
+            assert!(seed.ends_with(
+                "union select pr.dst_id from (select distinct on (r.relation_id) r.src_id, r.dst_id, \
+                 r.relation_kind, r.valid from private.project_subject_relations r where r.tenant_id = p_tenant_id \
+                 order by r.relation_id, r.revision desc) pr where pr.relation_kind in ('serves', 'targets') \
+                 and pr.valid <> '{}'::tstzmultirange "
+            ));
+            assert!(walk.starts_with("), edge(src_id, dst_id) as ("));
+            assert!(
+                walk.contains("then return 'person_or_customer_link'; end if; return 'eligible';")
+            );
             for forbidden in [
                 "memory_applicability",
                 "memory_project",
-                "memory_in_project",
                 "evidence_projects",
                 "public.",
             ] {
