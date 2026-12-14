@@ -16225,6 +16225,88 @@ fn read_quota_memory_get_reuses_released_lease_slot() {
 }
 
 #[test]
+fn read_quota_memory_enumerate_charges_its_own_lease_once() {
+    let _metrics = CONTEXT_METRIC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    run_db_fixture::<Fixture, _>("read_quota_memory_enumerate_lease", |mut handle| {
+        let credential = enumeration_credential(&mut handle, "lease");
+        handle.seed_current_entitlement_and_window(1);
+        let peer = handle.seed_peer_user();
+        let private = handle.seed_workspace_visible_context_record();
+        set_record_user_visibility(&mut handle, &private, peer);
+        let memory = handle.seed_workspace_visible_context_record().memory_id;
+        let (plan, epoch) = receipt_journal_plan(&mut handle);
+        let tenant = handle.tenant_id;
+        let projected: Option<Uuid> = handle
+            .admin
+            .query_one(
+                "SELECT bmo_plan_version_id FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .expect("issued read plan")
+            .get(0);
+        assert_eq!(projected, Some(plan));
+        let (status, response) = handle.rt.block_on(async {
+            let runtime = handle.fresh_runtime().await.expect("read quota runtime");
+            let (address, server) = start(application(&handle, runtime)).await;
+            let response =
+                enumerate_call(address, &credential.bearer, json!({"action":"enumerate"})).await;
+            stop_server(server).await.expect("stop read quota fixture");
+            response
+        });
+        assert_eq!(status, 200, "{response}");
+        assert!(assert_enumeration_response(&response, &[memory]).is_none());
+
+        let audits = handle.admin.query(
+            "SELECT request_id::uuid,actor_id::uuid,action,result,metadata->>'plan'
+               FROM control.audit_events
+              WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id='memory.enumerate'
+              ORDER BY audit_seq",
+            &[&tenant],
+        ).expect("enumeration quota and publication audits");
+        let [reserved, consumed, finished] = audits.as_slice() else {
+            panic!("expected three enumeration audits, got {}", audits.len());
+        };
+        let request: Uuid = finished.get(0);
+        assert!(!request.is_nil());
+        for (row, action) in [
+            (reserved, "MCP_QUOTA_RESERVED"),
+            (consumed, "MCP_QUOTA_CONSUMED"),
+            (finished, "MCP_REQUEST_FINISHED"),
+        ] {
+            assert_eq!(row.get::<_, Uuid>(0), request);
+            assert_eq!(row.get::<_, Uuid>(1), credential.api_key_id);
+            assert_eq!(
+                (row.get::<_, &str>(2), row.get::<_, &str>(3)),
+                (action, "OK")
+            );
+        }
+        let counts = handle.admin.query_one(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE j.operation='memory.enumerate' AND j.operation_id=$2
+                      AND j.principal_id=$3 AND j.authorization_epoch=$4 AND j.charge_class='ORDINARY'
+                      AND l.plan_version_id=$5 AND l.granted_slots=1 AND j.slot=0),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+               FROM ops.usage_journal j JOIN control.quota_leases l
+                 USING (tenant_id,lease_id,window_start)
+              WHERE j.tenant_id=$1",
+            &[&tenant, &request, &credential.api_key_id, &epoch, &plan],
+        ).expect("enumeration journal and legacy reservations");
+        let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+        assert_eq!(
+            actual,
+            (1, 1, 0),
+            "memory.enumerate: total journal, matching lease charge, legacy reservations"
+        );
+        for audit in [reserved, consumed] {
+            assert_eq!(audit.get::<_, Option<String>>(4), Some(plan.to_string()));
+        }
+        assert_eq!(read_window_counts(&mut handle), (1, 0));
+    });
+}
+
+#[test]
 fn native_mcp_context_records_final_metric_only_after_quota_settlement() {
     assert_local_read_final_metric_after_settlement(
         "context",
