@@ -653,6 +653,93 @@ fn verified_receipt_requires_the_first_manifest_binding() {
     assert_eq!(count(&mut db, "ops.backup_receipts"), 1);
 }
 
+#[test]
+fn knowledge_verified_cannot_reuse_a_physical_manifest() {
+    let Some(mut db) = throwaway::db(
+        "knowledge_verified_cannot_reuse_a_physical_manifest",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(db.client())
+        .expect("synthetic receipt database");
+    let version: i32 = db
+        .client()
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version / 10000, 19);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // dep: PostgreSQL(role_maintenance) — bind and append through the receipt adapters
+    let port = runtime
+        .block_on(MaintenanceDbPool::connect(&db.maintenance_dsn))
+        .unwrap();
+    let label = "20261214-120000F";
+    let digest = vec![3; 32];
+    let now = time::OffsetDateTime::now_utc();
+    let mut receipt = BackupReceipt {
+        kind: BackupReceiptKind::Full,
+        backup_label: Some(label.to_owned()),
+        backup_started_at: Some(now),
+        backup_stopped_at: Some(now),
+        manifest_sha256: Some(digest.clone()),
+        verify_exit: Some(0),
+        verified_manifest_sha256: Some(digest.clone()),
+        ..Default::default()
+    };
+    let id = runtime.block_on(async {
+        assert_eq!(port.first_verified_manifest(label).await.unwrap(), None);
+        port.bind_backup_set(label, &digest).await.unwrap();
+        record_receipt(&port, &receipt)
+            .await
+            .expect("physical VERIFIED")
+    });
+    let physical = |db: &mut throwaway::Db| {
+        let row = db
+            .client()
+            .query_one(
+                "SELECT to_jsonb(s), to_jsonb(r) FROM ops.backup_sets s \
+                 JOIN ops.backup_receipts r USING (backup_label) \
+                 WHERE s.backup_label = $1 AND s.manifest_sha256 = $2 AND r.receipt_id = $3 \
+                   AND r.backup_type = 'full' AND r.outcome = 'VERIFIED' \
+                   AND r.manifest_sha256 = $2 AND r.verified_manifest_sha256 = $2",
+                &[&label, &digest, &id],
+            )
+            .expect("first manifest and original physical VERIFIED receipt");
+        (row.get::<_, Value>(0), row.get::<_, Value>(1))
+    };
+    let before = physical(&mut db);
+
+    receipt.kind = BackupReceiptKind::Knowledge;
+    assert_eq!(receipt.kind.as_str(), "knowledge");
+    let error = runtime
+        .block_on(record_receipt(&port, &receipt))
+        .expect_err("#324: knowledge VERIFIED accepted the full backup's label and first manifest");
+    let pg = error.as_database_error().expect("PostgreSQL rejection");
+    assert!(
+        matches!(pg.code().as_deref(), Some("23503" | "23514")),
+        "{pg}"
+    );
+    let constraint = pg.constraint().expect("named kind consistency constraint");
+    assert!(
+        !matches!(
+            constraint,
+            "backup_receipts_verified_set_fk"
+                | "backup_receipts_backup_type_check"
+                | "backup_receipts_shape"
+                | "backup_receipts_verified_derived"
+        ),
+        "unrelated constraint {constraint}: {pg}"
+    );
+    assert_eq!(physical(&mut db), before);
+    assert_eq!(count(&mut db, "ops.backup_sets"), 1);
+    assert_eq!(count(&mut db, "ops.backup_receipts"), 1);
+}
+
 /// T-J3: a byte flipped in a bundle of a verified set makes `backup verify` FAILED (exit 1). SP-1: pgBackRest's
 /// `verify --set` exits 0 even then and reports `status: error`, so the arm must read the report. Fault: treat the
 /// reported invalid status as a warning → VERIFIED → red.
