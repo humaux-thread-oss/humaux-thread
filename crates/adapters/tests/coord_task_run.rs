@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use humaux_adapters::coord_repo::{self, VerifiedTaskRun};
 use humaux_adapters::postgres::{PoolSettings, RuntimeDbPool};
 use humaux_adapters::retrieve;
-use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
+use humaux_domain::coordination::{FencingToken, TaskKind, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TaskId, TenantId, WorkspaceId};
@@ -411,6 +411,80 @@ fn g_t04a_3_non_owner_rejected() {
         verify(&h, &a, id, token).expect("owner verifies");
         fail(&h, &a, id, token).expect("owner fails the run");
         assert_eq!(task_state(&mut h, task), "FAILED");
+    });
+}
+
+/// G-M18-24 (kind only): compare the deployed CHECK before exercising the submit path.
+#[test]
+fn g_m18_24_task_kind_matches_db() {
+    run_db_fixture::<CoordFixture, _>("g_m18_24_task_kind_matches_db", |mut h| {
+        let def: String = h
+            .admin
+            .query_one(
+                "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum] \
+                 WHERE c.conrelid = 'coord.tasks'::regclass AND c.conname = 'tasks_kind_check' \
+                   AND c.contype = 'c' AND c.convalidated AND a.attname = 'kind' AND a.attnotnull",
+                &[],
+            )
+            .expect("validated tasks_kind_check on coord.tasks.kind NOT NULL")
+            .get(0);
+        let db: BTreeSet<_> = def.split('\'').skip(1).step_by(2).collect();
+        let rust: BTreeSet<_> = TaskKind::ALL.into_iter().map(TaskKind::as_db_str).collect();
+        assert_eq!(
+            db, rust,
+            "G-M18-24 tasks_kind_check vs TaskKind::ALL: {def}"
+        );
+        assert_eq!(rust.len(), TaskKind::ALL.len(), "distinct kind labels");
+        assert_eq!(rust, BTreeSet::from(["WORK", "GROUP", "MILESTONE"]));
+
+        let task = submit(&h, &scope(&h));
+        let submitted: String = h
+            .admin
+            .query_one(
+                "SELECT kind FROM coord.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .expect("submitted task")
+            .get(0);
+        assert_eq!(submitted, "WORK");
+        for (kind, label) in [
+            (TaskKind::Work, "WORK"),
+            (TaskKind::Group, "GROUP"),
+            (TaskKind::Milestone, "MILESTONE"),
+        ] {
+            let stored: String = h
+                .admin
+                .query_one(
+                    "UPDATE coord.tasks SET kind = $2 WHERE task_id = $1 RETURNING kind",
+                    &[&task.0, &kind.as_db_str()],
+                )
+                .expect("valid task kind")
+                .get(0);
+            assert_eq!(stored, label);
+            assert_eq!(TaskKind::from_db_str(&stored), Some(kind));
+        }
+        let default: String = h
+            .admin
+            .query_one(
+                "UPDATE coord.tasks SET kind = DEFAULT WHERE task_id = $1 RETURNING kind",
+                &[&task.0],
+            )
+            .expect("task kind default")
+            .get(0);
+        assert_eq!(default, "WORK");
+        assert_eq!(TaskKind::from_db_str("work"), None);
+        let error = h
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET kind = 'work' WHERE task_id = $1",
+                &[&task.0],
+            )
+            .expect_err("lowercase kind");
+        assert_eq!(
+            error.as_db_error().and_then(|e| e.constraint()),
+            Some("tasks_kind_check")
+        );
     });
 }
 
