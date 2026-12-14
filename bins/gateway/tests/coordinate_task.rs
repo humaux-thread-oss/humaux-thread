@@ -738,6 +738,7 @@ fn g_t04b_2_stale_token_on_the_wire_is_refused_and_the_new_one_completes() {
             "g2 finished",
         );
         assert_eq!(structured(&done)["state"], "COMPLETED", "{}", done.1);
+        assert_eq!(structured(&done)["task_id"], json!(task));
         assert_eq!(task_state(&mut handle, task), "COMPLETED");
         assert_eq!(
             run_outcome(&mut handle, second.run),
@@ -798,6 +799,7 @@ fn g_t04b_3_run_that_is_not_of_the_named_task_is_not_found() {
             "g3 broke",
         );
         assert_eq!(structured(&failed)["state"], "FAILED", "{}", failed.1);
+        assert_eq!(structured(&failed)["task_id"], json!(task_b));
         assert_eq!(task_state(&mut handle, task_b), "FAILED");
         assert_eq!(
             run_outcome(&mut handle, run_b.run),

@@ -4663,14 +4663,17 @@ provider_request_id
 的输出 token 通常主导成本，只有两维都落库，`compute_cost` 才能在价格行出现的那天把这行算成钱
 而不需要改代码。
 
-**Provider cache accounting（ADR-0081 D-A；`provider_cache_read_tokens` / `provider_cache_write_tokens` 是计划列，随 T-RET-1a 落地，迁移 0257）。** The two columns record what the provider reported about its own prompt cache on an LLM call; an embedding or rerank row leaves both NULL. **NULL means "the provider did not report", never 0.** `input_tokens` stays the **total** prompt tokens, so the four categories never overlap:
+**Provider cache accounting（ADR-0081 D-A；`provider_cache_read_tokens` / `provider_cache_write_tokens` 是计划列，随 T-RET-1a 落地，迁移 0257）。** The two columns record what the provider reported about its own prompt cache on an LLM call. Embedding and rerank rows leave both NULL. **NULL means "the provider did not report", never 0.** `input_tokens` is the **total** prompt count.
+
+For LLM calls, set `no_separate_write` from the protocol definition. It is true only for protocols without a separate cache-write category, including the wired OpenAI-compatible protocol. In that case the calculation deducts zero and the ledger keeps `cache_write` NULL. A missing read count or an unreported write count for a protocol that tracks writes leaves `new_input` NULL. The four categories are disjoint whenever the necessary counts are known.
 
 ```text
-new_input   = input_tokens - provider_cache_read_tokens - coalesce(provider_cache_write_tokens, 0)   (write NULL is left out; read NULL makes new_input unknown, i.e. NULL)
 cache_write = provider_cache_write_tokens
 cache_read  = provider_cache_read_tokens
+write_term  = CASE WHEN no_separate_write THEN 0 ELSE cache_write END
+new_input   = input_tokens - cache_read - write_term
 output      = output_tokens
-new_input + coalesce(cache_write, 0) + cache_read == input_tokens   (when cache_read is reported)
+new_input + write_term + cache_read == input_tokens   (only when all terms are known)
 ```
 
 No cache count without `input_tokens`, and `coalesce(provider_cache_read_tokens, 0) <= input_tokens - coalesce(provider_cache_write_tokens, 0)` (table CHECK, migration 0257). A provider count that would break this (a read above the total, or a read with no total) is recorded as not reported (NULL), never clamped and never 0.
@@ -6890,6 +6893,11 @@ ProjectConstraint 必须出现在 Context
 
 
 # 26. Memory Graph
+
+拟议修订（Proposed，M28-1）：[ADR-0144](../adr/0144-knowledge-graph-storage.md) 记录 PostgreSQL 存储与 §26 替代方案，
+[ADR-0145](../adr/0145-graph-identity-and-temporal-relations.md) 记录身份与时态关系，
+[ADR-0146](../adr/0146-online-graph-expansion.md) 记录在线扩展，
+[ADR-0147](../adr/0147-offline-graph-analysis.md) 记录离线分析。现行条款与启用门禁继续有效。
 
 Memory/Evidence 是事实 authority；Memory Graph 是存放在 PostgreSQL 的**可重建 Association Projection**，不是第二套事实真源。
 

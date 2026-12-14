@@ -1,6 +1,6 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.partition_registry, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, ops.usage_journal, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.partition_registry, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, ops.usage_journal, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages, private.observations, private.processing_runs, projection.memory_vectors]
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.messages, private.observations, private.processing_runs]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
@@ -116,6 +116,32 @@ fi
 cat "$root/drift-out"
 grep -q 'scratch counts differ from exported snapshot' "$root/drift-out"
 assert_previous
+echo 'G-M23-6 separate snapshot rejected'
+# G-M23-2/4: a filtered dump or a changed data-table set must leave the prior export intact.
+mkdir "$root/scope"
+cat > "$root/scope/pg_dump" <<SH
+#!/bin/bash
+set -e
+mapfile -t extra < "$root/scope/args"
+exec "$real_dump" "\$@" "\${extra[@]}"
+SH
+chmod +x "$root/scope/pg_dump"
+refuse_dump() {
+    local reason="$1"
+    shift
+    printf '%s\n' "$@" > "$root/scope/args"
+    if PATH="$root/scope:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/scope/out" 2>&1; then
+        echo "unexpectedly accepted dump with $*" >&2
+        exit 1
+    fi
+    cat "$root/scope/out"
+    grep -Fq "$reason" "$root/scope/out"
+    assert_previous
+}
+refuse_dump 'dump TOC differs from catalog data relations' --table=projection.memory_vectors
+refuse_dump 'dump TOC differs from catalog data relations' --exclude-table=private.memory_evidence
+refuse_dump 'scratch counts differ from exported snapshot' --role=pg_read_all_data --enable-row-security
+echo 'G-M23-2 RLS-filtered dump rejected'
 real_restore=$(command -v pg_restore)
 mkdir "$root/truncate"
 cat > "$root/truncate/pg_restore" <<SH
@@ -189,6 +215,155 @@ fi
 cat "$root/orphan-out"
 grep -q 'scratch orphan violates messages_conversation_id_fkey' "$root/orphan-out"
 assert_previous
+echo 'G-M23-3b R42 count-preserving message orphan rejected'
+
+# G-M23-4: retain the table and let the real snapshot count and hash its empty data.
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
+INSERT INTO control.private_reasoning_domains(tenant_id,name) VALUES (:'tenant','provenance')
+RETURNING reasoning_domain_id AS domain \gset
+INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,
+    origin_class,visibility_class,reasoning_domain_id)
+VALUES (:'tenant','EVENT',sha256('{}'::bytea),'INTERNAL','DirectUserInput','TENANT_SHARED',:'domain')
+RETURNING evidence_id AS evidence \gset
+INSERT INTO private.events(event_id,event_kind,payload) VALUES (:'evidence','MANUAL_NOTE','{}');
+INSERT INTO private.memory_records(tenant_id,memory_type,content,visibility_class,
+    authority_class,confidence,status,asserted_at,epistemic_status)
+VALUES (:'tenant','NOTE','{"title":"synthetic provenance"}','TENANT_SHARED',
+    'PrivateKnowledge',0.9,'active',now(),'SOURCE_REPORTED')
+RETURNING memory_id AS memory \gset
+INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+VALUES (:'memory',:'evidence','PRIMARY','SNAPSHOT');
+COMMIT;
+SQL
+export_seed() {
+    /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output"
+}
+provenance_counts() {
+    psql -XAtv ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM private.memory_records),
+        (SELECT count(*) FROM private.evidence_objects), (SELECT count(*) FROM private.memory_evidence)"
+}
+test "$(provenance_counts)" = '1|1|1'
+export_seed > "$root/provenance-complete"
+grep -Fq '"outcome":"SCRATCH_CHECKED"' "$root/provenance-complete"
+cat "$root/provenance-complete"
+echo 'G-M23-4 complete seed: scratch checked (1|1|1)'
+manifests=$(find "$root/output" -name manifest.json | sort)
+assert_previous
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY private.memory_evidence TO STDOUT' > "$root/complete-link"
+psql -Xqv ON_ERROR_STOP=1 -c 'DELETE FROM private.memory_evidence'
+test "$(provenance_counts)" = '1|1|0'
+echo 'G-M23-4 missing-link seed: 1|1|0'
+rc=0
+export_seed > "$root/provenance-missing" 2>&1 || rc=$?
+cat "$root/provenance-missing"
+readlink -z "$root/output/current" > "$root/current-pointer"
+cmp "$root/expected-pointer" "$root/current-pointer"
+cmp "$root/expected-marker" "$root/output/current/VERIFIED"
+test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
+echo 'G-M23-4 old current and sole VERIFIED marker unchanged'
+if [ "$rc" -eq 0 ]; then
+    echo 'G-M23-4 provenance assertion: scratch accepted a Memory with no private.memory_evidence link' >&2
+    exit 1
+fi
+if ! grep -Fq 'no private.memory_evidence link' "$root/provenance-missing"; then
+    echo 'G-M23-4 provenance assertion: scratch failed without a provenance diagnostic' >&2
+    exit 1
+fi
+assert_previous
+echo 'G-M23-4 rejected candidate left no new manifest'
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY private.memory_evidence FROM STDIN' < "$root/complete-link"
+test "$(provenance_counts)" = '1|1|1'
+
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+WITH domains AS (
+    INSERT INTO control.private_reasoning_domains(tenant_id, name)
+    SELECT tenant_id, 'issue-8' FROM control.tenants WHERE name IN ('synthetic-a', 'synthetic-b')
+    RETURNING tenant_id, reasoning_domain_id
+), sources AS (
+    INSERT INTO private.evidence_objects(tenant_id, evidence_kind, payload_sha256, data_class,
+        origin_class, visibility_class, reasoning_domain_id)
+    SELECT tenant_id, 'EVENT', sha256(tenant_id::text::bytea), 'INTERNAL',
+        'DirectUserInput', 'TENANT_SHARED', reasoning_domain_id
+    FROM domains RETURNING tenant_id, evidence_id, payload_sha256
+), runs AS (
+    INSERT INTO private.processing_runs(tenant_id, evidence_id, processor_kind,
+        processor_version, model_provider, model_id, model_revision, prompt_version, prompt_hash,
+        parser_version, evidence_payload_sha256, source_hash, context_snapshot_seq, output_digest)
+    SELECT tenant_id, evidence_id, 'distill', '1', 'synthetic', 'synthetic', '1', '1', 'issue-8',
+        '1', ARRAY[payload_sha256], sha256(evidence_id::text::bytea), 71,
+        sha256(('output-' || evidence_id::text)::bytea)
+    FROM sources RETURNING tenant_id, evidence_id, processing_run_id
+)
+INSERT INTO private.observations(tenant_id, evidence_id, processing_run_id, processor, model, content)
+SELECT tenant_id, evidence_id, processing_run_id, 'distill', 'synthetic',
+       jsonb_build_object('fixture','issue-8','tenant',tenant_id)
+FROM runs;
+SQL
+cat > "$root/issue8.sql" <<'SQL'
+SET TIME ZONE 'UTC';
+SELECT t.name, to_jsonb(e), to_jsonb(p), to_jsonb(o)
+FROM private.observations o
+JOIN private.processing_runs p USING (processing_run_id, tenant_id, evidence_id)
+JOIN private.evidence_objects e USING (tenant_id, evidence_id)
+JOIN control.tenants t USING (tenant_id)
+WHERE o.content->>'fixture' = 'issue-8' AND p.evidence_payload_sha256 = ARRAY[e.payload_sha256]
+ORDER BY t.name;
+SQL
+psql -XqAtv ON_ERROR_STOP=1 -f "$root/issue8.sql" > "$root/issue8-source"
+test "$(wc -l < "$root/issue8-source")" -eq 2
+test "$(cut -d'|' -f1 "$root/issue8-source")" = $'synthetic-a\nsynthetic-b'
+mkdir "$root/issue8"
+cat > "$root/issue8/pg_restore" <<SH
+#!/bin/bash
+set -e
+"$real_restore" "\$@"
+case " \$* " in
+    *" --data-only "*)
+        test "\$PGDATABASE" = humaux_thread_ci_candidate
+        psql -XqAtv ON_ERROR_STOP=1 -f "$root/issue8.sql" > "$root/issue8-scratch"
+        cmp -s "$root/issue8-source" "$root/issue8-scratch"
+        if [ -f "$root/issue8-replace-parent" ]; then
+            psql -XqAtv ON_ERROR_STOP=1 > "$root/issue8-mutation" <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE private.processing_runs SET processing_run_id = 'dddddddd-0000-4000-8000-000000000002'
+WHERE processing_run_id = (SELECT processing_run_id FROM private.processing_runs ORDER BY processing_run_id LIMIT 1);
+COMMIT;
+SELECT (SELECT count(*) FROM private.processing_runs),
+       (SELECT count(*) FROM private.observations),
+       (SELECT count(*) FROM private.observations o
+        WHERE NOT EXISTS (SELECT FROM private.processing_runs p
+                          WHERE p.processing_run_id = o.processing_run_id));
+SQL
+            grep -qxF '2|2|1' "$root/issue8-mutation"
+        fi
+        ;;
+esac
+SH
+chmod +x "$root/issue8/pg_restore"
+PATH="$root/issue8:$PATH" export_seed > "$root/issue8-result"
+grep -Fq '"outcome":"SCRATCH_CHECKED"' "$root/issue8-result"
+test "$(wc -l < "$root/issue8-scratch")" -eq 2
+echo 'G-M23-3b #8 SCRATCH_CHECKED matching Evidence, Processing Run and Observation for both tenants'
+manifests=$(find "$root/output" -name manifest.json | sort)
+test "$(find "$root/output" -name manifest.json | wc -l)" -eq 4
+assert_previous
+find "$root/output" -name manifest.json -exec sha256sum {} + > "$root/issue8-manifests"
+touch "$root/issue8-replace-parent"
+rc=0
+PATH="$root/issue8:$PATH" export_seed > "$root/issue8-orphan-out" 2>&1 || rc=$?
+grep -qxF '2|2|1' "$root/issue8-mutation"
+echo 'G-M23-3b #8 parents=2 observations=2 orphans=1 before audit'
+if [ "$rc" -eq 0 ]; then
+    echo 'G-M23-3b #8 missing processing_runs parent accepted' >&2
+    exit 1
+fi
+grep -Fx 'humaux-maintenance: scratch orphan violates observations_processing_run_id_fkey' "$root/issue8-orphan-out"
+assert_previous
+sha256sum --check --status "$root/issue8-manifests"
+echo 'G-M23-3b #8 missing parent rejected, old current, VERIFIED and manifests unchanged'
 psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01a IS NULL"
 if /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/guard-out" 2>&1; then
     exit 1
@@ -1650,12 +1825,19 @@ fn exports_consistent_knowledge_without_publishing() {
         ])
         .output()
         .expect("Docker required for isolated PG19 validation");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "isolated export failed\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "isolated export failed\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
+    for line in stdout.lines().filter(|line| {
+        line.starts_with("G-M23-")
+            || line.starts_with("humaux-maintenance: scratch ")
+            || *line == "humaux-maintenance: dump TOC differs from catalog data relations"
+    }) {
+        println!("{line}");
+    }
 }
 
 const IDENTITY_CUTOVER: &str = r#"

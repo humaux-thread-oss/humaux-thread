@@ -47,3 +47,38 @@ tests:
       - expr: capacity:additional_users
         eval_time: 6m
         exp_samples: []
+  - name: Old issue 222 PSI headroom limits the CPU estimate at real scrape labels
+    interval: 1m
+    input_series:
+      - series: 'host_cpu_busy_ratio{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
+        values: '0.50+0x7'
+      - series: 'host_pressure_ratio{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve",resource="cpu",kind="some"}'
+        values: '0.19+0x7'
+      - series: 'tenants_active_7d{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
+        values: '40+0x7'
+    promql_expr_test:
+      - expr: capacity:additional_users
+        eval_time: 6m
+        exp_samples:
+          - labels: capacity:additional_users
+            value: 2.105263157894739
+
+  - name: Old issue 222 high CPU with no same-instance PSI stays silent
+    interval: 1m
+    input_series:
+      - series: 'host_cpu_busy_ratio{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
+        values: '0.90+0x7'
+      - series: 'host_cpu_busy_ratio{instance="127.0.0.2:19107",job="humaux-maintenance",mode="health-serve"}'
+        values: '0.80+0x7'
+      - series: 'host_pressure_ratio{instance="127.0.0.2:19107",job="humaux-maintenance",mode="health-serve",resource="cpu",kind="some"}'
+        values: '0.25+0x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CapacityCpuBusyCritical
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CapacityCpuBusyCritical
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CapacityCpuBusyCritical
+        exp_alerts: []

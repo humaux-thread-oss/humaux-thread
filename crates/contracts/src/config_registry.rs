@@ -141,6 +141,93 @@ pub fn effective_config_fingerprint(effective: &BTreeMap<String, String>) -> Str
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+const GRAPH_MAX_SEEDS: (&str, u32) = ("graph.online.max_seeds", 12);
+const GRAPH_MAX_DEPTH: (&str, u32) = ("graph.online.max_depth", 4);
+const GRAPH_MAX_NEIGHBORS: (&str, u32) = ("graph.online.max_neighbors_per_expansion", 16);
+const GRAPH_MAX_NODES: (&str, u32) = ("graph.online.max_output_nodes", 256);
+const GRAPH_MAX_STATES: (&str, u32) = ("graph.online.max_states", 512);
+const GRAPH_MAX_EDGES: (&str, u32) = ("graph.online.max_candidate_edges", 768);
+const GRAPH_WALL_MS: (&str, u32) = ("graph.online.wall_budget_ms", 75);
+const GRAPH_MAX_ACTIVE_QUERIES: (&str, u32) = ("graph.online.max_active_queries", 4);
+const GRAPH_SHADOW_RATE: &str = "graph.online.shadow_sample_rate";
+
+/// M28 D8 and §78.1. Shadow starts at zero pending E-M28-1.
+pub fn graph_expansion_config_registry() -> Vec<ConfigEntry> {
+    [
+        GRAPH_MAX_SEEDS,
+        GRAPH_MAX_DEPTH,
+        GRAPH_MAX_NEIGHBORS,
+        GRAPH_MAX_NODES,
+        GRAPH_MAX_STATES,
+        GRAPH_MAX_EDGES,
+        GRAPH_WALL_MS,
+        GRAPH_MAX_ACTIVE_QUERIES,
+    ]
+    .into_iter()
+    .map(|(name, cap)| (name, "u32", cap.to_string()))
+    .chain([(GRAPH_SHADOW_RATE, "f64", "0".to_owned())])
+    .map(|(name, type_name, default)| ConfigEntry {
+        name: name.to_owned(),
+        type_name: type_name.to_owned(),
+        default: Some(default),
+        scope: "process".to_owned(),
+        secret: false,
+        reloadability: "static".to_owned(),
+        owner_module: "M28".to_owned(),
+    })
+    .collect()
+}
+
+/// D8 settings. The sampling rate is a fraction of eligible requests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphExpansionConfig {
+    pub max_seeds: u32,
+    pub max_depth: u32,
+    pub max_neighbors_per_expansion: u32,
+    pub max_output_nodes: u32,
+    pub max_states: u32,
+    pub max_candidate_edges: u32,
+    pub wall_budget_ms: u32,
+    pub max_active_queries: u32,
+    pub shadow_sample_rate: f64,
+}
+
+impl GraphExpansionConfig {
+    pub fn resolve(raw: &BTreeMap<String, String>) -> Result<Self, ConfigResolveError> {
+        let registry = graph_expansion_config_registry();
+        let effective = resolve_effective_config(&registry, raw)?;
+        let budget = |(key, cap): (&str, u32)| {
+            effective[key]
+                .parse::<u32>()
+                .ok()
+                .filter(|value| (1..=cap).contains(value))
+                .ok_or_else(|| ConfigResolveError {
+                    entry_name: key.to_owned(),
+                    reason: format!("must be in 1..={cap}"),
+                })
+        };
+        let shadow_sample_rate = effective[GRAPH_SHADOW_RATE]
+            .parse::<f64>()
+            .ok()
+            .filter(|value| (0.0..=1.0).contains(value))
+            .ok_or_else(|| ConfigResolveError {
+                entry_name: GRAPH_SHADOW_RATE.to_owned(),
+                reason: "must be a fraction in 0..=1".to_owned(),
+            })?;
+        Ok(Self {
+            max_seeds: budget(GRAPH_MAX_SEEDS)?,
+            max_depth: budget(GRAPH_MAX_DEPTH)?,
+            max_neighbors_per_expansion: budget(GRAPH_MAX_NEIGHBORS)?,
+            max_output_nodes: budget(GRAPH_MAX_NODES)?,
+            max_states: budget(GRAPH_MAX_STATES)?,
+            max_candidate_edges: budget(GRAPH_MAX_EDGES)?,
+            wall_budget_ms: budget(GRAPH_WALL_MS)?,
+            max_active_queries: budget(GRAPH_MAX_ACTIVE_QUERIES)?,
+            shadow_sample_rate,
+        })
+    }
+}
+
 // ============================================================================
 // Qdrant collection knobs (§17.7, §78.1) — the typed half of `adapters::qdrant::CollectionSpec`
 // ============================================================================
