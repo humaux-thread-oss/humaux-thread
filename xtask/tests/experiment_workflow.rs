@@ -201,3 +201,51 @@ fn a_value_outside_the_choice_list_exits_2() {
         );
     }
 }
+
+const SETUP: &str = include_str!("../../.github/actions/setup/action.yml");
+
+#[test]
+fn experiment_uses_setup_without_database_provisioning() {
+    let setup = "      - uses: ./.github/actions/setup";
+    assert_eq!(WORKFLOW.lines().filter(|line| *line == setup).count(), 1);
+    assert!(WORKFLOW.contains(&format!(
+        "{setup}\n        with:\n          provision_db: \"false\"\n"
+    )));
+
+    let steps: Vec<_> = SETUP.split("\n    - ").skip(1).collect();
+    assert_eq!(steps.len(), 4);
+    for (step, tool) in steps[..3].iter().zip([
+        "rustup toolchain install",
+        "uses: Swatinem/rust-cache@",
+        "HUMAUX_TEST_GITLEAKS_BIN=",
+    ]) {
+        assert!(step.contains(tool), "missing setup tool: {tool}");
+        assert!(!step.contains("\n      if:"), "conditional tool: {tool}");
+    }
+    let db = steps[3];
+    assert!(db.contains("\n      if: ${{ inputs.provision_db != 'false' }}\n"));
+    for command in [
+        "rotate --create-missing",
+        "cargo xtask migrate",
+        "rotate --role role_admin",
+    ] {
+        assert_eq!(
+            SETUP.lines().filter(|line| line.trim() == command).count(),
+            1
+        );
+        assert!(db.lines().any(|line| line.trim() == command), "{command}");
+    }
+}
+
+#[test]
+fn setup_provisions_the_database_by_default() {
+    let input = SETUP
+        .split_once("\n  provision_db:\n")
+        .expect("setup must declare provision_db")
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("    "))
+        .collect::<Vec<_>>();
+    assert!(input.contains(&"    required: false"));
+    assert!(input.contains(&"    default: \"true\""));
+}
