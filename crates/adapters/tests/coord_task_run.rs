@@ -592,6 +592,62 @@ fn wait_blocked_by(admin: &mut Client, pid: i32, minimum: i64, timeout: Duration
 }
 
 #[test]
+fn legacy_blocked_stops_queued_claims() {
+    run_db_fixture::<CoordFixture, _>("legacy_blocked_stops_queued_claims", |mut h| {
+        let a = scope(&h);
+        let b = scope(&h);
+        let task = submit(&h, &a);
+        let (rt, raw, gateway) = (&h.rt, &h.raw, &h.gateway);
+        std::thread::scope(|s| {
+            let mut gate = rt.block_on(begin_scoped(raw, &a));
+            let pid: i32 = rt
+                .block_on(
+                    sqlx::query_scalar(
+                        "UPDATE coord.tasks SET state = 'BLOCKED' \
+                         WHERE task_id = $1 AND state = 'SUBMITTED' RETURNING pg_backend_pid()",
+                    )
+                    .bind(task.0)
+                    .fetch_one(&mut *gate),
+                )
+                .expect("seed legacy row under lock");
+            let first = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &a, task, TTL)));
+            let second = s.spawn(|| rt.block_on(coord_repo::claim(gateway, &b, task, TTL)));
+            wait_blocked_by(&mut h.admin, pid, 2, Duration::from_secs(15));
+            rt.block_on(gate.commit()).expect("publish BLOCKED");
+            assert_eq!(
+                first.join().expect("first claimant"),
+                Err(ErrorCode::Conflict)
+            );
+            assert_eq!(
+                second.join().expect("second claimant"),
+                Err(ErrorCode::Conflict)
+            );
+        });
+
+        let hidden = scope_in(h.tenant_id, WorkspaceId::new().0);
+        let foreign = scope_in(TenantId::new().0, WorkspaceId::new().0);
+        for caller in [&hidden, &foreign] {
+            assert_eq!(claim(&h, caller, task), Err(ErrorCode::NotFound));
+        }
+        let row = h.admin.query_one(
+            "SELECT state, fencing_seq, (SELECT count(*) FROM coord.task_runs WHERE task_id = $1) \
+             FROM coord.tasks WHERE task_id = $1",
+            &[&task.0],
+        ).expect("legacy task");
+        assert_eq!(row.get::<_, String>(0), "BLOCKED");
+        assert_eq!(row.get::<_, i64>(1), 0);
+        assert_eq!(row.get::<_, i64>(2), 0);
+
+        let ready = submit(&h, &a);
+        let run = claim(&h, &b, ready).expect("ordinary submitted task");
+        assert_eq!(run.fencing_token, FencingToken(1));
+        complete(&h, &b, run.task_run_id, run.fencing_token).expect("close control");
+        assert_eq!(task_state(&mut h, ready), "COMPLETED");
+        assert_eq!(claim(&h, &a, ready), Err(ErrorCode::Conflict));
+    });
+}
+
+#[test]
 fn g04_concurrent_claim_grants_one_fence() {
     run_db_fixture::<CoordFixture, _>("g04_concurrent_claim_grants_one_fence", |mut h| {
         let a = scope(&h);
