@@ -257,6 +257,71 @@ FOR EACH ROW WHEN (NEW.resource_type = 'MCP_OPERATION' AND NEW.resource_id IN ('
   AND NEW.action IN ('MCP_QUOTA_CONSUMED','MCP_QUOTA_RELEASED') AND NEW.metadata ? 'plan')
 EXECUTE FUNCTION control.guard_memory_get_terminal_audit();
 
+CREATE OR REPLACE FUNCTION control.spend_quota_lease(
+  p_tenant uuid, p_lease uuid, p_boot uuid, p_fence bigint, p_window timestamptz,
+  p_slot integer, p_operation_id uuid, p_operation text, p_principal uuid, p_epoch bigint,
+  p_fingerprint text
+) RETURNS TABLE(event_id uuid, inserted boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  v_lease control.quota_leases;
+  v_existing ops.usage_journal;
+  v_operation_lock bigint;
+  v_slot_lock bigint;
+  v_now timestamptz;
+BEGIN
+  PERFORM control.assert_quota_lease_scope(p_tenant);
+  IF p_lease IS NULL OR p_boot IS NULL OR p_fence IS NULL OR p_fence <= 0
+     OR p_window IS NULL OR NOT isfinite(p_window) OR p_slot IS NULL OR p_slot < 0
+     OR p_operation_id IS NULL OR p_operation_id = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_principal IS NULL OR p_principal = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_epoch IS NULL OR p_epoch < 0
+     OR p_operation IS NULL OR p_operation !~ '^[a-z][a-z0-9_.]{0,95}$'
+     OR p_fingerprint IS NULL OR p_fingerprint !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'invalid quota lease spend' USING ERRCODE = '22023';
+  END IF;
+  -- §72.2.1: take the same request lock as read admission before either spend lock.
+  PERFORM control.lock_memory_get_request(p_tenant,p_operation_id);
+  -- PG partition uniqueness includes occurred_at. Serialize logical keys across partitions
+  -- before inspecting the journal, including a retry whose replacement lease crosses midnight.
+  v_operation_lock := hashtextextended('quota-lease-op:' || p_tenant || ':' || p_operation_id, 0);
+  v_slot_lock := hashtextextended('quota-lease-slot:' || p_lease || ':' || p_slot, 0);
+  PERFORM pg_advisory_xact_lock(least(v_operation_lock, v_slot_lock));
+  PERFORM pg_advisory_xact_lock(greatest(v_operation_lock, v_slot_lock));
+  SELECT * INTO v_existing FROM ops.usage_journal
+    WHERE tenant_id=p_tenant AND operation_id=p_operation_id;
+  IF FOUND THEN
+    IF (v_existing.principal_id, v_existing.operation, v_existing.request_fingerprint)
+       IS DISTINCT FROM (p_principal, p_operation, p_fingerprint) THEN
+      RAISE EXCEPTION 'quota operation identity mismatch' USING ERRCODE = '23505';
+    END IF;
+    RETURN QUERY SELECT v_existing.event_id, false;
+    RETURN;
+  END IF;
+
+  SELECT * INTO v_lease FROM control.quota_leases
+    WHERE tenant_id=p_tenant AND lease_id=p_lease FOR SHARE;
+  v_now := clock_timestamp();
+  IF NOT FOUND OR v_lease.kind <> 'PERIOD' OR v_lease.state <> 'ACTIVE' OR v_lease.gateway_boot_id <> p_boot
+     OR v_lease.fence_generation <> p_fence OR v_lease.window_start <> p_window
+     OR v_now < v_lease.window_start OR v_now >= v_lease.expires_at
+     OR p_slot >= v_lease.granted_slots THEN
+    RAISE EXCEPTION 'invalid or closed quota lease slot' USING ERRCODE = '40001';
+  END IF;
+  IF EXISTS (SELECT FROM ops.usage_journal WHERE lease_id=p_lease AND slot=p_slot) THEN
+    RAISE EXCEPTION 'quota lease slot already spent' USING ERRCODE = '23505';
+  END IF;
+  INSERT INTO ops.usage_journal AS j
+    (tenant_id, lease_id, window_start, slot, operation_id, operation, charge_class,
+     principal_id, authorization_epoch, request_fingerprint, occurred_at)
+    VALUES (p_tenant,p_lease,p_window,p_slot,p_operation_id,p_operation,'ORDINARY',
+            p_principal,p_epoch,p_fingerprint,v_now)
+    RETURNING j.event_id INTO event_id;
+  inserted := true;
+  RETURN NEXT;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION control.require_memory_get_lease_hold() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
@@ -272,6 +337,10 @@ BEGIN
            AND h.state = 'HELD' AND h.terminal_audit_id IS NOT NULL) THEN
       RAISE EXCEPTION 'memory read spend requires the matching held slot' USING ERRCODE = '40001';
     END IF;
+  ELSIF EXISTS (SELECT FROM control.memory_get_lease_slots h
+       WHERE (h.tenant_id,h.request_id) = (NEW.tenant_id,NEW.operation_id))
+     OR EXISTS (SELECT FROM control.memory_get_lease_hold(NEW.tenant_id,NEW.operation_id)) THEN
+    RAISE EXCEPTION 'quota request is occupied by memory read' USING ERRCODE = '40001';
   ELSIF EXISTS (SELECT FROM control.memory_get_lease_slots h
        WHERE (h.tenant_id,h.lease_id,h.slot) = (NEW.tenant_id,NEW.lease_id,NEW.slot)
          AND h.state <> 'RELEASED') THEN
