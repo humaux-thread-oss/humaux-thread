@@ -183,6 +183,9 @@ mod projection_lag_terminal;
 #[path = "support/guard_limiter.rs"]
 mod guard_limiter;
 
+#[path = "task_recall_eval/support.rs"]
+mod task_recall_eval;
+
 fn application(handle: &Handle, runtime: RuntimeDbPool) -> GatewayMcpApplication {
     application_with_budget(
         handle,
