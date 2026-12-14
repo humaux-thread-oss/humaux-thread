@@ -201,7 +201,7 @@ FOR EACH ROW WHEN (NEW.resource_type = 'MCP_OPERATION' AND NEW.resource_id IN ('
 EXECUTE FUNCTION control.guard_memory_get_lease_hold();
 
 CREATE OR REPLACE TRIGGER reject_legacy_memory_get_after_lease BEFORE INSERT ON control.usage_reservations
-FOR EACH ROW WHEN (NEW.operation IN ('memory.get','memory.enumerate'))
+FOR EACH ROW WHEN (CURRENT_USER = 'role_gateway' OR NEW.operation IN ('memory.get','memory.enumerate'))
 EXECUTE FUNCTION control.reject_legacy_memory_get_after_lease();
 
 CREATE OR REPLACE FUNCTION control.require_memory_get_slot_audit() RETURNS trigger
