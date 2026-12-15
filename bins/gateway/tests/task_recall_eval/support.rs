@@ -140,10 +140,32 @@ fn correction_context_and_manual_delivery() {
                     version["status"]
                 );
             }
+            check_initial(&initial, include_context, current, note);
             let input = json!({"prompt":prompt,"initial":initial,"reads":reads});
             check_delivery(input, include_context, id);
         }
     });
+}
+
+fn check_initial(initial: &Value, enabled: bool, current: &Value, note: &Value) {
+    let items = initial.as_array().expect("context_delivery");
+    let hits = |row: &Value| {
+        let by_id = items
+            .iter()
+            .filter(|item| item["memory_id"] == row["memory_id"]);
+        let exact = by_id
+            .clone()
+            .filter(|item| item["content"] == row["content"]);
+        (by_id.count(), exact.count())
+    };
+    let observed = (items.len(), hits(current), hits(note));
+    eprintln!("context_delivery enabled={enabled} len_current_agent={observed:?}");
+    let expected = if enabled {
+        (2, (1, 1), (1, 1))
+    } else {
+        (0, (0, 0), (0, 0))
+    };
+    assert_eq!(observed, expected, "context_delivery");
 }
 
 fn check_delivery(input: Value, include_context: bool, id: &Value) {
@@ -152,12 +174,6 @@ fn check_delivery(input: Value, include_context: bool, id: &Value) {
     let [claim] = output["claims"].as_array().unwrap().as_slice() else {
         panic!("expected one decision");
     };
-    let initial = input["initial"].as_array().unwrap();
-    assert_eq!(
-        initial.len(),
-        usize::from(include_context),
-        "context_delivery"
-    );
     assert_eq!(claim["subject"], "叶泊");
     assert_eq!(claim["value"], json!(["终端", "桌面"]), "current_scope");
     assert_eq!(claim["evidence_ids"], json!([id]), "current_source");
@@ -179,5 +195,15 @@ fn check_delivery(input: Value, include_context: bool, id: &Value) {
             "missing_direct_user={status} input_sha256={:x} abstained",
             Sha256::digest(&fault)
         );
+    }
+    if include_context {
+        let mut stale = input;
+        stale["initial"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item["memory_id"] != *id);
+        let fault = serde_json::to_vec(&stale).unwrap();
+        assert!(model_stub::deliver(&fault).is_none(), "agent-only initial");
+        eprintln!("agent_only_initial=true abstained");
     }
 }

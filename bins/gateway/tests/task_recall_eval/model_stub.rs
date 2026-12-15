@@ -39,10 +39,14 @@ pub(super) fn deliver(bytes: &[u8]) -> Option<Value> {
     let id = current["memory_id"].as_str()?;
     let body = match input["initial"].as_array()?.as_slice() {
         [] => current["content"].as_str()?,
-        [item] if item["memory_id"] == id && item["content"] == current["content"] => {
+        items => {
+            let mut matches = items.iter().filter(|item| item["memory_id"] == id);
+            let item = matches.next()?;
+            if matches.next().is_some() || item["content"] != current["content"] {
+                return None;
+            }
             item["content"].as_str()?
         }
-        _ => return None,
     };
     let (name, entries) = body.split_once("|首发|")?;
     if name != project || entries.split('、').any(str::is_empty) {
