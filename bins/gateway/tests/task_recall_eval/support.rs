@@ -1,5 +1,5 @@
 //! `gateway::tests::task_recall_eval::support` — Workspace Context and manual correction reads.
-//! Depends-on: crates=[serde_json, sha2, time, tokio, uuid]; services=[HTTP(loopback)]; env=[];
+//! Depends-on: crates=[serde_json, time, tokio]; services=[]; env=[];
 //!   modules=[gateway::tests::mcp_gateway, gateway::tests::task_recall_eval::model_stub]
 //! Called-by: [gateway::tests::mcp_gateway]
 //! Invariants: [the correction receipt stays outside the model input; no host delivery is asserted]
