@@ -30,15 +30,36 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub enum MemoryReadOperation {
     Get,
     Enumerate,
+    Grep,
+    ContextAssemble,
+    ContinuityGet,
+    ExperienceLookup,
+    RecallSearch,
+    ArtifactGet,
 }
 
 impl MemoryReadOperation {
-    pub const ALL: [Self; 2] = [Self::Get, Self::Enumerate];
+    pub const ALL: [Self; 8] = [
+        Self::Get,
+        Self::Enumerate,
+        Self::Grep,
+        Self::ContextAssemble,
+        Self::ContinuityGet,
+        Self::ExperienceLookup,
+        Self::RecallSearch,
+        Self::ArtifactGet,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Get => "memory.get",
             Self::Enumerate => "memory.enumerate",
+            Self::Grep => "memory.grep",
+            Self::ContextAssemble => "context.assemble",
+            Self::ContinuityGet => "continuity.get",
+            Self::ExperienceLookup => "experience_lookup.lookup",
+            Self::RecallSearch => "recall.search",
+            Self::ArtifactGet => "artifact.get",
         }
     }
 }
