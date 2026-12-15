@@ -74,28 +74,10 @@ fn env_or_skip(test: &str, name: &str, dep: ExternalDep) -> Option<String> {
     }
 }
 
-struct StartupPorts {
-    _lock: std::fs::File,
-    listeners: [TcpListener; 2],
-}
-
-fn open_test_executable() -> std::fs::File {
-    std::fs::File::open(std::env::current_exe().expect("test executable"))
-        .expect("open test executable")
-}
-
-fn reserve_ports() -> (StartupPorts, [SocketAddr; 2]) {
-    // #34: nextest runs separate processes. Lock this suite's executable through /livez.
-    let lock = open_test_executable();
-    lock.lock().expect("serialize gateway startup");
-    let ports = StartupPorts {
-        _lock: lock,
-        listeners: std::array::from_fn(|_| {
-            TcpListener::bind("127.0.0.1:0").expect("reserve a loopback port")
-        }),
-    };
+fn reserve_ports() -> ([TcpListener; 2], [SocketAddr; 2]) {
+    let ports: [TcpListener; 2] =
+        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").expect("reserve a loopback port"));
     let addrs = ports
-        .listeners
         .each_ref()
         .map(|l| l.local_addr().expect("loopback address"));
     (ports, addrs)
@@ -111,11 +93,7 @@ fn gateway_ports_are_distinct_and_reserved_until_handoff() {
             std::io::ErrorKind::AddrInUse
         );
     }
-    drop(ports.listeners);
-    assert!(matches!(
-        open_test_executable().try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
+    drop(ports);
 }
 
 /// `/tmp` directly: a macOS temp dir plus a name overflows `sockaddr_un`'s path limit.
@@ -277,7 +255,7 @@ struct Gateway {
 
 impl Gateway {
     /// Spawns with exactly `env` as its `HUMAUX_GATEWAY_*` set and waits for `/livez`.
-    fn start(ports: StartupPorts, env: &BTreeMap<String, String>) -> Self {
+    fn start(ports: [TcpListener; 2], env: &BTreeMap<String, String>) -> Self {
         let bind = env[&format!("{PREFIX}BIND_ADDR")]
             .parse()
             .expect("bind addr");
@@ -292,7 +270,7 @@ impl Gateway {
             .envs(env)
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        drop(ports.listeners);
+        drop(ports);
         // dep: subprocess(humaux-gateway) — the binary under test
         let child = command.spawn().expect("spawn humaux-gateway");
         let mut gateway = Self { child };
@@ -785,7 +763,7 @@ fn a_non_loopback_or_missing_ops_address_exits_naming_the_key() {
             }
         }
         command.envs(&env);
-        drop(ports.listeners);
+        drop(ports);
         // dep: subprocess(humaux-gateway) — boot with a refused ops address
         let out = command.output().expect("run humaux-gateway");
         let stderr = String::from_utf8_lossy(&out.stderr);
