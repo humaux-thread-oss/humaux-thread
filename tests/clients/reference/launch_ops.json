@@ -29,7 +29,7 @@
     "artifact.status": {
       "v2": "artifact.status",
       "scope": "artifact:manage",
-      "input_schema": "artifact.schema.json#/oneOf/1",
+      "input_schema": "launch-candidate/artifact-status.schema.json",
       "output_schema": "output.schema.json",
       "confirmation": null,
       "meter": {
@@ -37,7 +37,7 @@
         "feature_key": "mcp.billable_operations.per_period",
         "meter_kind": "ordinary1"
       },
-      "behavior": "carry_forward"
+      "behavior": "session_id"
     },
     "artifact_upload.create_upload": {
       "v2": "artifact.create_upload",
