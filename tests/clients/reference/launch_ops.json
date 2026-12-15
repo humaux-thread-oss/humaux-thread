@@ -29,7 +29,7 @@
     "artifact.status": {
       "v2": "artifact.status",
       "scope": "artifact:manage",
-      "input_schema": "artifact.schema.json#/oneOf/1",
+      "input_schema": "launch-candidate/artifact-status.schema.json",
       "output_schema": "output.schema.json",
       "confirmation": null,
       "meter": {
