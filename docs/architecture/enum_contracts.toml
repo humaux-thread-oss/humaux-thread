@@ -6,6 +6,11 @@ migrations = ["0364_coord_task_kind.sql"]
 rust = "crates/domain/src/coordination.rs::TaskKind::as_db_str"
 fixture = "crates/adapters/tests/coord_task_run.rs::g_m18_24_task_kind_matches_db"
 
+[contract."control.memory_get_lease_slots/memory_get_lease_slots_operation_check"]
+migrations = ["0365_memory_read_lease_operation.sql"]
+rust = "crates/adapters/src/audited_read_quota.rs::MemoryReadOperation::as_str"
+fixture = "crates/adapters/tests/operation_receipts.rs::memory_read_deployed_operation_check_matches_rust"
+
 [contract."control.memory_get_lease_slots/@state"]
 migrations = ["0357_memory_get_lease_slots.sql"]
 rust = "crates/adapters/src/audited_read_quota.rs::MemoryGetLeaseState::as_str"
