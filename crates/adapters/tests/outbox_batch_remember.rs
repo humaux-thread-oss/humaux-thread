@@ -495,6 +495,9 @@ fn begin_batch_rejects_replay_count_changes() {
             assert_eq!(final_rows, before, "same-count replay changed tickets");
         }
     });
+    assert_eq!(format!("{:?}", batch::BatchError::Conflict), "Conflict");
+    let db_error = batch::BatchError::Db(sqlx::Error::RowNotFound);
+    assert_eq!(format!("{db_error:?}"), "Db(RowNotFound)");
 }
 
 /// G23-1c injection 1 (§60.1): `GRANT INSERT ON private.ingest_tickets TO role_gateway`, no

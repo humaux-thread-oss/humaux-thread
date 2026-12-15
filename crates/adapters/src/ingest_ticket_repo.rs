@@ -15,10 +15,18 @@ use sqlx::types::time::OffsetDateTime;
 use crate::postgres::BatchIssuerDbPool;
 
 /// Batch issuance failure (§34.2, §52).
-#[derive(Debug)]
 pub enum BatchError {
     Conflict,
     Db(sqlx::Error),
+}
+
+impl std::fmt::Debug for BatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => f.write_str("Conflict"),
+            Self::Db(e) => f.debug_tuple("Db").field(e).finish(),
+        }
+    }
 }
 
 impl From<sqlx::Error> for BatchError {
