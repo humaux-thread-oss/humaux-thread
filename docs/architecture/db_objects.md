@@ -8598,6 +8598,7 @@ grants (runtime roles):
 - role_migration_owner: UPDATE
 
 foreign keys (outgoing):
+- fk: backup_label, verified_is_knowledge -> ops.backup_sets (NULL)
 - fk: backup_label, verified_manifest_sha256 -> ops.backup_sets (NULL)
 
 read by:

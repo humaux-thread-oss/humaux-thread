@@ -22103,6 +22103,7 @@ modules naming it:
 why: sqlx Uuid and rows of the included a2 fixture (same spec as humaux-adapters)
 
 modules naming it:
+- `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `maintenance::tests::restore_erasure`
