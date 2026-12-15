@@ -41,7 +41,7 @@ use humaux_application::coordination::{
     CustomerBindingSession, TaskCustomerConfirmationPort,
 };
 use humaux_domain::continuity::ProjectId;
-use humaux_domain::coordination::TaskState;
+use humaux_domain::coordination::{TaskKind, TaskState};
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
@@ -286,7 +286,8 @@ pub(crate) async fn insert_task_in_txn(
     project: ProjectId,
 ) -> Result<TaskId, ErrorCode> {
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO coord.tasks (tenant_id, title, description, state, project_id) VALUES ($1, $2, $3, $4, $5) \
+        "INSERT INTO coord.tasks (tenant_id, title, description, state, project_id, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
          RETURNING task_id",
     )
     .bind(scope.tenant_id().0)
@@ -294,6 +295,7 @@ pub(crate) async fn insert_task_in_txn(
     .bind(description)
     .bind(TaskState::Submitted.as_db_str())
     .bind(project.0)
+    .bind(TaskKind::Work.as_db_str())
     .fetch_one(&mut **txn)
     .await
     .map_err(db_error)?;

@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.partition_registry, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, ops.usage_journal, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages, private.observations, private.processing_runs, projection.memory_vectors]
-//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.messages, private.observations, private.processing_runs]
-//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.entitlement_snapshots, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.memory_automation_policies, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.messages, private.observations, private.processing_runs]
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.evidence_closure_fingerprint_pending, private.evidence_closure_pg_census, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.issue_quota_window, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) r=[ops.commit_seq_seq] w=[projection.stream_checkpoints, projection.stream_log] x=[control.assert_write_scope, control.audit_event_insert, control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -1749,6 +1749,214 @@ test "$(psql -XAtc 'SELECT to_jsonb(j) FROM control.erasure_journal_v2 j')" = "$
 
 "#;
 
+// dep: PostgreSQL(role_maintenance) — issue a fresh window, separate from the archived pair.
+const RESTRICTED_EC3_WINDOW: &str = r#"
+ec3=$(psql -XAtqv ON_ERROR_STOP=1 <<'SQL'
+\o /dev/null
+BEGIN;
+SELECT tenant_id AS tenant, 'aaaaaaaa-0000-4000-8000-000000000001'::uuid AS actor,
+       'aaaaaaaa-2000-4000-8000-000000000001'::uuid AS workspace,
+       'aaaaaaaa-3000-4000-8000-000000000001'::uuid AS principal,
+       'mcp.billable_operations.per_period' AS bmo
+FROM control.tenants WHERE name='synthetic-a' \gset
+SELECT set_config('humaux.tenant_id', :'tenant', true);
+INSERT INTO control.private_reasoning_domains(tenant_id,name,owner_user_id)
+VALUES (:'tenant','ec3',:'actor') RETURNING reasoning_domain_id AS domain_id \gset
+INSERT INTO control.memory_automation_policies(tenant_id,user_id,auto_distill_enabled)
+VALUES (:'tenant',:'actor',false);
+INSERT INTO control.entitlement_snapshots(tenant_id,effective)
+VALUES (:'tenant',jsonb_build_object(:'bmo',jsonb_build_object('limit',1,'period','subscription_period',
+    'charge_policy','success_only','period_start',now(),'period_end',now()+interval '1 hour')));
+SET LOCAL ROLE role_maintenance;
+SELECT control.issue_quota_window(:'tenant',:'bmo');
+COMMIT;
+"#;
+
+// dep: PostgreSQL(role_gateway) — exercise the receipt trigger and confirm its exact private root.
+const RESTRICTED_EC3_WRITE: &str = r#"
+BEGIN;
+SELECT set_config('humaux.tenant_id', :'tenant', true), set_config('humaux.user_id', :'actor', true);
+SET LOCAL ROLE role_gateway;
+SELECT control.assert_write_scope(:'principal',:'workspace');
+SELECT uuidv7() AS usage_id, encode(sha256(convert_to(jsonb_build_object('action','put','content','ec3',
+    'visibility_class','USER_PRIVATE','workspace_id',:'workspace')::text,'UTF8')),'hex') AS fingerprint \gset
+SELECT pg_advisory_xact_lock(hashtextextended('operation-receipt:'||:'tenant'||':'||:'principal'||
+    ':workspace:'||:'workspace'||':remember.put:ec3-put',0));
+SELECT pg_advisory_xact_lock(hashtextextended('quota-request:'||:'tenant'||':'||:'usage_id',0));
+UPDATE control.quota_windows SET reserved=reserved+1
+WHERE tenant_id=:'tenant' AND entitlement_key=:'bmo' AND reserved+consumed<hard_limit
+    AND window_start<=now() AND window_end>now()
+RETURNING window_start AS starts,window_end AS expires \gset
+INSERT INTO control.usage_reservations(tenant_id,principal_id,request_id,operation,request_fingerprint,
+    entitlement_key,window_start,units,expires_at)
+VALUES (:'tenant',:'principal',:'usage_id','remember.put',:'fingerprint',:'bmo',:'starts',1,:'expires')
+RETURNING reservation_id AS reservation \gset
+INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,origin_class,
+    origin_principal_id,visibility_class,visibility_user_id,reasoning_domain_id)
+VALUES (:'tenant','EVENT',sha256('{"note":"ec3"}'::bytea),'INTERNAL','AuthenticatedAgent',
+    :'principal','USER_PRIVATE',:'actor',:'domain_id') RETURNING evidence_id AS evidence \gset
+INSERT INTO private.events(event_id,event_kind,payload) VALUES (:'evidence','MANUAL_NOTE','{"note":"ec3"}');
+INSERT INTO projection.stream_checkpoints(tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version)
+VALUES (:'tenant','workspace',:'workspace','ec3','memory','1');
+UPDATE projection.stream_checkpoints SET issued_highwater=issued_highwater+1
+WHERE tenant_id=:'tenant' AND scope_id=:'workspace' AND domain='ec3'
+RETURNING issued_highwater AS seq \gset
+SELECT nextval('ops.commit_seq_seq') AS ticket \gset
+SELECT EXISTS (SELECT FROM control.operation_receipts WHERE tenant_id=:'tenant' AND commit_seq=:'ticket') AS occupied \gset
+\if :occupied
+SELECT nextval('ops.commit_seq_seq') AS ticket \gset
+\endif
+INSERT INTO projection.stream_log(tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq)
+VALUES (:'tenant','workspace',:'workspace','ec3','memory','1',:'seq',:'ticket');
+INSERT INTO ops.outbox(tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+VALUES (:'tenant',:'ticket',:'seq','EVIDENCE_ACCEPTED',:'evidence');
+UPDATE control.quota_windows SET reserved=reserved-1,consumed=consumed+1
+WHERE tenant_id=:'tenant' AND entitlement_key=:'bmo' AND window_start=:'starts';
+UPDATE control.usage_reservations SET status='CONSUMED',finished_at=clock_timestamp()
+WHERE reservation_id=:'reservation' AND status='RESERVED' AND expires_at>clock_timestamp();
+SELECT control.audit_event_insert(uuidv7(),clock_timestamp(),:'tenant','agent',:'principal',
+    'MCP_REQUEST_FINISHED','operation','remember.put','OK',:'usage_id','','127.0.0.1','','{}',NULL,NULL,'{}') AS audit \gset
+INSERT INTO control.operation_receipts(tenant_id,principal_id,user_id,workspace_id,scope_kind,scope_id,
+    operation,idempotency_key,request_fingerprint,request_id,reservation_id,evidence_id,
+    domain,projection_kind,projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at)
+VALUES (:'tenant',:'principal',:'actor',:'workspace','workspace',:'workspace','remember.put','ec3-put',
+    :'fingerprint',:'usage_id',:'reservation',:'evidence','ec3','memory','1',:'seq',:'ticket',:'audit',:'expires');
+COMMIT;
+
+BEGIN;
+SELECT set_config('humaux.tenant_id', :'tenant', true), set_config('humaux.user_id', :'actor', true),
+       set_config('humaux.principal_id', :'principal', true);
+SET LOCAL ROLE role_gateway;
+SELECT control.deletion_request_freeze(:'tenant','EVIDENCE_CLOSURE',ARRAY[:'evidence'::uuid]) AS deletion \gset
+RESET ROLE;
+SELECT encode(manifest_hash,'hex') AS manifest, sha256(uuid_send(uuidv7())) AS nonce,
+       sha256(convert_to('humaux.deletion.confirm.v1'||chr(10)||scope_kind,'UTF8')
+              ||decode('00','hex')||manifest_hash) AS digest
+FROM control.deletion_requests WHERE deletion_request_id=:'deletion' \gset
+INSERT INTO control.confirm_tokens(tenant_id,user_id,operation,target_id,nonce_sha256,expires_at,workspace_id,request_sha256)
+VALUES (:'tenant',:'actor','memory.forget',:'deletion',:'nonce',now()+interval '1 hour',:'workspace',:'digest');
+SET LOCAL ROLE role_gateway;
+SELECT control.deletion_request_accept(:'deletion',:'nonce','memory.forget',:'digest',:'workspace',:'principal');
+COMMIT;
+\o
+\echo :deletion :manifest :evidence :reservation
+SQL
+)
+read -r completion_request manifest ec3_root ec3_reservation <<< "$ec3"
+"#;
+
+// dep: PostgreSQL(role_maintenance) — ADR-0092 D-B requires the purge and both receipts on this request.
+const RESTRICTED_EC3_COMPLETE: &str = r#"
+ec3_pair() {
+    psql -XAtqv ON_ERROR_STOP=1 -c "
+        SELECT jsonb_build_array(to_jsonb(r)-ARRAY['request_fingerprint','fingerprint_retired_by','evidence_id'],
+            to_jsonb(u)-ARRAY['request_fingerprint','fingerprint_retired_by'],to_jsonb(q))
+        FROM control.operation_receipts r
+        JOIN control.usage_reservations u USING (tenant_id,principal_id,operation,request_id,reservation_id)
+        JOIN control.quota_windows q ON (q.tenant_id,q.entitlement_key,q.window_start) =
+            (u.tenant_id,u.entitlement_key,u.window_start)
+        JOIN ops.outbox o ON (o.tenant_id,o.commit_seq)=(r.tenant_id,r.commit_seq)
+        JOIN projection.stream_log s ON (s.tenant_id,s.commit_seq)=(o.tenant_id,o.commit_seq)
+        WHERE r.reservation_id='$ec3_reservation' AND r.idempotency_key='ec3-put'
+          AND r.status='COMMITTED' AND u.status='CONSUMED' AND u.units=1 AND u.finished_at IS NOT NULL
+          AND q.consumed=1 AND q.reserved=0 AND o.evidence_id='$ec3_root' AND o.status='DONE'
+          AND o.distill_schedule_result='SKIP_DISABLED' AND s.state='TOMBSTONED'"
+}
+settlement=$(ec3_pair)
+test -n "$settlement" || { echo 'EC3 settled pair or work fence missing' >&2; exit 1; }
+psql -Xqv ON_ERROR_STOP=1 -v deletion="$completion_request" -v evidence="$ec3_root" \
+    -v manifest="$manifest" -v reservation="$ec3_reservation" <<'SQL'
+BEGIN;
+SELECT d.tenant_id AS tenant,d.logical_deleted_at AS confirmed,encode(sha256(uuid_send(t.id)),'hex') AS target
+FROM control.deletion_requests d JOIN control.deletion_targets t
+  ON (t.tenant_id,t.request_id,t.kind,t.id)=(d.tenant_id,d.deletion_request_id,'EVIDENCE',d.scope_id)
+JOIN control.operation_receipts r ON (r.tenant_id,r.principal_id,r.evidence_id)=(t.tenant_id,t.erasure_principal_id,t.id)
+JOIN control.usage_reservations u USING (reservation_id)
+WHERE d.deletion_request_id=:'deletion' AND d.scope_kind='EVIDENCE_CLOSURE' AND t.id=:'evidence'
+  AND d.manifest_hash=decode(:'manifest','hex') AND d.logical_deleted_at IS NOT NULL AND d.confirm_token_id IS NOT NULL
+  AND r.reservation_id=:'reservation' AND u.request_fingerprint=r.request_fingerprint
+  AND private.evidence_closure_fingerprint_pending(d.tenant_id,ARRAY[t.id]) \gset
+SELECT set_config('humaux.tenant_id', :'tenant', true) \gset
+SET LOCAL ROLE role_maintenance;
+SELECT control.erasure_journal_record(:'deletion','EVIDENCE_CLOSURE',ARRAY[:'target'],:'confirmed') \gset
+COMMIT;
+BEGIN;
+SELECT set_config('humaux.tenant_id', :'tenant', true) \gset
+SET LOCAL ROLE role_maintenance;
+SELECT control.purge_deletion_request(:'deletion') = 'PG_PURGED' AS purged \gset
+\if :purged
+COMMIT;
+\else
+\echo EC3 purge refused
+\quit 1
+\endif
+SQL
+test "$(ec3_pair)" = "$settlement" || { echo 'EC3 settlement changed on purge' >&2; exit 1; }
+retired=$(psql -XAtqv ON_ERROR_STOP=1 -c "
+    SELECT count(*) FROM control.erasure_retirement_proofs p
+    JOIN control.operation_receipts r USING (tenant_id,principal_id,scope_kind,scope_id,operation,idempotency_key,request_id,reservation_id)
+    JOIN control.usage_reservations u USING (tenant_id,principal_id,operation,request_id,reservation_id)
+    JOIN ops.deletion_plan_steps s ON (s.tenant_id,s.deletion_request_id)=(p.tenant_id,p.deletion_request)
+    WHERE p.deletion_request='$completion_request' AND p.evidence_id='$ec3_root' AND p.reservation_id='$ec3_reservation'
+      AND p.manifest_hash=decode('$manifest','hex') AND r.evidence_id IS NULL
+      AND r.request_fingerprint IS NULL AND u.request_fingerprint IS NULL
+      AND r.fingerprint_retired_by=p.retirement_event AND u.fingerprint_retired_by=p.retirement_event
+      AND (u.entitlement_key,u.window_start,u.units,u.finished_at)=(p.entitlement_key,p.window_start,p.units,p.finished_at)
+      AND s.step='AUTHORITY_ROWS' AND s.outcome='DONE' AND s.detail IS NULL
+      AND EXISTS (SELECT FROM private.evidence_closure_pg_census(p.tenant_id,p.deletion_request,ARRAY[p.evidence_id])
+                  WHERE payload_cleared AND NOT request_fingerprint_pending)")
+test "$retired" = 1 || { echo 'EC3 exact retirement or census missing' >&2; exit 1; }
+assert_completion '0|f'
+
+capture_ack > "$root/signer/ack"
+ack_path=$(perl -MJSON::PP -0777 -ne '$a=decode_json($_);
+    print join("-", @{$a->{cutover}}[0,1], $a->{retirement_upto}) . ".cms"' "$root/signer/ack")
+seal_ack m19 ack
+stale_ec3=$selected
+capture_publication
+recovery_epoch reuse
+require_output '"outcome":"SCRATCH_PUBLISHED"' handoff backup publish --candidate "$selected" --manifest-pin "$pin" \
+    --retirement-registry "$root/retirement-registry" --retirement-signer "$root/m19.crt"
+rm -rf "$stale_ec3"
+recovery_epoch reuse
+inventory_digest=$(sha256sum "$registry/inventory.cms" | cut -d' ' -f1)
+sign_completion_witness copy-clearance
+held=$(recover_with_archive --complete-erasure "$completion_request") ||
+    { echo 'EC3 incomplete proof call failed' >&2; exit 1; }
+assert_completion '0|f'
+test "$(ec3_pair)" = "$settlement" || { echo 'EC3 hold changed settlement' >&2; exit 1; }
+test "$(psql -XAtqv ON_ERROR_STOP=1 -c "
+    SELECT count(*) FROM control.deletion_requests WHERE deletion_request_id='$completion_request'
+      AND scope_kind='EVIDENCE_CLOSURE' AND scope_id='$ec3_root' AND manifest_hash=decode('$manifest','hex')
+      AND logical_deleted_at IS NOT NULL AND state='REQUESTED' AND completed_at IS NULL")" = 1 ||
+    { echo 'EC3 confirmed request no longer pending' >&2; exit 1; }
+test "$(cat "$root/handoff/retirement-witness")" = '2|2|1' || { echo 'EC3 restored key counts' >&2; exit 1; }
+perl -MJSON::PP -0777 -ne '
+    my $r=decode_json($_);
+    die "EC3 first receipt missing\n" unless $r->{outcome} eq "HOLD" && $r->{first_receipt} eq "erasure-accepted";
+    die "EC3_ONLY_OLD_WORK_FENCE got ".encode_json($r->{missing})."\n"
+        unless encode_json($r->{missing}) eq q{["OLD_WORK_FENCE"]};
+' <<< "$held"
+sign_completion_witness work-drain
+for attempt in issue replay; do
+    result=$(recover_with_archive --complete-erasure "$completion_request") ||
+        { echo "EC3 $attempt call failed" >&2; exit 1; }
+    assert_completion '1|t'
+    receipt=$(psql -XAtqv ON_ERROR_STOP=1 -v response="$result" -v deletion="$completion_request" -v manifest="$manifest" <<'SQL'
+SELECT to_jsonb(c) FROM control.erasure_complete_receipts c
+JOIN control.deletion_requests d ON (d.tenant_id,d.deletion_request_id,d.manifest_hash,d.completed_at) =
+    (c.tenant_id,c.request_id,c.manifest_sha256,c.issued_at)
+WHERE c.request_id=:'deletion' AND c.manifest_sha256=decode(:'manifest','hex') AND d.state='COMPLETED'
+  AND :'response'::jsonb=jsonb_build_object('outcome','erasure-complete','receipt',to_jsonb(c));
+SQL
+)
+    test -n "$receipt" || { echo "EC3 $attempt receipt mismatch" >&2; exit 1; }
+    if [ "$attempt" = issue ]; then issued=$receipt; fi
+    test "$receipt" = "$issued" || { echo 'EC3 replay replaced receipt' >&2; exit 1; }
+    test "$(ec3_pair)" = "$settlement" || { echo "EC3 $attempt changed settlement" >&2; exit 1; }
+done
+"#;
+
 #[test]
 fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
@@ -1771,6 +1979,9 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         RESTRICTED_REPLAY,
         RESTRICTED_ARCHIVE,
         RESTRICTED_ARCHIVE_TAIL,
+        RESTRICTED_EC3_WINDOW,
+        RESTRICTED_EC3_WRITE,
+        RESTRICTED_EC3_COMPLETE,
     ]
     .concat();
     // dep: subprocess(docker) — ADR-0121 D-J: the fixture project has no network or Docker socket.
