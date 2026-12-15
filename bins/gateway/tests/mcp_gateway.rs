@@ -5018,6 +5018,17 @@ fn recall_harness_with_lanes(
     rerank: Option<humaux_application::recall_read::RerankLane>,
     settings: GuardSettings,
 ) -> RecallHarness {
+    recall_harness_with_limit(handle, tag, probe, rerank, settings, 48)
+}
+
+fn recall_harness_with_limit(
+    handle: &mut Handle,
+    tag: &str,
+    probe: Option<Arc<RecallFailureProbe>>,
+    rerank: Option<humaux_application::recall_read::RerankLane>,
+    settings: GuardSettings,
+    limit: i64,
+) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
@@ -5025,7 +5036,7 @@ fn recall_harness_with_lanes(
         &prefix,
         &wire,
         &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-        48,
+        limit,
     );
     let u6 = probe.as_ref().is_some_and(|probe| probe.u6);
     if u6 {
@@ -16225,6 +16236,300 @@ fn read_quota_memory_get_reuses_released_lease_slot() {
 }
 
 #[test]
+fn read_quota_scoped_continuity_get_charges_its_own_lease_once() {
+    use humaux_adapters::continuity_repo::{
+        ContinuityMemorySource, PublishContinuityFacet, PublishFacetOutcome, publish_facet,
+    };
+    use humaux_domain::continuity::{ContinuityFacetKind, ContinuityPublishState, ProjectId};
+
+    run_db_fixture::<Fixture, _>(
+        "read_quota_scoped_continuity_get_charges_its_own_lease_once",
+        |mut handle| {
+            handle.assert_gateway_login();
+            let credential =
+                wiring_remember_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+            let args = wiring_continuity_project(&mut handle);
+            let source = &args["sources"]["memories"][0];
+            let goal = PublishContinuityFacet {
+                list_merge_attempts:
+                    humaux_contracts::config_registry::continuity_list_merge_attempts(None).unwrap(),
+                workspace_id: WorkspaceId(handle.workspace_id),
+                project_id: ProjectId(serde_json::from_value(args["project_id"].clone()).unwrap()),
+                facet_kind: ContinuityFacetKind::Goal,
+                published_state: ContinuityPublishState::Current,
+                body: &args["body"],
+                memories: &[ContinuityMemorySource {
+                    memory_id: serde_json::from_value(source["memory_id"].clone()).unwrap(),
+                    content_sha256: hex::decode(source["content_sha256"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                }],
+                evidence: &[],
+                removals: &[],
+            };
+            let PublishFacetOutcome::Published(version) = handle
+                .rt
+                .block_on(publish_facet(&handle.runtime, &handle.auth, &goal))
+                .expect("seed current project goal")
+            else {
+                panic!("unexpected fixture goal conflict");
+            };
+            handle.seed_current_entitlement_and_window(1);
+            let issued = single_read_plan(&mut handle);
+            let reply = handle.rt.block_on(async {
+                let runtime = handle.fresh_runtime().await.expect("read runtime");
+                let (address, server) = start(application(&handle, runtime)).await;
+                let reply = tool_call(
+                    address,
+                    "continuity",
+                    &credential.bearer,
+                    wiring_continuity_get(&args),
+                )
+                .await;
+                stop_server(server).await.expect("stop continuity fixture");
+                reply
+            });
+            assert_wiring_continuity_get(
+                &reply,
+                &json!({"facet_version_id":version.facet_version_id.0}),
+                goal.body,
+            );
+            assert_eq!(
+                assert_tool_response(&reply.1, ToolName::Continuity)["project_id"],
+                args["project_id"]
+            );
+            assert_read_lease_charge(&mut handle, "continuity.get", credential.api_key_id, issued);
+        },
+    );
+}
+
+#[test]
+fn read_quota_scoped_experience_lookup_charges_its_own_lease_once() {
+    with_single_retrieval_slot(
+        "read_quota_scoped_experience_lookup_charges_its_own_lease_once",
+        "experience_lookup.lookup",
+        |handle, harness| {
+            let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
+                handle,
+                G8_QUERY,
+                |_| {
+                    let text = format!("{G8_QUERY} synthetic fixture for cumulative lookup budget");
+                    json!({"key_claim": text})
+                },
+                &["PROCEDURE"],
+            );
+            seed_lookup_source(handle, target, source);
+            seed_g8_coverage(handle);
+            let record = &points[0].record;
+            seed_g8_lookup_signal(handle, harness, record, "ossuary", vec![1.0, 0.0, 0.0, 0.0]);
+            let auth = binding_fixture_auth(handle, harness.principal_id.0);
+            let claimed = handle
+                .rt
+                .block_on(coord_repo::claim(
+                    &handle.runtime,
+                    &auth,
+                    TaskId(task),
+                    Duration::from_secs(120),
+                ))
+                .expect("credential owns the active task");
+            let runtime = handle.rt.handle().clone();
+            let (state, hit) = runtime.block_on(async {
+                let state = lookup_formal_state(handle, record.memory_id);
+                let (address, server, _limits) = serve_internal_lookup(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let args = json!({
+                    "action":"lookup", "workspace_id":handle.workspace_id, "task_id":task, "query":G8_QUERY
+                });
+                let (_, hit) = lookup_wire_items(wire, &args).await;
+                stop_server(server).await.expect("stop lookup fixture");
+                (state, hit)
+            });
+            assert_lookup_disclosure(&hit, state["recorded_at"].as_str().unwrap());
+            let debit = handle
+                .admin
+                .query_one(
+                    "SELECT lookup_published_items, lookup_published_token_bound
+                       FROM coord.task_runs WHERE tenant_id=$1 AND task_run_id=$2",
+                    &[&handle.tenant_id, &claimed.task_run_id.0],
+                )
+                .expect("lookup publication on the claimed run");
+            assert_eq!(
+                (debit.get::<_, i64>(0), debit.get::<_, i64>(1)),
+                (1, i64::from(lookup_fixture_token_bound(&hit)))
+            );
+        },
+    );
+}
+
+#[test]
+fn read_quota_scoped_recall_search_charges_its_own_lease_once() {
+    with_single_retrieval_slot(
+        "read_quota_scoped_recall_search_charges_its_own_lease_once",
+        "recall.search",
+        |handle, harness| {
+            seed_g8_coverage(handle);
+            let memory = seed_g8_point(handle, harness);
+            let (status, reply) = handle.rt.block_on(async {
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let reply = recall_call(
+                    address,
+                    Some(&harness.bearer),
+                    json!({"query":G8_QUERY,"workspace_id":handle.workspace_id,"mode":"semantic"}),
+                )
+                .await;
+                stop_server(server).await.expect("stop recall fixture");
+                reply
+            });
+            assert_eq!(status, 200, "{reply}");
+            let body = assert_tool_response(&reply, ToolName::Recall);
+            assert_eq!(recalled_memory_ids(body), [memory.to_string()]);
+            assert_eq!(
+                body["items"][0]["content"]["key_claim"],
+                format!("{G8_QUERY}\nsecond {G8_QUERY}")
+            );
+        },
+    );
+}
+
+fn with_single_retrieval_slot(
+    name: &str,
+    operation: &str,
+    read: impl FnOnce(&mut Handle, &mut RecallHarness),
+) {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        handle.assert_gateway_login();
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().expect("semantic cleanup owner"),
+            tenant_id: handle.tenant_id,
+        };
+        let _coverage_cleanup = G8CoverageCleanup::new(&handle);
+        let mut probe = RecallFailureProbe::new(true);
+        probe.dense = G8DenseFault::Healthy;
+        probe.enable_sparse = Some(true);
+        let mut harness = recall_harness_with_limit(
+            &mut handle,
+            "scoped",
+            Some(Arc::new(probe)),
+            None,
+            guard_settings(),
+            1,
+        );
+        let issued = single_read_plan(&mut handle);
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(create_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read(&mut handle, &mut harness);
+            assert_read_lease_charge(&mut handle, operation, harness.principal_id.0, issued);
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn single_read_plan(handle: &mut Handle) -> (Uuid, i64, String) {
+    let (plan, epoch) = receipt_journal_plan(handle);
+    let start = handle
+        .admin
+        .query_one(
+            "SELECT w.window_start::text FROM control.quota_windows w
+           JOIN control.entitlement_snapshots s USING (tenant_id)
+          WHERE w.tenant_id=$1 AND s.bmo_plan_version_id=$2
+            AND w.entitlement_key='mcp.billable_operations.per_period'
+            AND w.window_start=(s.effective->w.entitlement_key->>'period_start')::timestamptz
+            AND w.window_end=(s.effective->w.entitlement_key->>'period_end')::timestamptz
+            AND w.window_start<=clock_timestamp() AND w.window_end>clock_timestamp()
+            AND (w.hard_limit,w.reserved,w.consumed)=(1,0,0)",
+            &[&handle.tenant_id, &plan],
+        )
+        .expect("one unused slot in the projected period")
+        .get(0);
+    (plan, epoch, start)
+}
+
+fn assert_read_lease_charge(
+    handle: &mut Handle,
+    operation: &str,
+    actor: Uuid,
+    (plan, epoch, start): (Uuid, i64, String),
+) {
+    let tenant = handle.tenant_id;
+    let audit = handle
+        .admin
+        .query_one(
+            "SELECT request_id::uuid, array_agg(audit_event_id ORDER BY audit_seq),
+                count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
+                                   AND metadata->>'plan'=$4),
+                bool_and(actor_type='SERVICE_CREDENTIAL' AND actor_id=$3 AND result='OK')
+                AND array_agg(action ORDER BY audit_seq)=
+                    ARRAY['MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED','MCP_REQUEST_FINISHED']
+           FROM control.audit_events
+          WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id=$2
+          GROUP BY request_id",
+            &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
+        )
+        .expect("one audited request for the read operation");
+    let request: Uuid = audit.get(0);
+    assert!(
+        !request.is_nil() && audit.get::<_, bool>(3),
+        "{operation} {request}: actor, result and audit order"
+    );
+    let ids: Vec<Uuid> = audit.get(1);
+    let counts = handle
+        .admin
+        .query_one(
+            "SELECT count(*),
+                count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
+                  AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
+                  AND j.window_start::text=$6 AND j.slot=0
+                  AND l.kind='PERIOD' AND l.entitlement_key='mcp.billable_operations.per_period'
+                  AND l.plan_version_id=$7 AND l.granted_slots=1
+                  AND (h.operation,h.principal_id,h.authorization_epoch,h.request_fingerprint)
+                     =(j.operation,j.principal_id,j.authorization_epoch,j.request_fingerprint)
+                  AND (h.lease_id,h.window_start,h.slot,h.journal_event_id)
+                     =(j.lease_id,j.window_start,j.slot,j.event_id)
+                  AND (h.plan_version_id,h.gateway_boot_id,h.fence_generation)
+                     =(l.plan_version_id,l.gateway_boot_id,l.fence_generation)
+                  AND h.reserved_audit_id=$8 AND h.terminal_audit_id=$9),
+                (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1),
+                EXISTS (SELECT FROM control.usage_reservations
+                         WHERE tenant_id=$1 AND request_id=$2 AND operation=$3 AND principal_id=$4
+                           AND window_start::text=$6 AND units=1 AND status='CONSUMED')
+           FROM ops.usage_journal j LEFT JOIN control.quota_leases l
+             USING (tenant_id,lease_id,window_start)
+           LEFT JOIN control.memory_get_lease_slots h
+             ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id AND h.state='CONSUMED'
+          WHERE j.tenant_id=$1",
+            &[
+                &tenant, &request, &operation, &actor, &epoch, &start, &plan, &ids[0], &ids[1],
+            ],
+        )
+        .expect("journal, durable read slot and legacy reservations");
+    let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+    let window = read_window_counts(handle);
+    assert_eq!(
+        actual,
+        (1, 1, 0),
+        "{operation} {request}: total journal, matching lease charge, legacy reservations, window={window:?}, same-request legacy debit={}",
+        counts.get::<_, bool>(3)
+    );
+    assert_eq!(audit.get::<_, i64>(2), 2, "both quota audits bind the plan");
+    assert_eq!(window, (1, 0), "one reserved slot without a second debit");
+}
+
+#[test]
 fn read_quota_memory_enumerate_charges_its_own_lease_once() {
     assert_enumeration_lease(
         "read_quota_memory_enumerate_lease",
@@ -16415,24 +16720,7 @@ fn assert_local_read_lease(
         let credential = enumeration_credential(&mut handle, "local");
         handle.seed_current_entitlement_and_window(1);
         let (memory, arguments) = seed(&mut handle);
-        let tenant = handle.tenant_id;
-        let actor = credential.api_key_id;
-        let (plan, epoch) = receipt_journal_plan(&mut handle);
-        let start_at: String = handle
-            .admin
-            .query_one(
-                "SELECT w.window_start::text FROM control.quota_windows w
-               JOIN control.entitlement_snapshots s USING (tenant_id)
-              WHERE w.tenant_id=$1 AND s.bmo_plan_version_id=$2
-                AND w.entitlement_key='mcp.billable_operations.per_period'
-                AND w.window_start=(s.effective->w.entitlement_key->>'period_start')::timestamptz
-                AND w.window_end=(s.effective->w.entitlement_key->>'period_end')::timestamptz
-                AND w.window_start <= clock_timestamp() AND w.window_end > clock_timestamp()
-                AND (w.hard_limit,w.reserved,w.consumed)=(1,0,0)",
-                &[&tenant, &plan],
-            )
-            .expect("projected plan with one unused slot")
-            .get(0);
+        let issued = single_read_plan(&mut handle);
         let (status, response) = handle.rt.block_on(async {
             let runtime = handle.fresh_runtime().await.expect("read quota runtime");
             let (address, server) = start(application(&handle, runtime)).await;
@@ -16444,54 +16732,7 @@ fn assert_local_read_lease(
         assert_eq!(status, 200, "{response}");
         assert_response(&response, memory);
 
-        let audit = handle
-            .admin
-            .query_one(
-                "SELECT request_id::uuid,
-                    count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
-                                       AND metadata->>'plan'=$4),
-                    bool_and(actor_id=$3 AND actor_type='SERVICE_CREDENTIAL' AND result='OK')
-                    AND array_agg(action ORDER BY audit_seq)=
-                        ARRAY['MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED','MCP_REQUEST_FINISHED']
-               FROM control.audit_events
-              WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id=$2
-              GROUP BY request_id",
-                &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
-            )
-            .expect("one successful read with matching credential and ordered audits");
-        let request: Uuid = audit.get(0);
-        assert!(
-            !request.is_nil() && audit.get::<_, bool>(2),
-            "{operation} identity and audit order"
-        );
-
-        let counts = handle.admin.query_one(
-            "SELECT count(*),
-                    count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
-                      AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
-                      AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
-                      AND l.entitlement_key='mcp.billable_operations.per_period'
-                      AND l.granted_slots=1 AND j.slot=0
-                      AND h.operation=j.operation AND h.plan_version_id=l.plan_version_id
-                      AND (h.lease_id,h.window_start,h.slot)=(j.lease_id,j.window_start,j.slot)
-                      AND h.journal_event_id=j.event_id),
-                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
-               FROM ops.usage_journal j LEFT JOIN control.quota_leases l
-                 USING (tenant_id,lease_id,window_start)
-               LEFT JOIN control.memory_get_lease_slots h
-                 ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
-                AND h.state='CONSUMED'
-              WHERE j.tenant_id=$1",
-            &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan],
-        ).expect("local read journal and legacy reservations");
-        let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
-        assert_eq!(
-            actual,
-            (1, 1, 0),
-            "{operation} {request}: total journal, matching lease charge, legacy reservations"
-        );
-        assert_eq!(audit.get::<_, i64>(1), 2, "both quota audits bind the plan");
-        assert_eq!(read_window_counts(&mut handle), (1, 0));
+        assert_read_lease_charge(&mut handle, operation, credential.api_key_id, issued);
     });
 }
 
