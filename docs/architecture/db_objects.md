@@ -2441,6 +2441,24 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+
+### `control.finish_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.guard_anonymous_claim_trust_authority_append_only`
@@ -2545,6 +2563,24 @@ executed by:
 - RLS: —
 - FORCE: —
 - created in: 0357_memory_get_lease_slots
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
+### `control.hold_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
 
 grants (runtime roles):
 - role_gateway: EXECUTE
@@ -2737,6 +2773,25 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::login_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.lookup_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.maintenance_tenant_page`
 - kind: function (SECURITY DEFINER)
@@ -4915,7 +4970,6 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
-- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 - kind: function (SECURITY DEFINER)
