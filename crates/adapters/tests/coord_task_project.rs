@@ -753,6 +753,78 @@ fn g_m18_6_g_a_backfilled_edge_that_ends_in_the_future_is_cut_at_the_move() {
     );
 }
 
+/// ADR-0102 D-A/D-D: a future CONTAINS skipped by backfill must not join P2 after a successful move.
+#[test]
+fn g_m18_6_i_unfiled_move_supersedes_a_future_contains() {
+    run_db_fixture::<Fixture, _>(
+        "g_m18_6_i_unfiled_move_supersedes_a_future_contains",
+        |mut handle| {
+            let (p1, p2, authz) = world(&mut handle);
+            let task = submit(&handle);
+            let run = claim(&handle, task);
+            let home = unfiled(&mut handle);
+            assert!(
+                handle
+                    .auth
+                    .allowed_workspace_ids()
+                    .contains(&WorkspaceId(handle.workspace_id))
+            );
+
+            let seed = handle
+                .admin
+                .query_one(
+                    "INSERT INTO private.project_task_relations (tenant_id, relation_id, revision, src_id, dst_id, \
+                       relation_kind, valid, decided_by, factual_evidence_ids, authorization_evidence_id) \
+                     VALUES ($1, uuidv7(), 1, $2, $3, 'CONTAINS', \
+                       tstzmultirange(tstzrange(now() + interval '30 days', NULL, '[)')), \
+                       'rule:fixture@1', '{}', $4) \
+                     RETURNING (extract(epoch FROM lower(valid)) * 1000000)::bigint, valid @> now()",
+                    &[&handle.tenant_id, &p1, &task.0, &authz],
+                )
+                .expect("seed the future P1 edge left by 0289");
+            let b: i64 = seed.get(0);
+            let current: bool = seed.get(1);
+            let initial = column(&mut handle, task);
+            let rows = relation_rows(&mut handle, task);
+            let legacy = attribute(&handle, &run, b);
+            if initial != home || rows != 1 || current || legacy != [p1] {
+                purge_relations(&mut handle);
+                panic!(
+                    "legacy control: column={initial}, Unfiled={home}, rows={rows}, current={current}, A3({b})={legacy:?}, expected only {p1}"
+                );
+            }
+            if let Err(error) = move_task(&handle, authz, task, p2) {
+                purge_relations(&mut handle);
+                panic!("Unfiled -> P2 refused before post-move checks: {error:?}");
+            }
+
+            let placed = column(&mut handle, task);
+            let on_p1 = edges(&mut handle, p1, task);
+            let on_p2 = edges(&mut handle, p2, task);
+            let broken = violations(&mut handle);
+            let a3 = [b - 1, b, b + 1].map(|at| attribute(&handle, &run, at));
+            eprintln!(
+                "B={b} P1={p1} {on_p1:?} P2={p2} {on_p2:?} column={placed} violations={broken:?} A3(-1us,0,+1us)={a3:?}"
+            );
+            purge_relations(&mut handle);
+            assert_eq!(placed, p2, "the column follows the move");
+            assert!(
+                on_p2
+                    .last()
+                    .and_then(|e| e.2.last())
+                    .is_some_and(|&(t, end)| end.is_none() && b - t > 86_400_000_000),
+                "P2 must open more than a day before B"
+            );
+            assert_eq!(
+                a3,
+                [vec![p2], vec![p2], vec![p2]],
+                "only P2 across the legacy boundary"
+            );
+            assert_eq!(broken, Vec::<String>::new(), "the mapping holds");
+        },
+    );
+}
+
 /// G-M18-6 (d): `relation_repo::append_revision` refuses a CONTAINS edge before any SQL, so the door is the only way
 /// in; the same call for `REFERENCES` is the positive control.
 #[test]
