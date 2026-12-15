@@ -3,12 +3,12 @@
 //!   refuse-before-write budget, verification and label identity, expire only after VERIFIED, retention 2, the
 //!   repository on its own filesystem, the weak-subkey check and the env-file wrapper. Each test names the fault that
 //!   turns it red.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, serde_json, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, serde_json, sqlx, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
 //!   PostgreSQL(role_maintenance) w=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures],
 //!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
 //!   CARGO_BIN_EXE_humaux-maintenance, HOME,
 //!   HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_PG_PORT, PATH];
-//!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, maintenance::tests::support::containers, maintenance::tests::support::throwaway, testkit::disposable]
+//!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, maintenance::migration_manifest, maintenance::tests::support::containers, maintenance::tests::support::throwaway, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [receipts go to a throwaway database humaux_thread_c37_bk_<pid>_<n> on the dev cluster, the backed-up
 //!   cluster is a scratch project humaux-c37-<purpose>-<pid>-<n> from deploy/compose/backup.yml; both are removed by
@@ -725,6 +725,8 @@ fn knowledge_verified_cannot_reuse_a_physical_manifest() {
         "{pg}"
     );
     let constraint = pg.constraint().expect("named kind consistency constraint");
+    assert_eq!(pg.code().as_deref(), Some("23503"));
+    assert_eq!(constraint, "backup_receipts_verified_set_kind_fk");
     assert!(
         !matches!(
             constraint,
@@ -738,6 +740,235 @@ fn knowledge_verified_cannot_reuse_a_physical_manifest() {
     assert_eq!(physical(&mut db), before);
     assert_eq!(count(&mut db, "ops.backup_sets"), 1);
     assert_eq!(count(&mut db, "ops.backup_receipts"), 1);
+}
+
+#[test]
+fn backup_set_kind_upgrade_preserves_physical_rows_and_refuses_ambiguous_history() {
+    let Some(mut db) = throwaway::db_through(
+        "backup_set_kind_upgrade_preserves_physical_rows_and_refuses_ambiguous_history",
+        "ci_m23_dr04",
+        Some("0365"),
+    ) else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(db.client()).unwrap();
+    let manifest = humaux_maintenance::migration_manifest::parse_manifest(
+        "0366_backup_set_kind.manifest.toml",
+        include_str!("../../../migrations/0366_backup_set_kind.manifest.toml"),
+    )
+    .unwrap();
+    let sql = include_str!("../../../migrations/0366_backup_set_kind.sql");
+    // dep: PostgreSQL(role_maintenance) — a verified set and a registration interrupted before its receipt
+    db.sql(
+        "BEGIN; SET LOCAL ROLE role_maintenance; \
+         INSERT INTO ops.backup_sets (backup_label, manifest_sha256) VALUES \
+           ('bound', sha256('a'::bytea)), ('verified', sha256('b'::bytea)); \
+         INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
+           manifest_sha256, verify_exit, verified_manifest_sha256, outcome) \
+         SELECT backup_label, 'full', now(), now(), manifest_sha256, 0, manifest_sha256, 'VERIFIED' \
+         FROM ops.backup_sets WHERE backup_label = 'verified'; \
+         INSERT INTO ops.backup_receipts (backup_label, backup_type, outcome, failure) \
+         VALUES ('verified', 'knowledge', 'FAILED', 'synthetic'); COMMIT;",
+    );
+    let snapshot = |tx: &mut postgres::Transaction<'_>| {
+        tx.query_one(
+            "SELECT jsonb_build_array( \
+               (SELECT jsonb_agg(to_jsonb(s) - 'is_knowledge' ORDER BY backup_label) FROM ops.backup_sets s), \
+               (SELECT jsonb_agg(to_jsonb(r) - 'verified_is_knowledge' ORDER BY receipt_id) FROM ops.backup_receipts r), \
+               (SELECT jsonb_agg(relacl ORDER BY oid) FROM pg_class \
+                WHERE oid IN ('ops.backup_sets'::regclass, 'ops.backup_receipts'::regclass)), \
+               (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ops.backup_receipts'::regclass \
+                AND conname = 'backup_receipts_backup_type_check'))",
+            &[],
+        ).unwrap().get::<_, Value>(0)
+    };
+    for label in ["bound", "verified"] {
+        let mut tx = db.client().transaction().unwrap();
+        assert!(
+            tx.query_one(manifest.precheck.as_str(), &[])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        tx.batch_execute("SET LOCAL ROLE role_maintenance").unwrap();
+        assert_eq!(tx.execute(
+            "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
+               manifest_sha256, verify_exit, verified_manifest_sha256, outcome) \
+             SELECT backup_label, 'knowledge', now(), now(), manifest_sha256, 0, manifest_sha256, 'VERIFIED' \
+             FROM ops.backup_sets WHERE backup_label = $1", &[&label],
+        ).unwrap(), 1);
+        tx.batch_execute("RESET ROLE").unwrap();
+        assert!(
+            !tx.query_one(manifest.precheck.as_str(), &[])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        let before = snapshot(&mut tx);
+        let mut attempt = tx.transaction().unwrap();
+        let error = attempt.batch_execute(sql).unwrap_err();
+        let pg = error.as_db_error().unwrap();
+        assert_eq!(pg.code().code(), "23514");
+        assert_eq!(
+            pg.message(),
+            "0366: legacy knowledge verification requires independent registration evidence"
+        );
+        attempt.rollback().unwrap();
+        assert_eq!(snapshot(&mut tx), before);
+        tx.rollback().unwrap();
+    }
+    let mut tx = db.client().transaction().unwrap();
+    let before = snapshot(&mut tx);
+    assert!(
+        tx.query_one(manifest.precheck.as_str(), &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    tx.batch_execute(sql).unwrap();
+    assert!(
+        tx.query_one(manifest.postcheck.as_str(), &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    assert_eq!(snapshot(&mut tx), before);
+    assert_eq!(
+        tx.query_one(
+            "SELECT count(*) FROM ops.backup_sets WHERE NOT is_knowledge",
+            &[]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    tx.commit().unwrap();
+}
+
+async fn verify_knowledge_isolation(
+    port: &MaintenanceDbPool,
+    label: &str,
+    physical: &str,
+    digest: &[u8],
+) {
+    use humaux_adapters::maintenance_repo::newest_verified_set;
+
+    let now = time::OffsetDateTime::now_utc();
+    let mut receipt = BackupReceipt {
+        kind: BackupReceiptKind::Knowledge,
+        backup_label: Some(label.into()),
+        backup_started_at: Some(now),
+        backup_stopped_at: Some(now),
+        manifest_sha256: Some(digest.to_vec()),
+        verified_manifest_sha256: Some(digest.to_vec()),
+        verify_exit: Some(0),
+        ..Default::default()
+    };
+    record_receipt(port, &receipt).await.unwrap();
+    assert!(port.status_snapshot().await.unwrap().sets.is_empty());
+    assert_eq!(newest_verified_set(port).await.unwrap(), None);
+    for error in [
+        port.first_verified_manifest(label).await.unwrap_err(),
+        port.bind_backup_set(label, digest).await.unwrap_err(),
+        port.bind_backup_set(label, &[5; 32]).await.unwrap_err(),
+    ] {
+        assert!(matches!(error, sqlx::Error::Protocol(ref message)
+                if message == "physical backup label already registered for knowledge"));
+    }
+    receipt.kind = BackupReceiptKind::Full;
+    let error = record_receipt(port, &receipt).await.unwrap_err();
+    let pg = error.as_database_error().unwrap();
+    assert_eq!(pg.code().as_deref(), Some("23503"));
+    assert_eq!(
+        pg.constraint(),
+        Some("backup_receipts_verified_set_kind_fk")
+    );
+
+    port.bind_backup_set(physical, digest).await.unwrap();
+    port.bind_backup_set(physical, digest).await.unwrap();
+    port.bind_backup_set(physical, &[5; 32]).await.unwrap();
+    assert_eq!(
+        port.first_verified_manifest(physical).await.unwrap(),
+        Some(digest.to_vec())
+    );
+    receipt.backup_label = Some(physical.into());
+    let earlier = now - time::Duration::hours(1);
+    receipt.backup_started_at = Some(earlier);
+    receipt.backup_stopped_at = Some(earlier);
+    record_receipt(port, &receipt).await.unwrap();
+    let status = port.status_snapshot().await.unwrap();
+    assert_eq!(status.sets.len(), 1);
+    assert!(status.sets[0].verified);
+    assert_eq!(status.sets[0].label, physical);
+    let selected = newest_verified_set(port).await.unwrap().unwrap();
+    assert_eq!(selected.label, physical);
+    assert_eq!(selected.manifest_sha256, digest);
+    receipt.manifest_sha256 = Some(vec![5; 32]);
+    receipt.verified_manifest_sha256 = receipt.manifest_sha256.clone();
+    let error = record_receipt(port, &receipt).await.unwrap_err();
+    let pg = error.as_database_error().unwrap();
+    assert_eq!(pg.code().as_deref(), Some("23503"));
+    assert_eq!(pg.constraint(), Some("backup_receipts_verified_set_fk"));
+    record_receipt(
+        port,
+        &BackupReceipt {
+            kind: BackupReceiptKind::Knowledge,
+            backup_label: Some(physical.into()),
+            failure: Some("synthetic collision".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(port.status_snapshot().await.unwrap(), status);
+    assert_eq!(newest_verified_set(port).await.unwrap(), Some(selected));
+}
+
+#[test]
+fn knowledge_registration_blocks_physical_reuse_without_changing_physical_selection() {
+    let Some(mut db) = throwaway::db(
+        "knowledge_registration_blocks_physical_reuse_without_changing_physical_selection",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(db.client()).unwrap();
+    let label = "20261215-120000F";
+    let physical = "20261215-110000F";
+    let digest = vec![4u8; 32];
+    // dep: PostgreSQL(role_maintenance) — only the fixture registers a knowledge set
+    db.sql("SET ROLE role_maintenance");
+    let register = "INSERT INTO ops.backup_sets (backup_label, manifest_sha256, is_knowledge) \
+                    VALUES ($1, $2, true) ON CONFLICT (backup_label, is_knowledge) DO NOTHING";
+    assert_eq!(
+        db.client().execute(register, &[&label, &digest]).unwrap(),
+        1
+    );
+    assert_eq!(
+        db.client().execute(register, &[&label, &digest]).unwrap(),
+        0
+    );
+    let forged = db.client().execute(
+        "INSERT INTO ops.backup_receipts (backup_label, backup_type, outcome, failure, verified_is_knowledge) \
+         VALUES ($1, 'knowledge', 'FAILED', 'synthetic', false)",
+        &[&label],
+    ).unwrap_err();
+    assert_eq!(forged.as_db_error().unwrap().code().code(), "428C9");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // dep: PostgreSQL(role_maintenance) — real physical writer and status readers
+    let port = runtime
+        .block_on(MaintenanceDbPool::connect(&db.maintenance_dsn))
+        .unwrap();
+    runtime.block_on(verify_knowledge_isolation(&port, label, physical, &digest));
+    let error = db
+        .client()
+        .execute(register, &[&physical, &digest])
+        .unwrap_err();
+    let pg = error.as_db_error().unwrap();
+    assert_eq!(pg.code().code(), "23505");
+    assert_eq!(pg.constraint(), Some("backup_sets_pkey"));
+    db.sql("RESET ROLE");
+    assert_eq!(count(&mut db, "ops.backup_sets"), 2);
+    assert_eq!(count(&mut db, "ops.backup_receipts"), 3);
 }
 
 /// T-J3: a byte flipped in a bundle of a verified set makes `backup verify` FAILED (exit 1). SP-1: pgBackRest's

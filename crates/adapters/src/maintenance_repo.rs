@@ -1030,11 +1030,22 @@ impl BackupEvidencePort for MaintenanceDbPool {
     }
 
     async fn first_verified_manifest(&self, label: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        // #324: pre-0366 registrations have no kind column and belong to the physical writer.
         // dep: PostgreSQL(role_maintenance) — ops.backup_sets SELECT (0234)
-        sqlx::query_scalar("SELECT manifest_sha256 FROM ops.backup_sets WHERE backup_label = $1")
-            .bind(label)
-            .fetch_optional(self.pool())
-            .await
+        let binding = sqlx::query_as::<_, (Vec<u8>, bool)>(
+            "SELECT manifest_sha256, (to_jsonb(s)->>'is_knowledge')::boolean IS TRUE \
+             FROM ops.backup_sets s WHERE backup_label = $1",
+        )
+        .bind(label)
+        .fetch_optional(self.pool())
+        .await?;
+        match binding {
+            Some((_, true)) => Err(sqlx::Error::Protocol(
+                "physical backup label already registered for knowledge".into(),
+            )),
+            Some((digest, false)) => Ok(Some(digest)),
+            None => Ok(None),
+        }
     }
 
     async fn bind_backup_set(
