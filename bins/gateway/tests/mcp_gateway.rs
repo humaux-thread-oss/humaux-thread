@@ -16364,6 +16364,138 @@ fn assert_enumeration_lease<T>(
 }
 
 #[test]
+fn read_quota_local_memory_grep_charges_its_own_lease_once() {
+    assert_local_read_lease(
+        "read_quota_local_memory_grep_charges_its_own_lease_once",
+        "memory.grep",
+        |handle| {
+            let hit = handle.seed_workspace_visible_context_record_with_content(
+                &json!({"title":"lease needle"}),
+            );
+            (
+                hit.memory_id,
+                json!({"action":"grep","pattern":"needle","workspace_id":handle.workspace_id}),
+            )
+        },
+        |response, memory| {
+            let page = assert_tool_response(response, ToolName::Memory);
+            assert_eq!(grep_keys(response), [(memory.to_string(), 1)]);
+            assert_eq!(page["items"][0]["line"], "lease needle");
+            assert_eq!(page["total_matching_lines"], 1);
+        },
+    );
+}
+
+#[test]
+fn read_quota_local_context_assemble_charges_its_own_lease_once() {
+    assert_local_read_lease(
+        "read_quota_local_context_assemble_charges_its_own_lease_once",
+        "context.assemble",
+        |handle| {
+            let record = handle.seed_workspace_visible_context_record();
+            (
+                record.memory_id,
+                json!({"workspace_id":handle.workspace_id}),
+            )
+        },
+        |response, memory| assert_context_response(response, memory, 5),
+    );
+}
+
+fn assert_local_read_lease(
+    name: &str,
+    operation: &str,
+    seed: impl FnOnce(&mut Handle) -> (Uuid, Value),
+    assert_response: impl FnOnce(&Value, Uuid),
+) {
+    let _metrics = CONTEXT_METRIC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let credential = enumeration_credential(&mut handle, "local");
+        handle.seed_current_entitlement_and_window(1);
+        let (memory, arguments) = seed(&mut handle);
+        let tenant = handle.tenant_id;
+        let actor = credential.api_key_id;
+        let (plan, epoch) = receipt_journal_plan(&mut handle);
+        let start_at: String = handle
+            .admin
+            .query_one(
+                "SELECT w.window_start::text FROM control.quota_windows w
+               JOIN control.entitlement_snapshots s USING (tenant_id)
+              WHERE w.tenant_id=$1 AND s.bmo_plan_version_id=$2
+                AND w.entitlement_key='mcp.billable_operations.per_period'
+                AND w.window_start=(s.effective->w.entitlement_key->>'period_start')::timestamptz
+                AND w.window_end=(s.effective->w.entitlement_key->>'period_end')::timestamptz
+                AND w.window_start <= clock_timestamp() AND w.window_end > clock_timestamp()
+                AND (w.hard_limit,w.reserved,w.consumed)=(1,0,0)",
+                &[&tenant, &plan],
+            )
+            .expect("projected plan with one unused slot")
+            .get(0);
+        let (status, response) = handle.rt.block_on(async {
+            let runtime = handle.fresh_runtime().await.expect("read quota runtime");
+            let (address, server) = start(application(&handle, runtime)).await;
+            let (tool, _) = operation.split_once('.').expect("MCP operation");
+            let response = tool_call(address, tool, &credential.bearer, arguments).await;
+            stop_server(server).await.expect("stop local read fixture");
+            response
+        });
+        assert_eq!(status, 200, "{response}");
+        assert_response(&response, memory);
+
+        let audit = handle
+            .admin
+            .query_one(
+                "SELECT request_id::uuid,
+                    count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
+                                       AND metadata->>'plan'=$4),
+                    bool_and(actor_id=$3 AND actor_type='SERVICE_CREDENTIAL' AND result='OK')
+                    AND array_agg(action ORDER BY audit_seq)=
+                        ARRAY['MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED','MCP_REQUEST_FINISHED']
+               FROM control.audit_events
+              WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id=$2
+              GROUP BY request_id",
+                &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
+            )
+            .expect("one successful read with matching credential and ordered audits");
+        let request: Uuid = audit.get(0);
+        assert!(
+            !request.is_nil() && audit.get::<_, bool>(2),
+            "{operation} identity and audit order"
+        );
+
+        let counts = handle.admin.query_one(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
+                      AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
+                      AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
+                      AND l.entitlement_key='mcp.billable_operations.per_period'
+                      AND l.granted_slots=1 AND j.slot=0
+                      AND h.operation=j.operation AND h.plan_version_id=l.plan_version_id
+                      AND (h.lease_id,h.window_start,h.slot)=(j.lease_id,j.window_start,j.slot)
+                      AND h.journal_event_id=j.event_id),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+               FROM ops.usage_journal j LEFT JOIN control.quota_leases l
+                 USING (tenant_id,lease_id,window_start)
+               LEFT JOIN control.memory_get_lease_slots h
+                 ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
+                AND h.state='CONSUMED'
+              WHERE j.tenant_id=$1",
+            &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan],
+        ).expect("local read journal and legacy reservations");
+        let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+        assert_eq!(
+            actual,
+            (1, 1, 0),
+            "{operation} {request}: total journal, matching lease charge, legacy reservations"
+        );
+        assert_eq!(audit.get::<_, i64>(1), 2, "both quota audits bind the plan");
+        assert_eq!(read_window_counts(&mut handle), (1, 0));
+    });
+}
+
+#[test]
 fn native_mcp_context_records_final_metric_only_after_quota_settlement() {
     assert_local_read_final_metric_after_settlement(
         "context",
