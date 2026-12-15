@@ -74,11 +74,48 @@ fn env_or_skip(test: &str, name: &str, dep: ExternalDep) -> Option<String> {
     }
 }
 
-/// A loopback port free at the moment of the call (the xtask e2e_onboard::free_port pattern).
-fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a free loopback port")
+struct StartupPorts {
+    _lock: std::fs::File,
+    listeners: [TcpListener; 2],
+}
+
+fn open_test_executable() -> std::fs::File {
+    std::fs::File::open(std::env::current_exe().expect("test executable"))
+        .expect("open test executable")
+}
+
+fn reserve_ports() -> (StartupPorts, [SocketAddr; 2]) {
+    // #34: nextest runs separate processes. Lock this suite's executable through /livez.
+    let lock = open_test_executable();
+    lock.lock().expect("serialize gateway startup");
+    let ports = StartupPorts {
+        _lock: lock,
+        listeners: std::array::from_fn(|_| {
+            TcpListener::bind("127.0.0.1:0").expect("reserve a loopback port")
+        }),
+    };
+    let addrs = ports
+        .listeners
+        .each_ref()
+        .map(|l| l.local_addr().expect("loopback address"));
+    (ports, addrs)
+}
+
+#[test]
+fn gateway_ports_are_distinct_and_reserved_until_handoff() {
+    let (ports, [bind, ops]) = reserve_ports();
+    assert_ne!(bind.port(), ops.port());
+    for addr in [bind, ops] {
+        assert_eq!(
+            TcpListener::bind(addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+    }
+    drop(ports.listeners);
+    assert!(matches!(
+        open_test_executable().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
 }
 
 /// `/tmp` directly: a macOS temp dir plus a name overflows `sockaddr_un`'s path limit.
@@ -240,7 +277,7 @@ struct Gateway {
 
 impl Gateway {
     /// Spawns with exactly `env` as its `HUMAUX_GATEWAY_*` set and waits for `/livez`.
-    fn start(env: &BTreeMap<String, String>) -> Self {
+    fn start(ports: StartupPorts, env: &BTreeMap<String, String>) -> Self {
         let bind = env[&format!("{PREFIX}BIND_ADDR")]
             .parse()
             .expect("bind addr");
@@ -251,13 +288,13 @@ impl Gateway {
                 command.env_remove(key);
             }
         }
-        // dep: subprocess(humaux-gateway) — the binary under test
-        let child = command
+        command
             .envs(env)
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn humaux-gateway");
+            .stderr(Stdio::inherit());
+        drop(ports.listeners);
+        // dep: subprocess(humaux-gateway) — the binary under test
+        let child = command.spawn().expect("spawn humaux-gateway");
         let mut gateway = Self { child };
         let deadline = Instant::now() + START;
         loop {
@@ -265,7 +302,10 @@ impl Gateway {
                 return gateway;
             }
             if let Some(status) = gateway.child.try_wait().expect("inspect gateway") {
-                panic!("gateway exited during boot: {status}");
+                panic!(
+                    "gateway exited during boot: {status} (bind={bind}, ops={})",
+                    env[METRICS_ADDR]
+                );
             }
             assert!(Instant::now() < deadline, "gateway did not answer /livez");
             std::thread::sleep(Duration::from_millis(50));
@@ -380,8 +420,8 @@ fn metrics_carry_the_nine_gateway_families_on_the_ops_listener_only() {
     let Some(dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres) else {
         return;
     };
-    let (bind, ops) = (free_addr(), free_addr());
-    let _gateway = Gateway::start(&base_env(&dsn, bind, ops));
+    let (ports, [bind, ops]) = reserve_ports();
+    let _gateway = Gateway::start(ports, &base_env(&dsn, bind, ops));
     let (code, head, body) = get(ops, "/metrics").expect("/metrics answers");
     assert_eq!(code, 200, "{body}");
     assert!(
@@ -418,10 +458,10 @@ fn readyz_flips_with_the_retrieval_socket_and_names_it_only_in_status() {
     };
     let socket = socket_path();
     let worker = FakeWorker::bind(&socket, WORKER_READY);
-    let (bind, ops) = (free_addr(), free_addr());
+    let (ports, [bind, ops]) = reserve_ports();
     let mut env = base_env(&dsn, bind, ops);
     with_semantic(&mut env, &socket, &qdrant);
-    let _gateway = Gateway::start(&env);
+    let _gateway = Gateway::start(ports, &env);
     let flip = 2 * INTERVAL + Duration::from_millis(500);
     let ready = poll(bind, "/readyz", flip, |(c, _, _)| *c == 200).expect("/readyz");
     assert_eq!(
@@ -494,8 +534,11 @@ fn readyz_requires_current_postgres_schema() {
     for (stop_before, expected) in [(Some(head), 503), (None, 200)] {
         let db =
             throwaway_db::create_before("c34_gw_schema", stop_before).expect("migrated fixture");
-        let (bind, ops) = (free_addr(), free_addr());
-        let _gateway = Gateway::start(&base_env(&with_db(&gateway_dsn, &db.name), bind, ops));
+        let (ports, [bind, ops]) = reserve_ports();
+        let _gateway = Gateway::start(
+            ports,
+            &base_env(&with_db(&gateway_dsn, &db.name), bind, ops),
+        );
         let snapshot = poll(
             ops,
             "/status",
@@ -570,8 +613,8 @@ fn readyz_names_missing_ledger_entry_with_callable_probe() {
         .get(0);
     assert_eq!(reported.as_deref(), Some(missing.as_str()));
 
-    let (bind, ops) = (free_addr(), free_addr());
-    let _gateway = Gateway::start(&base_env(&gateway_dsn, bind, ops));
+    let (ports, [bind, ops]) = reserve_ports();
+    let _gateway = Gateway::start(ports, &base_env(&gateway_dsn, bind, ops));
     let ready = get(bind, "/readyz").expect("/readyz");
     let live = get(bind, "/livez").expect("/livez");
     let pg = &status(ops)["readiness"]["pg"];
@@ -606,8 +649,11 @@ fn readyz_is_not_ready_when_postgres_refuses_and_status_names_pg() {
         return;
     };
     let db = throwaway_db::create("c34_gw").expect("migrated fixture");
-    let (bind, ops) = (free_addr(), free_addr());
-    let _gateway = Gateway::start(&base_env(&with_db(&gateway_dsn, &db.name), bind, ops));
+    let (ports, [bind, ops]) = reserve_ports();
+    let _gateway = Gateway::start(
+        ports,
+        &base_env(&with_db(&gateway_dsn, &db.name), bind, ops),
+    );
     let flip = 2 * INTERVAL + Duration::from_millis(500);
     let ready = poll(bind, "/readyz", flip, |(c, _, _)| *c == 200).expect("/readyz");
     assert_eq!(ready.0, 200, "{ready:?}");
@@ -647,7 +693,7 @@ fn status_never_carries_a_secret_value() {
     let Some(dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres) else {
         return;
     };
-    let (bind, ops) = (free_addr(), free_addr());
+    let (ports, [bind, ops]) = reserve_ports();
     let mut env = base_env(&dsn, bind, ops);
     let secrets: Vec<String> = registry()
         .into_iter()
@@ -668,7 +714,7 @@ fn status_never_carries_a_secret_value() {
         env.insert(name.clone(), value);
         canaries.push(canary);
     }
-    let _gateway = Gateway::start(&env);
+    let _gateway = Gateway::start(ports, &env);
     let (code, _, body) = get(ops, "/status").expect("/status answers");
     assert_eq!(code, 200, "{body}");
     for (name, canary) in secrets.iter().zip(&canaries) {
@@ -725,11 +771,8 @@ fn status_never_carries_a_secret_value() {
 #[test]
 fn a_non_loopback_or_missing_ops_address_exits_naming_the_key() {
     for value in [Some("0.0.0.0:19999"), None] {
-        let mut env = base_env(
-            "postgres://unused@127.0.0.1:1/none",
-            free_addr(),
-            free_addr(),
-        );
+        let (ports, [bind, ops]) = reserve_ports();
+        let mut env = base_env("postgres://unused@127.0.0.1:1/none", bind, ops);
         match value {
             Some(v) => env.insert(METRICS_ADDR.into(), v.into()),
             None => env.remove(METRICS_ADDR),
@@ -741,8 +784,10 @@ fn a_non_loopback_or_missing_ops_address_exits_naming_the_key() {
                 command.env_remove(key);
             }
         }
+        command.envs(&env);
+        drop(ports.listeners);
         // dep: subprocess(humaux-gateway) — boot with a refused ops address
-        let out = command.envs(&env).output().expect("run humaux-gateway");
+        let out = command.output().expect("run humaux-gateway");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{value:?}: {stderr}");
         assert!(stderr.contains(METRICS_ADDR), "{value:?}: {stderr}");
@@ -757,8 +802,8 @@ fn sigterm_drains_with_the_ops_listener_open_then_closes_it() {
     let Some(dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres) else {
         return;
     };
-    let (bind, ops) = (free_addr(), free_addr());
-    let mut gateway = Gateway::start(&base_env(&dsn, bind, ops));
+    let (ports, [bind, ops]) = reserve_ports();
+    let mut gateway = Gateway::start(ports, &base_env(&dsn, bind, ops));
     gateway.sigterm();
     let draining = poll(bind, "/readyz", Duration::from_secs(4), |(c, _, _)| {
         *c == 503
@@ -812,13 +857,13 @@ fn gateway_stage_iteration_exports_exact_set() {
     ) else {
         return;
     };
-    let (bind, ops) = (free_addr(), free_addr());
+    let (ports, [bind, ops]) = reserve_ports();
     let mut env = base_env(&dsn, bind, ops);
     env.insert(
         "HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS".into(),
         "1".into(),
     );
-    let _gateway = Gateway::start(&env);
+    let _gateway = Gateway::start(ports, &env);
     let initial = get(ops, "/metrics").expect("initial metrics").2;
     let readiness = "stage_last_run_timestamp_seconds{stage=\"gateway_readiness_refresh\"}";
     let first = initial
