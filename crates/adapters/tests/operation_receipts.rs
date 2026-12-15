@@ -1675,7 +1675,7 @@ fn memory_read_lease_excludes_historical_and_cross_operation_keys() {
 
         let request = Uuid::new_v4();
         let unsupported = GetLease {
-            operation: Some("artifact.list"),
+            operation: Some("memory.grep"),
             ..get
         };
         assert_eq!(
@@ -2182,13 +2182,8 @@ fn assert_pin_read_overlap(read_first: bool) {
 fn memory_enumerate_without_a_plan_and_other_reads_stay_legacy() {
     run_db_fixture::<Fixture, _>("memory_read_legacy_routing", |mut handle| {
         handle.seed_current_entitlement_and_window(8);
-        for (operation, leased) in [
-            ("memory.enumerate", false),
-            ("memory.grep", false),
-            ("artifact.list", false),
-            ("memory.grep", true),
-        ] {
-            if operation == "artifact.list" {
+        for operation in ["memory.enumerate", "memory.grep"] {
+            if operation == "memory.grep" {
                 seed_receipt_lease_plan(&mut handle, 1);
             }
             let request = Uuid::new_v4();
@@ -2206,11 +2201,6 @@ fn memory_enumerate_without_a_plan_and_other_reads_stay_legacy() {
                 .rt
                 .block_on(store.reserve(&handle.auth, input, &audit))
                 .unwrap();
-            if leased {
-                assert!(matches!(result, PostgresReadReservation::Leased { .. }));
-                assert_eq!(read_charge_rows(&mut handle, request, operation), (0, 1, 0));
-                continue;
-            }
             assert!(matches!(result, PostgresReadReservation::Legacy(_)));
             assert_eq!(read_charge_rows(&mut handle, request, operation), (1, 0, 0));
         }
