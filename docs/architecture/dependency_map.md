@@ -10882,6 +10882,7 @@ executed by:
 
 ### `ops.jobs`
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -12400,6 +12401,7 @@ executed by:
 
 ### `private.document_nodes`
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::document_storage`
 - (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
@@ -12709,6 +12711,7 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -18389,6 +18392,7 @@ modules naming it:
 - `adapters::retrieval_provisioning`
 - `adapters::retrieval_query_source`
 - `adapters::retrieve`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::console_session`
 - `adapters::tests::evidence_sources_dedupe`
 - `adapters::tests::facet_contract`

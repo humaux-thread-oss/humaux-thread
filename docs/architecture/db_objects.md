@@ -9912,6 +9912,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -13321,6 +13322,7 @@ foreign keys (outgoing):
 - fk: tenant_id, extraction_id -> private.document_extractions (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::document_storage`
 - (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
@@ -14005,6 +14007,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
