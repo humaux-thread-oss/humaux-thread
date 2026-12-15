@@ -21405,6 +21405,8 @@ modules naming it:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::model_stub`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `sha2` (normal)
@@ -21460,6 +21462,7 @@ modules naming it:
 - `gateway::tests::read_decoupling`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `tokio` (normal)
@@ -21498,6 +21501,7 @@ modules naming it:
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `uuid` (normal)
@@ -21593,6 +21597,7 @@ modules naming it:
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `humaux-testkit` (dev)
@@ -25336,9 +25341,9 @@ default run:
 - `bins/gateway/src/bootstrap.rs:4816` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4821` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4826` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/tests/mcp_gateway.rs:1204` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1210` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1362` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1207` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1213` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1365` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
