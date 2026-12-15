@@ -60,16 +60,24 @@ pub(crate) async fn bind_backup_set(
     label: &str,
     manifest_sha256: &[u8],
 ) -> Result<(), sqlx::Error> {
+    use humaux_application::knowledge_backup::BackupEvidencePort;
+
     // dep: PostgreSQL(role_maintenance) — ops.backup_sets INSERT (0234)
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO ops.backup_sets (backup_label, manifest_sha256) VALUES ($1, $2) \
          ON CONFLICT (backup_label) DO NOTHING",
     )
     .bind(label)
     .bind(manifest_sha256)
     .execute(pool.pool())
-    .await
-    .map(|_| ())
+    .await?;
+    if inserted.rows_affected() == 0 {
+        // A competing registration may only become visible in the next statement (#324).
+        pool.first_verified_manifest(label)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+    }
+    Ok(())
 }
 
 /// ADR-0064 10.11 D: the DR_EVIDENCE statement. `last_failed` / `last_archived` override `pg_stat_archiver`'s two

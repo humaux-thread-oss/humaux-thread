@@ -1,0 +1,42 @@
+migration_id = "0365_memory_read_lease_operation"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.memory_get_lease_slots') IS NOT NULL
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('control.memory_get_lease_slots')
+                    AND attname = 'operation' AND NOT attisdropped)
+   AND to_regprocedure('control.memory_get_lease_hold(uuid,uuid)') IS NOT NULL
+   AND to_regprocedure('control.lock_memory_get_request(uuid,uuid)') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_attribute a
+    JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    JOIN pg_constraint c ON c.conrelid = a.attrelid AND c.conkey = ARRAY[a.attnum]
+    JOIN pg_class t ON t.oid = a.attrelid
+    WHERE a.attrelid = 'control.memory_get_lease_slots'::regclass AND a.attname = 'operation' AND a.attnotnull
+      AND pg_get_expr(d.adbin, d.adrelid) = '''memory.get''::text'
+      AND c.conname = 'memory_get_lease_slots_operation_check' AND c.contype = 'c' AND c.convalidated
+      AND pg_get_constraintdef(c.oid) = 'CHECK ((operation = ANY (ARRAY[''memory.get''::text, ''memory.enumerate''::text])))'
+      AND t.relrowsecurity AND t.relforcerowsecurity AND pg_get_userbyid(t.relowner) = 'role_migration_owner'
+) AND NOT has_table_privilege('role_gateway','control.memory_get_lease_slots','SELECT,INSERT,UPDATE,DELETE')
+  AND NOT has_any_column_privilege('role_gateway','control.memory_get_lease_slots','SELECT,INSERT,UPDATE')
+  AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='control.memory_get_lease_slots'::regclass
+              AND tgname='require_memory_get_slot_audit' AND tgdeferrable AND tginitdeferred)
+  AND (SELECT count(*) = 6 FROM pg_proc p WHERE p.oid IN (
+    'control.hold_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid)'::regprocedure,
+    'control.finish_memory_get_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid)'::regprocedure,
+    'control.read_memory_get_slot(uuid,uuid,uuid,bigint,text)'::regprocedure,
+    'control.hold_memory_read_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,uuid,text)'::regprocedure,
+    'control.finish_memory_read_slot(uuid,uuid,uuid,bigint,text,uuid,uuid,bigint,timestamptz,integer,boolean,uuid,text)'::regprocedure,
+    'control.lookup_memory_read_slot(uuid,uuid,uuid,bigint,text,text)'::regprocedure)
+    AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'role_migration_owner'
+    AND has_function_privilege('role_gateway',p.oid,'EXECUTE')
+    AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                     WHERE a.grantee NOT IN (p.proowner,'role_gateway'::regrole)))
+  AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Migrate before enabling the new gateway. Stop new holds and finish in-flight reads before reverting the binary. Keep request fences, operation labels, old get signatures and terminal rows."
+backup_restore_requirement = "Use the pre-migration restore point under §46.1. Preserve the existing exclusions for boot-bound slots, leases, audit and journal. Never resume live holds from a knowledge archive."
