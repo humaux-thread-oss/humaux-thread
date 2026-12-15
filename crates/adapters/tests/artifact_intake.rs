@@ -1,13 +1,14 @@
 //! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe and upgrade contracts.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
-//!   services=[PostgreSQL(owner) r=[private.upload_sessions] w=[control.api_keys, control.memberships,
+//! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
+//!   services=[PostgreSQL(owner) r=[ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
+//!   w=[control.api_keys, control.memberships,
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.upload_sessions],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [session contracts use disposable PostgreSQL fixtures and rolled-back rows]
-//! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b
+//! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b, M17-6, #312
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -234,6 +235,104 @@ fn document_upload_port_resumes_and_commits_the_actual_bytes() {
             .unwrap()
     });
     assert_upload_rows(&mut client, &scope, receipt.0.session_id, receipt.1, &hash);
+}
+
+#[test]
+fn private_png_sessions_preserve_admission_state_and_deadline() {
+    let Ok(dsn) = std::env::var("HUMAUX_GATEWAY_PG_DSN") else {
+        skip_or_fail(
+            "private_png_sessions_preserve_admission_state_and_deadline",
+            "gateway DB DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    let db = throwaway_db::create("m17_png").expect("disposable database");
+    // dep: PostgreSQL(owner) — inspect quarantine independently of the gateway role.
+    let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
+    let scope = seed_document_scope(&mut client);
+    let volume = UploadVolume::new();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // dep: PostgreSQL(role_gateway) — reopen the same volume through the production port.
+    let pool = Arc::new(
+        runtime
+            .block_on(RuntimeDbPool::connect(&throwaway_db::with_db(
+                &dsn, &db.name,
+            )))
+            .unwrap(),
+    );
+    let tiny_png = hex::decode("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082").unwrap();
+    let mut oversize = tiny_png.clone();
+    oversize[16..20].copy_from_slice(&50_000_u32.to_be_bytes());
+    oversize[20..24].copy_from_slice(&50_000_u32.to_be_bytes());
+    for (bytes, expected) in [(tiny_png, "ACCEPTED"), (oversize, "REJECTED")] {
+        let upload = document_upload_port(Arc::clone(&pool), volume.0.clone()).unwrap();
+        let opened = runtime
+            .block_on(upload.create(
+                &scope,
+                CreateDocumentUpload {
+                    size_bytes: bytes.len(),
+                    media: DocumentUploadMedia::Png,
+                    workspace_shared: false,
+                    review_window: false,
+                },
+            ))
+            .unwrap();
+        let id = opened.session_id;
+        runtime
+            .block_on(upload.put_chunk(&scope, id, 0, &bytes))
+            .unwrap();
+        drop(upload);
+        let upload = document_upload_port(Arc::clone(&pool), volume.0.clone()).unwrap();
+        let pending = runtime.block_on(upload.read_session(&scope, id)).unwrap();
+        assert_eq!(pending.state, "PENDING");
+        assert_eq!(pending.deadline_at, opened.deadline_at);
+        assert_png_quarantine(&mut client, &scope, id, "PENDING", None);
+
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        let result = runtime.block_on(upload.commit(&scope, id, hash));
+        let digest = if expected == "ACCEPTED" {
+            let receipt = result.unwrap();
+            assert_eq!(receipt.session_id, id);
+            assert_eq!(receipt.deadline_at, opened.deadline_at);
+            Some(hash.to_vec())
+        } else {
+            assert_eq!(result.err(), Some(ErrorCode::InvalidInput));
+            None
+        };
+        let status = runtime.block_on(upload.read_session(&scope, id)).unwrap();
+        assert_eq!(status.state, expected, "private PNG upload session state");
+        assert_eq!(status.deadline_at, opened.deadline_at);
+        assert_png_quarantine(&mut client, &scope, id, expected, digest);
+    }
+}
+
+fn assert_png_quarantine(
+    client: &mut Client,
+    scope: &AuthorizationScope,
+    id: Uuid,
+    state: &str,
+    digest: Option<Vec<u8>>,
+) {
+    // dep: PostgreSQL(owner) — admission alone must not create downstream records.
+    let row = client.query_one(
+        "SELECT state, content_sha256, visibility_class, deadline_at = received_at + interval '24 hours',
+             NOT EXISTS (SELECT 1 FROM ops.jobs WHERE tenant_id=$1),
+             NOT EXISTS (SELECT 1 FROM private.evidence_objects WHERE tenant_id=$1),
+             NOT EXISTS (SELECT 1 FROM private.document_nodes WHERE tenant_id=$1),
+             media_kind
+         FROM private.upload_sessions WHERE tenant_id=$1 AND owner_user_id=$2 AND session_id=$3",
+        &[&scope.tenant_id().0, &scope.user_id().unwrap().0, &id],
+    ).unwrap();
+    assert_eq!(row.get::<_, String>(0), state);
+    assert_eq!(row.get::<_, Option<Vec<u8>>>(1), digest);
+    assert_eq!(row.get::<_, String>(2), "USER_PRIVATE");
+    for column in 3..=6 {
+        assert!(row.get::<_, bool>(column), "{state} column {column}");
+    }
+    if state == "ACCEPTED" {
+        assert_eq!(row.get::<_, String>(7), "IMAGE");
+    }
 }
 
 fn seed_two_workspace_user(

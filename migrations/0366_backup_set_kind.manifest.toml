@@ -1,0 +1,35 @@
+migration_id = "0366_backup_set_kind"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT NOT EXISTS (SELECT FROM ops.backup_receipts WHERE backup_type = 'knowledge' AND outcome = 'VERIFIED')
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'ops.backup_sets'::regclass
+                    AND attname = 'is_knowledge' AND NOT attisdropped)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'ops.backup_receipts'::regclass
+               AND conname = 'backup_receipts_verified_set_fk' AND contype = 'f' AND convalidated)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'ops.backup_receipts'::regclass
+               AND conname = 'backup_receipts_backup_type_check' AND contype = 'c' AND convalidated
+               AND pg_get_constraintdef(oid) = 'CHECK ((backup_type = ANY (ARRAY[''full''::text, ''diff''::text, ''incr''::text, ''knowledge''::text])))')
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (SELECT FROM pg_attribute a JOIN pg_attrdef d ON (d.adrelid, d.adnum) = (a.attrelid, a.attnum)
+               WHERE a.attrelid = 'ops.backup_sets'::regclass AND a.attname = 'is_knowledge'
+                 AND a.atttypid = 'boolean'::regtype AND a.attnotnull AND pg_get_expr(d.adbin, d.adrelid) = 'false')
+   AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'ops.backup_receipts'::regclass
+               AND attname = 'verified_is_knowledge' AND atttypid = 'boolean'::regtype AND attgenerated = 's')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'ops.backup_sets'::regclass
+               AND conname = 'backup_sets_label_kind_unique' AND contype = 'u' AND convalidated)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'ops.backup_receipts'::regclass
+               AND conname = 'backup_receipts_verified_set_kind_fk' AND contype = 'f' AND convalidated
+               AND confrelid = 'ops.backup_sets'::regclass
+               AND pg_get_constraintdef(oid) = 'FOREIGN KEY (backup_label, verified_is_knowledge) REFERENCES ops.backup_sets(backup_label, is_knowledge)')
+   AND (SELECT count(*) = 4 FROM pg_constraint WHERE conrelid = 'ops.backup_receipts'::regclass AND convalidated
+        AND conname IN ('backup_receipts_verified_set_fk', 'backup_receipts_backup_type_check',
+                        'backup_receipts_shape', 'backup_receipts_verified_derived'))
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Preserve the first manifest and both foreign keys. Reconcile ambiguous legacy evidence before retrying. Keep knowledge writes disabled during rollback."
+backup_restore_requirement = "Use the §46.1 restore point. Allow for exclusive locks, a receipt table rewrite and the new unique index. Preserve all registrations, including those without receipts."
