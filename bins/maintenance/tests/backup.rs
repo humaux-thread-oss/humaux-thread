@@ -789,6 +789,7 @@ fn backup_set_kind_upgrade_preserves_physical_rows_and_refuses_ambiguous_history
                 .unwrap()
                 .get::<_, bool>(0)
         );
+        // dep: PostgreSQL(role_maintenance) — inject a legacy knowledge verification before the upgrade
         tx.batch_execute("SET LOCAL ROLE role_maintenance").unwrap();
         assert_eq!(tx.execute(
             "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, backup_stopped_at, \
