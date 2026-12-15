@@ -2027,9 +2027,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::audited_read_quota`
-- executes `control.finish_memory_get_slot`
-- executes `control.hold_memory_get_slot`
-- executes `control.read_memory_get_slot`
+- executes `control.finish_memory_read_slot`
+- executes `control.hold_memory_read_slot`
+- executes `control.lookup_memory_read_slot`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::billing_repo`
@@ -7631,6 +7631,14 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+
+### `control.finish_memory_read_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.handover_fault_hits`
@@ -7642,6 +7650,14 @@ written by:
 executed by:
 
 ### `control.hold_memory_get_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
+### `control.hold_memory_read_slot`
 read by:
 
 written by:
@@ -7722,6 +7738,15 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::login_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.lookup_memory_read_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.maintenance_tenant_page`
 read by:
@@ -8761,7 +8786,6 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
-- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 read by:
@@ -14321,6 +14345,7 @@ written by:
 
 executed by:
 - (no process): `adapters::project_rollup`
+- (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -18229,6 +18254,7 @@ modules naming it:
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::project_continuity_read_0137`
 - `adapters::tests::project_continuity_read_0137_acceptance`
+- `adapters::tests::project_rollup`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_worker`

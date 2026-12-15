@@ -29,6 +29,30 @@ impl TaskCustomerBindingMethod {
     }
 }
 
+/// ADR-0103 D-A: only work items count toward delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Work,
+    Group,
+    Milestone,
+}
+
+impl TaskKind {
+    pub const ALL: [Self; 3] = [Self::Work, Self::Group, Self::Milestone];
+
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Work => "WORK",
+            Self::Group => "GROUP",
+            Self::Milestone => "MILESTONE",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_db_str() == s)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskState {
     Submitted,

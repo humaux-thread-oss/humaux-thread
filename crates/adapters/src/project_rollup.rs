@@ -2,7 +2,7 @@
 //! Depends-on: crates=[humaux-domain, serde, serde_json, sqlx, uuid]; services=[PostgreSQL(role_gateway) x=[private.read_project_rollup, private.set_project_channel]]; env=[]; modules=[domain::continuity_types, domain::error, domain::identity, domain::ids, domain::subject]
 //! Called-by: [tests]
 //! Invariants: [§25.3.1 child authorization precedes title, reference and count disclosure; ADR-0095 D-C references never copy bodies into a parent]
-//! Spec: Baseline §6.1.4; §25.3.1; ADR-0095 D-B; ADR-0095 D-C
+//! Spec: Baseline §6.1.4; §25.3.1; ADR-0095 D-C; ADR-0101 D-C; ADR-0101 D-D
 
 use std::str::FromStr;
 
@@ -17,10 +17,10 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-/// ADR-0095's existing registry endpoints; Project→Project nesting remains M29-g2.
+/// Project trees and business subjects use distinct rollup paths (ADR-0101 D-D).
 #[derive(Debug, Clone, Copy)]
 pub enum RollupTarget {
-    /// One authorized registry project.
+    /// The authorized root and its visible descendants.
     Project(ProjectId),
     /// Projects serving this BRAND subject.
     Brand(SubjectId),
@@ -31,7 +31,7 @@ pub enum RollupTarget {
 impl RollupTarget {
     fn parts(self) -> (Uuid, &'static str) {
         match self {
-            Self::Project(id) => (id.0, "PROJECT"),
+            Self::Project(id) => (id.0, "PROJECT_SUBTREE"),
             Self::Brand(id) => (id.0, "BRAND"),
             Self::Business(id) => (id.0, "BUSINESS"),
         }
@@ -158,7 +158,7 @@ pub async fn read_in_txn(
     })
 }
 
-/// ADR-0095 D-B: assigns one platform slug only to an authorized ACTIVE project.
+/// ADR-0101 D-C: assigns one platform slug only to an authorized ACTIVE project.
 /// Unknown and unauthorized projects share `NOT_FOUND`; malformed slugs are `INVALID_INPUT`.
 pub async fn set_channel_in_txn(
     tx: &mut Transaction<'_, Postgres>,
@@ -209,14 +209,18 @@ mod tests {
 
     #[test]
     fn rollup_sql_limit_pins_rust_cap() {
-        let sql = include_str!("../../../migrations/0271_project_channels.sql");
-        let limits: Vec<usize> = sql
-            .lines()
-            .filter_map(|line| {
-                line.split_once("LIMIT ")
-                    .map(|(_, value)| value.trim().parse().expect("numeric door limit"))
-            })
-            .collect();
-        assert_eq!(limits, vec![ROLLUP_CHILD_CAP + 1]);
+        for sql in [
+            include_str!("../../../migrations/0271_project_channels.sql"),
+            include_str!("../../../migrations/0363_project_rollup_tree.sql"),
+        ] {
+            let limits: Vec<usize> = sql
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("LIMIT ")
+                        .map(|(_, value)| value.trim().parse().expect("numeric door limit"))
+                })
+                .collect();
+            assert_eq!(limits, vec![ROLLUP_CHILD_CAP + 1]);
+        }
     }
 }

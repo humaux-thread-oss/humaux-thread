@@ -1,0 +1,26 @@
+migration_id = "0363_project_rollup_tree"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('private.read_project_rollup(uuid,uuid,text,uuid[])') IS NOT NULL
+   AND to_regprocedure('private.project_subtree(uuid,uuid,uuid[])') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+   AND p.provolatile = 's' AND p.prorettype = 'jsonb'::regtype
+   AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+   AND (SELECT array_agg(a.grantee ORDER BY a.grantee) FROM aclexplode(p.proacl) a
+         WHERE a.privilege_type = 'EXECUTE') =
+       (SELECT array_agg(oid ORDER BY oid) FROM pg_roles
+         WHERE rolname IN ('role_migration_owner', 'role_gateway'))
+   AND NOT has_function_privilege('role_gateway', p.oid, 'EXECUTE WITH GRANT OPTION')
+   AND has_function_privilege(p.proowner, 'private.project_subtree(uuid,uuid,uuid[])', 'EXECUTE')
+   AND position('PROJECT_SUBTREE' IN p.prosrc) > 0
+   AND position('private.project_subtree(' IN p.prosrc) > 0 AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid = 'private.read_project_rollup(uuid,uuid,text,uuid[])'::regprocedure
+"""
+
+rollback_or_forward_fix = "Forward-fix the rollup function in place, preserving the exact PROJECT lookup and existing grants."
+backup_restore_requirement = "Function replacement only. No row or grant changes."
