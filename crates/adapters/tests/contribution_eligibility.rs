@@ -7,6 +7,7 @@
 //!   control.tenants, control.users, control.workspaces, ops.outbox, private.continuity_projects,
 //!   private.evidence_affects, private.evidence_objects,
 //!   private.evidence_subjects, private.memory_affects, private.memory_applicability, private.memory_evidence,
+//!   private.memory_project_revocations,
 //!   private.memory_projects, private.memory_records, private.memory_subjects, private.project_subject_relations,
 //!   private.subject_relations, private.subject_roles, private.subjects,
 //!   projection.stream_checkpoints, projection.stream_log] x=[private.contribution_eligibility,
@@ -1229,6 +1230,84 @@ fn g_m20_5_s_project_customer_link() {
             linked,
             [EligibilityVerdict::PersonOrCustomerLink; 2],
             "SERVES, TARGETS"
+        );
+    });
+}
+
+#[test]
+fn g_m20_5_t_project_attribution_withdrawal() {
+    run_db_fixture::<EligibilityFixture, _>("g_m20_5_t_project_attribution_withdrawal", |mut h| {
+        let t = h.new_tenant();
+        let user = h.new_user();
+        h.publish_notice(&["FIX"]);
+        let evidence = h.evidence(t, "INTERNAL", None);
+        let memory = h.memory(t, Some(NoteKind::Fix), &supporting(&[evidence]));
+        let control = h.memory(t, Some(NoteKind::Fix), &supporting(&[evidence]));
+        let original = h.verdict(t.id, user, memory);
+        assert_eq!(original, EligibilityVerdict::Eligible);
+
+        let project: Uuid = h.admin.query_one(
+            "WITH w AS (INSERT INTO control.workspaces (tenant_id, name) VALUES ($1, 'fixture') RETURNING workspace_id) \
+             INSERT INTO private.continuity_projects (project_id, tenant_id, workspace_id, title) \
+             SELECT uuidv7(), $1, workspace_id, 'fixture' FROM w RETURNING project_id",
+            &[&t.id],
+        ).expect("project").get(0);
+        for id in [memory, control] {
+            h.admin.execute(
+                "INSERT INTO private.memory_projects \
+                   (tenant_id, memory_id, project_id, relation, source_kind, rule_id_ver, decision_evidence_id) \
+                 VALUES ($1, $2, $3, 'ATTRIBUTED_TO', 'DECLARED', 'declared@1', $4)",
+                &[&t.id, &id, &project, &evidence],
+            ).expect("declared attribution");
+            assert_eq!(h.verdict(t.id, user, id), original);
+        }
+
+        let customer = h.subject(t, "BUSINESS", true);
+        h.admin.execute(
+            "INSERT INTO private.project_subject_relations \
+               (tenant_id, relation_id, revision, src_id, dst_id, relation_kind, valid, decided_by, \
+                factual_evidence_ids, authorization_evidence_id) \
+             VALUES ($1, uuidv7(), 1, $2, $3, 'SERVES', '{[2020-01-01,)}', 'rule:fixture@1', '{}', $4)",
+            &[&t.id, &project, &customer, &evidence],
+        ).expect("project serves customer");
+        for id in [memory, control] {
+            assert_eq!(
+                h.verdict(t.id, user, id),
+                EligibilityVerdict::PersonOrCustomerLink
+            );
+        }
+
+        let mut tx = h.admin.transaction().expect("begin withdrawal");
+        tx.execute(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&t.id.to_string()],
+        )
+        .expect("session tenant");
+        tx.execute(
+            "INSERT INTO private.memory_project_revocations (tenant_id, memory_id, project_id, revoked_by, reason) \
+             VALUES ($1, $2, $3, 'rule:fixture@1', 'withdraw declared attribution')",
+            &[&t.id, &memory, &project],
+        ).expect("revoke attribution");
+        tx.batch_execute("SET LOCAL ROLE role_gateway")
+            .expect("gateway role");
+        let live = tx.query_one(
+            "SELECT private.memory_in_project($1, $2, $3), private.memory_in_project($1, $4, $3)",
+            &[&t.id, &memory, &project, &control],
+        ).expect("live attributions");
+        tx.commit().expect("commit withdrawal");
+
+        assert_eq!(
+            h.verdict(t.id, user, memory),
+            original,
+            "withdrawn attribution"
+        );
+        assert_eq!(
+            (live.get::<_, bool>(0), live.get::<_, bool>(1)),
+            (false, true)
+        );
+        assert_eq!(
+            h.verdict(t.id, user, control),
+            EligibilityVerdict::PersonOrCustomerLink
         );
     });
 }
