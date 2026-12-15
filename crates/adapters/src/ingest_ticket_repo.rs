@@ -14,9 +14,10 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::postgres::BatchIssuerDbPool;
 
-/// Adapter-local database failure (§52).
+/// Batch issuance failure (§34.2, §52).
 #[derive(Debug)]
 pub enum BatchError {
+    Conflict,
     Db(sqlx::Error),
 }
 
@@ -29,6 +30,7 @@ impl From<sqlx::Error> for BatchError {
 impl std::fmt::Display for BatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Conflict => f.write_str("declared count conflicts with the issued batch"),
             Self::Db(e) => write!(f, "begin_batch DB error: {e}"),
         }
     }
@@ -76,58 +78,50 @@ pub async fn begin_batch(
         .execute(&mut *txn)
         .await?;
 
-    let existing: Option<Uuid> = sqlx::query(
-        "SELECT batch_id FROM private.ingest_tickets \
-         WHERE tenant_id = $1 AND client_batch_id = $2 LIMIT 1",
-    )
-    .bind(cmd.tenant_id)
-    .bind(&cmd.client_batch_id)
-    .fetch_optional(&mut *txn)
-    .await?
-    .map(|row| row.try_get::<Uuid, _>("batch_id"))
-    .transpose()?;
-
-    let batch_id = match existing {
-        Some(id) => id,
-        None => sqlx::query("SELECT uuidv7() AS batch_id")
-            .fetch_one(&mut *txn)
-            .await?
-            .try_get("batch_id")?,
+    let read_batch = || {
+        sqlx::query_as::<_, (Uuid, i64, OffsetDateTime)>(
+            "SELECT batch_id, count(*) OVER (), expires_at FROM private.ingest_tickets \
+             WHERE tenant_id = $1 AND client_batch_id = $2 \
+             ORDER BY ordinal LIMIT 1",
+        )
+        .bind(cmd.tenant_id)
+        .bind(&cmd.client_batch_id)
     };
+    let (batch_id, issued, expires_at) = match read_batch().fetch_optional(&mut *txn).await? {
+        Some((_, issued, _)) if issued != i64::from(cmd.declared_count) => {
+            return Err(BatchError::Conflict);
+        }
+        Some(batch) => batch,
+        None => {
+            let batch_id: Uuid = sqlx::query("SELECT uuidv7() AS batch_id")
+                .fetch_one(&mut *txn)
+                .await?
+                .try_get("batch_id")?;
 
-    sqlx::query(
-        "INSERT INTO private.ingest_tickets \
-           (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
-         SELECT $1, $2, $3, $4, $5, gs, $6 \
-         FROM generate_series(1, $7::int) AS gs \
-         ON CONFLICT (tenant_id, client_batch_id, ordinal) DO NOTHING",
-    )
-    .bind(cmd.tenant_id)
-    .bind(&cmd.scope_kind)
-    .bind(cmd.scope_id)
-    .bind(batch_id)
-    .bind(&cmd.client_batch_id)
-    .bind(cmd.expires_at)
-    .bind(cmd.declared_count as i32)
-    .execute(&mut *txn)
-    .await?;
+            sqlx::query(
+                "INSERT INTO private.ingest_tickets \
+                   (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
+                 SELECT $1, $2, $3, $4, $5, gs, $6 \
+                 FROM generate_series(1, $7::int) AS gs \
+                 ON CONFLICT (tenant_id, client_batch_id, ordinal) DO NOTHING",
+            )
+            .bind(cmd.tenant_id)
+            .bind(&cmd.scope_kind)
+            .bind(cmd.scope_id)
+            .bind(batch_id)
+            .bind(&cmd.client_batch_id)
+            .bind(cmd.expires_at)
+            .bind(cmd.declared_count as i32)
+            .execute(&mut *txn)
+            .await?;
 
-    let persisted = sqlx::query(
-        "SELECT batch_id, count(*)::bigint AS issued, max(expires_at) AS expires_at \
-         FROM private.ingest_tickets \
-         WHERE tenant_id = $1 AND client_batch_id = $2 \
-         GROUP BY batch_id",
-    )
-    .bind(cmd.tenant_id)
-    .bind(&cmd.client_batch_id)
-    .fetch_one(&mut *txn)
-    .await?;
-
-    let issued: i64 = persisted.try_get("issued")?;
+            read_batch().fetch_one(&mut *txn).await?
+        }
+    };
     let out = BatchIssued {
-        batch_id: persisted.try_get("batch_id")?,
+        batch_id,
         issued: issued as u32,
-        expires_at: persisted.try_get("expires_at")?,
+        expires_at,
     };
 
     txn.commit().await?;

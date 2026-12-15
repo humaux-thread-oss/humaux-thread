@@ -486,6 +486,7 @@ fn begin_batch_rejects_replay_count_changes() {
                 panic!("2->{count}: database failure cannot establish CONFLICT: {error}");
             }
             assert!(changed.is_err(), "§34.2: 2->{count} must return CONFLICT");
+            assert!(matches!(changed, Err(batch::BatchError::Conflict)));
             assert_eq!(after, before, "2->{count} changed committed tickets");
             let replay = replay.expect("same-count replay must succeed");
             assert_eq!(replay.batch_id, first.batch_id);
