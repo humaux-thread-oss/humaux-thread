@@ -1247,7 +1247,7 @@ role_maintenance  无 DELETE / TRUNCATE；修复只能靠 UPDATE，且只在 §6
 - **前向 BMO 计划批准（0358，M04-2，§76）**：`control.bmo_forward_approvals` 按租户 FORCE RLS。Gateway、Private Worker、Consolidation Worker、Public Worker、Retrieval Worker、Maintenance、Admin、Batch Issuer、Health Reader 和 PUBLIC 均无直接表级或列级权限。仅 `role_migration_owner` 执行 `control.approve_forward_bmo_plan`，`role_maintenance` 可执行 `control.consume_forward_bmo_plan`。消费与投影同事务提交，批准仅限登记的窗口。
 
 - **Memory get lease slots（0357，M04-4，§72.2.1）**：`control.memory_get_lease_slots` 按租户 FORCE RLS，非属主角色（含 PUBLIC）无直接表级或列级权限。属主函数 `control.hold_memory_get_slot`、`control.finish_memory_get_slot`、`control.read_memory_get_slot` 只授予 `role_gateway` 执行，内部锁与审计校验函数保留属主权限。
-- **Memory read lease operations（0365，M04-4，§72.2.1）**：仅 `role_gateway` 可执行属主门 `control.hold_memory_read_slot`、`control.finish_memory_read_slot`、`control.lookup_memory_read_slot`，按同一租户请求区分 `memory.get` 与 `memory.enumerate`。0357 旧签名只认 `memory.get`。原表 FORCE RLS、零直授和内部函数权限不变。
+- **Memory read lease operations（0365、0367，M04-4，§72.2.1）**：仅 `role_gateway` 可执行属主门 `control.hold_memory_read_slot`、`control.finish_memory_read_slot`、`control.lookup_memory_read_slot`，按同一租户请求区分 `memory.get`、`memory.enumerate`、`memory.grep`、`context.assemble`、`continuity.get`、`experience_lookup.lookup`、`recall.search`、`artifact.get`。先执行 0367，再部署支持新增六项读租约的网关。0357 旧签名只认 `memory.get`。原表 FORCE RLS、零直授和内部函数权限不变。
 
 - **Document receipt read（0345，ADR-0115 A1，§8.3.1）**：`private.document_versions`、`private.document_receipts`、`private.document_extractions`、`private.document_nodes` 都以 FORCE RLS 约束租户，读权限沿 receipt Evidence 继承。运行时仅 `role_gateway` 持有 `SELECT`。
 

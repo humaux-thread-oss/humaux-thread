@@ -7,7 +7,7 @@ rust = "crates/domain/src/coordination.rs::TaskKind::as_db_str"
 fixture = "crates/adapters/tests/coord_task_run.rs::g_m18_24_task_kind_matches_db"
 
 [contract."control.memory_get_lease_slots/memory_get_lease_slots_operation_check"]
-migrations = ["0365_memory_read_lease_operation.sql"]
+migrations = ["0365_memory_read_lease_operation.sql", "0367_ordinary_read_lease_operations.sql"]
 rust = "crates/adapters/src/audited_read_quota.rs::MemoryReadOperation::as_str"
 fixture = "crates/adapters/tests/operation_receipts.rs::memory_read_deployed_operation_check_matches_rust"
 

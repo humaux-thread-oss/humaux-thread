@@ -1,7 +1,8 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, postgres, serde_json, sha2, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, ops.jobs, private.document_nodes, private.upload_sessions, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
+//!   services=[HTTP(gateway), PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.quota_leases, control.quota_windows,
+//!   control.tenants, control.usage_reservations, ops.usage_journal, ops.commit_seq_seq, ops.jobs, private.document_nodes, private.upload_sessions, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
 //!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
 //!   private.memory_evidence, private.memory_records, private.observations, private.processing_runs, private.subjects, private.upload_sessions, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
@@ -982,6 +983,104 @@ fn change_document_fixture_block(owner: &mut Handle, extraction: Uuid, body: &st
             )
             .unwrap(),
         1
+    );
+}
+
+#[test]
+fn read_quota_local_artifact_get_charges_its_own_lease_once() {
+    run_db_fixture::<Fixture, _>(
+        "read_quota_local_artifact_get_charges_its_own_lease_once",
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let handle = &mut fixture.0;
+            handle.seed_current_entitlement_and_window(1);
+            let credential = provision_artifact(handle);
+            let document = seed_document_subject(handle);
+            let version = seed_document_version(handle, document, 1, &["leased document"]);
+            let tenant = handle.tenant_id;
+            let actor = credential.api_key_id;
+            let plan = operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+            let window = handle.admin.query_one(
+                "SELECT w.window_start::text, t.routing_revoke_epoch
+                   FROM control.quota_windows w JOIN control.tenants t USING (tenant_id)
+                   JOIN control.entitlement_snapshots s USING (tenant_id)
+                  WHERE w.tenant_id=$1 AND s.bmo_plan_version_id=$2
+                    AND w.entitlement_key='mcp.billable_operations.per_period'
+                    AND w.window_start=(s.effective->w.entitlement_key->>'period_start')::timestamptz
+                    AND w.window_end=(s.effective->w.entitlement_key->>'period_end')::timestamptz
+                    AND w.window_start <= clock_timestamp() AND w.window_end > clock_timestamp()
+                    AND (w.hard_limit,w.reserved,w.consumed)=(1,0,0)",
+                &[&tenant, &plan],
+            ).expect("projected plan with one unused slot");
+            let start_at: String = window.get(0);
+            let epoch: i64 = window.get(1);
+            let app = gateway(handle);
+            let response = handle.rt.block_on(async {
+                let (address, server) = start(app).await;
+                let value = get_artifact(address, &credential.bearer, version.artifact).await;
+                server.abort();
+                value
+            });
+            assert_document_read(&response, document, &version, "leased document");
+
+            let operation = "artifact.get";
+            let audit = handle
+                .admin
+                .query_one(
+                    "SELECT request_id::uuid,
+                        count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
+                                           AND metadata->>'plan'=$4),
+                        bool_and(actor_id=$3 AND actor_type='SERVICE_CREDENTIAL' AND result='OK')
+                        AND array_agg(action ORDER BY audit_seq)=
+                            ARRAY['MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED','MCP_REQUEST_FINISHED']
+                   FROM control.audit_events
+                  WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id=$2
+                  GROUP BY request_id",
+                    &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
+                )
+                .expect("one successful read with matching credential and ordered audits");
+            let request: Uuid = audit.get(0);
+            assert!(
+                !request.is_nil() && audit.get::<_, bool>(2),
+                "{operation} identity and audit order"
+            );
+
+            let counts = handle.admin.query_one(
+                "SELECT count(*),
+                        count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
+                          AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
+                          AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
+                          AND l.entitlement_key='mcp.billable_operations.per_period'
+                          AND l.granted_slots=1 AND j.slot=0
+                          AND h.operation=j.operation AND h.plan_version_id=l.plan_version_id
+                          AND (h.lease_id,h.window_start,h.slot)=(j.lease_id,j.window_start,j.slot)
+                          AND h.journal_event_id=j.event_id),
+                        (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+                   FROM ops.usage_journal j LEFT JOIN control.quota_leases l
+                     USING (tenant_id,lease_id,window_start)
+                   LEFT JOIN control.memory_get_lease_slots h
+                     ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
+                    AND h.state='CONSUMED'
+                  WHERE j.tenant_id=$1",
+                &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan],
+            ).expect("local read journal and legacy reservations");
+            let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+            assert_eq!(
+                actual,
+                (1, 1, 0),
+                "{operation} {request}: total journal, matching lease charge, legacy reservations"
+            );
+            assert_eq!(audit.get::<_, i64>(1), 2, "both quota audits bind the plan");
+            let final_window = handle.admin.query_one(
+                "SELECT reserved,consumed FROM control.quota_windows WHERE tenant_id=$1
+                  AND entitlement_key='mcp.billable_operations.per_period' AND window_start::text=$2",
+                &[&tenant, &start_at],
+            ).expect("original artifact read window");
+            assert_eq!(
+                (final_window.get::<_, i64>(0), final_window.get::<_, i64>(1)),
+                (1, 0)
+            );
+        },
     );
 }
 
