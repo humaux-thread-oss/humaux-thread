@@ -326,7 +326,7 @@ fn replace(
         ))
 }
 
-/// The receipt advisory-lock text `operation_receipt::lock_and_find_receipt` derives for `intent`: every member of
+/// The receipt advisory-lock text `operation_receipt::lock_and_check_retired` derives for `intent`: every member of
 /// `(tenant, principal, scope_kind, scope_id, operation, idempotency_key)` comes from the request `replace` builds,
 /// and only the `operation-receipt:` format is repeated here (the derivation is not a public API).
 fn receipt_lock_key(handle: &Handle, editor: &Editor, intent: &Intent) -> String {
@@ -1114,6 +1114,35 @@ fn g26_generic_governance_refuses_a_note_and_archive_never_moves_the_head() {
 // G27: a tombstoned head cannot be replaced.
 // ---------------------------------------------------------------------------------------------------------------------
 
+// #7 F1: the gateway holds the receipt key while waiting for the head, then the helper waits for that same key.
+fn observe_receipt_wait(
+    mut holder: postgres::Transaction<'_>,
+    key: &str,
+    helper_pid: Option<i32>,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut blocked = false;
+    while Instant::now() < deadline {
+        blocked = holder
+            .query_one(
+                "SELECT EXISTS (SELECT FROM pg_locks \
+                 WHERE locktype='advisory' AND objsubid=1 AND mode='ExclusiveLock' \
+                   AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1,0) \
+                   AND (($2::int IS NULL AND granted) OR (pid=$2 AND NOT granted)) \
+                   AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+                &[&key, &helper_pid],
+            )
+            .expect("observe the receipt lock and its blocker")
+            .get(0);
+        if blocked {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    holder.rollback().expect("release G27 blocker");
+    blocked
+}
+
 #[test]
 fn g27_a_tombstoned_head_cannot_be_replaced() {
     run_db_fixture::<Fixture, _>("g27_tombstoned_head", |mut handle| {
@@ -1158,13 +1187,53 @@ fn g27_a_tombstoned_head_cannot_be_replaced() {
             .expect("role_maintenance tombstone");
         assert!(tombstoned, "this call performed the transition");
         let before = residue(&mut handle);
-        assert!(matches!(
-            replace(&handle, &editor, &intent, None),
-            Err(ErrorCode::NotFound)
-        ));
-        // #273 F1: the refused transaction's rollback is asynchronous, so the confirmed leg could reach another pooled
-        // connection while its receipt key is still held and answer CONFLICT instead of the tombstoned head's NOT_FOUND.
-        await_receipt_lock_release(&mut handle, &editor, &intent);
+        let receipt = receipt_lock_key(&handle, &editor, &intent);
+        let mut owner = handle.owner_client().expect("G27 blocker");
+        owner
+            .batch_execute("SET statement_timeout='10s'")
+            .expect("bound G27 blocker");
+        let mut row = owner.transaction().expect("head barrier");
+        row.query_one(
+            "SELECT 1 FROM private.note_heads WHERE tenant_id=$1 AND note_id=$2 FOR UPDATE",
+            &[&handle.tenant_id, &first],
+        )
+        .expect("hold the tombstoned head");
+        let held = std::thread::scope(|scope| {
+            let witness = scope.spawn(|| observe_receipt_wait(row, &receipt, None));
+            assert!(matches!(
+                replace(&handle, &editor, &intent, None),
+                Err(ErrorCode::NotFound)
+            ));
+            witness.join().expect("head observer")
+        });
+        assert!(held, "G27 gateway must hold the receipt key");
+
+        let waiter: i32 = handle
+            .admin
+            .query_one(
+                "SELECT pg_backend_pid(), set_config('lock_timeout','15s',false)",
+                &[],
+            )
+            .expect("helper PID")
+            .get(0);
+        let mut lock = owner.transaction().expect("receipt barrier");
+        let blocker: i32 = lock
+            .query_one(
+                "SELECT pg_backend_pid(), pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&receipt],
+            )
+            .expect("hold the receipt key")
+            .get(0);
+        assert_ne!(blocker, waiter);
+        let waited = std::thread::scope(|scope| {
+            let witness = scope.spawn(|| observe_receipt_wait(lock, &receipt, Some(waiter)));
+            await_receipt_lock_release(&mut handle, &editor, &intent);
+            witness.join().expect("receipt observer")
+        });
+        handle
+            .admin
+            .batch_execute("RESET lock_timeout")
+            .expect("restore helper timeout");
         assert!(matches!(
             replace(&handle, &editor, &intent, Some(presented(&token, &intent))),
             Err(ErrorCode::NotFound)
@@ -1172,6 +1241,7 @@ fn g27_a_tombstoned_head_cannot_be_replaced() {
         assert_eq!(residue(&mut handle), before);
         assert!(!token_consumed(&mut handle, &token));
         assert_eq!(head(&mut handle, first), Some(first));
+        assert!(waited, "G27 helper must block on the receipt transaction");
     });
 }
 

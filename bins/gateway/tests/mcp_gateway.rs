@@ -1202,13 +1202,13 @@ impl CommitAckFault {
         match self {
             Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
             // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-            Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_get_slot(",
+            Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_read_slot(",
             Self::ReadSettlement
             | Self::ReadSettlementAndReadback
             | Self::RejectedReadSettlement
             | Self::LateRelease { .. } => {
                 // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-                b"FROM control.finish_memory_get_slot("
+                b"FROM control.finish_memory_read_slot("
             }
         }
     }
@@ -1360,7 +1360,7 @@ async fn forward_client_to_postgres(
     fault: CommitAckFault,
 ) -> Result<(), String> {
     // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-    const READBACK: &[u8] = b"FROM control.read_memory_get_slot(";
+    const READBACK: &[u8] = b"FROM control.lookup_memory_read_slot(";
     let statement = fault.statement();
     let keep = statement.len().max(READBACK.len()) - 1;
     let mut buffer = [0_u8; 8_192];
@@ -16225,6 +16225,145 @@ fn read_quota_memory_get_reuses_released_lease_slot() {
 }
 
 #[test]
+fn read_quota_memory_enumerate_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_lease",
+        json!({"action":"enumerate"}),
+        |handle| {
+            let peer = handle.seed_peer_user();
+            let private = handle.seed_workspace_visible_context_record();
+            set_record_user_visibility(handle, &private, peer);
+            handle.seed_workspace_visible_context_record().memory_id
+        },
+        |response, memory| assert!(assert_enumeration_response(response, &[memory]).is_none()),
+    );
+}
+
+#[test]
+fn read_quota_memory_enumerate_candidates_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_candidates_lease",
+        json!({"action":"enumerate","candidates":true}),
+        |handle| {
+            let source = handle.seed_workspace_visible_context_record();
+            seed_pending_candidate(
+                handle,
+                source.evidence_id,
+                "UserPreference",
+                "PREFERENCE",
+                &json!({"title":"Prefer Rust","key_claim":"Prefer Rust for new services."}),
+            )
+        },
+        |response, (id, sha)| {
+            let result = assert_tool_response(response, ToolName::Memory);
+            let items = result["candidates"].as_array().expect("candidates");
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["candidate_id"], id.to_string());
+            assert_eq!(items[0]["candidate_sha256"], sha);
+        },
+    );
+}
+
+#[test]
+fn read_quota_memory_enumerate_subjects_charges_its_own_lease_once() {
+    assert_enumeration_lease(
+        "read_quota_memory_enumerate_subjects_lease",
+        json!({"action":"enumerate","subjects":true}),
+        |handle| seed_subject_row(handle, "Example organisation"),
+        |response, subject| {
+            let result = assert_tool_response(response, ToolName::Memory);
+            assert_eq!(result["subjects"].as_array().expect("subjects").len(), 1);
+            assert_eq!(
+                listed_subject_ids(response),
+                BTreeSet::from([subject.to_string()])
+            );
+        },
+    );
+}
+
+fn assert_enumeration_lease<T>(
+    name: &str,
+    arguments: Value,
+    seed: impl FnOnce(&mut Handle) -> T,
+    assert_response: impl FnOnce(&Value, T),
+) {
+    let _metrics = CONTEXT_METRIC_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let credential = enumeration_credential(&mut handle, "lease");
+        handle.seed_current_entitlement_and_window(1);
+        let expected = seed(&mut handle);
+        let (plan, epoch) = receipt_journal_plan(&mut handle);
+        let tenant = handle.tenant_id;
+        let projected: Option<Uuid> = handle
+            .admin
+            .query_one(
+                "SELECT bmo_plan_version_id FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .expect("issued read plan")
+            .get(0);
+        assert_eq!(projected, Some(plan));
+        let (status, response) = handle.rt.block_on(async {
+            let runtime = handle.fresh_runtime().await.expect("read quota runtime");
+            let (address, server) = start(application(&handle, runtime)).await;
+            let response = enumerate_call(address, &credential.bearer, arguments).await;
+            stop_server(server).await.expect("stop read quota fixture");
+            response
+        });
+        assert_eq!(status, 200, "{response}");
+        assert_response(&response, expected);
+
+        let audits = handle.admin.query(
+            "SELECT request_id::uuid,actor_id::uuid,action,result,metadata->>'plan'
+               FROM control.audit_events
+              WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id='memory.enumerate'
+              ORDER BY audit_seq",
+            &[&tenant],
+        ).expect("enumeration quota and publication audits");
+        let [reserved, consumed, finished] = audits.as_slice() else {
+            panic!("expected three enumeration audits, got {}", audits.len());
+        };
+        let request: Uuid = finished.get(0);
+        assert!(!request.is_nil());
+        for (row, action) in [
+            (reserved, "MCP_QUOTA_RESERVED"),
+            (consumed, "MCP_QUOTA_CONSUMED"),
+            (finished, "MCP_REQUEST_FINISHED"),
+        ] {
+            assert_eq!(row.get::<_, Uuid>(0), request);
+            assert_eq!(row.get::<_, Uuid>(1), credential.api_key_id);
+            assert_eq!(
+                (row.get::<_, &str>(2), row.get::<_, &str>(3)),
+                (action, "OK")
+            );
+        }
+        let counts = handle.admin.query_one(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE j.operation='memory.enumerate' AND j.operation_id=$2
+                      AND j.principal_id=$3 AND j.authorization_epoch=$4 AND j.charge_class='ORDINARY'
+                      AND l.plan_version_id=$5 AND l.granted_slots=1 AND j.slot=0),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+               FROM ops.usage_journal j JOIN control.quota_leases l
+                 USING (tenant_id,lease_id,window_start)
+              WHERE j.tenant_id=$1",
+            &[&tenant, &request, &credential.api_key_id, &epoch, &plan],
+        ).expect("enumeration journal and legacy reservations");
+        let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+        assert_eq!(
+            actual,
+            (1, 1, 0),
+            "memory.enumerate: total journal, matching lease charge, legacy reservations"
+        );
+        for audit in [reserved, consumed] {
+            assert_eq!(audit.get::<_, Option<String>>(4), Some(plan.to_string()));
+        }
+        assert_eq!(read_window_counts(&mut handle), (1, 0));
+    });
+}
+
+#[test]
 fn native_mcp_context_records_final_metric_only_after_quota_settlement() {
     assert_local_read_final_metric_after_settlement(
         "context",
@@ -16353,6 +16492,20 @@ fn read_with_unknown_commit(
     memory: Uuid,
     fault: CommitAckFault,
 ) -> (u16, Value) {
+    memory_read_with_unknown_commit(
+        handle,
+        bearer,
+        json!({"action":"get", "memory_id": memory}),
+        fault,
+    )
+}
+
+fn memory_read_with_unknown_commit(
+    handle: &Handle,
+    bearer: &str,
+    arguments: Value,
+    fault: CommitAckFault,
+) -> (u16, Value) {
     let rt = handle.rt.handle().clone();
     rt.block_on(async {
         let proxy = start_commit_ack_proxy(fault).await.expect("isolated commit proxy");
@@ -16360,15 +16513,45 @@ fn read_with_unknown_commit(
             .expect("checked gateway runtime through the loopback proxy");
         let (address, server) = start(application(handle, runtime)).await;
         let headers = tool_call_headers("memory", bearer);
-        let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get", "memory_id": memory})));
+        let body = rpc(1, "tools/call", call_params("memory", arguments));
         let response = try_raw_request(address, &headers, &body).await;
         stop_server(server).await.expect("stop read quota server");
         let observations = proxy.shutdown().await.expect("join commit proxy");
         assert_eq!(observations, (true, true, true, false),
             "{fault:?}: observed the intended statement, dropped its response and saw a status read; response={response:?}");
-        println!("memory.get COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
+        println!("memory read COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
         response.expect("HTTP response after ambiguous commit")
     })
+}
+
+#[test]
+fn memory_enumeration_recovers_the_same_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        with_single_read_quota("enumeration_commit_ack", |handle, bearer| {
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let (plan, epoch) = receipt_journal_plan(handle);
+            let (status, response) = memory_read_with_unknown_commit(
+                handle,
+                bearer,
+                json!({"action":"enumerate"}),
+                fault,
+            );
+            assert_eq!(status, 200, "{response}");
+            assert!(assert_enumeration_response(&response, &[memory]).is_none());
+            let counts: (i64, i64, i64) = handle.admin.query_one(
+                "SELECT count(*), count(*) FILTER (WHERE h.operation='memory.enumerate'
+                    AND h.state='CONSUMED' AND h.plan_version_id=$2 AND h.authorization_epoch=$3
+                    AND j.operation=h.operation AND j.operation_id=h.request_id
+                    AND j.principal_id=h.principal_id AND j.authorization_epoch=h.authorization_epoch
+                    AND j.event_id=h.journal_event_id),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+                 FROM control.memory_get_lease_slots h JOIN ops.usage_journal j
+                 USING (tenant_id,lease_id,window_start,slot) WHERE h.tenant_id=$1",
+                &[&handle.tenant_id, &plan, &epoch],
+            ).map(|row| (row.get(0), row.get(1), row.get(2))).unwrap();
+            assert_eq!(counts, (1, 1, 0), "{fault:?}");
+        });
+    }
 }
 
 #[test]
@@ -16648,7 +16831,7 @@ fn read_quota_memory_get_parallel_internal_key_charges_once() {
                     let waiters = observe_gateway_quota_wait(
                         &mut handle.admin,
                         blocker,
-                        "read_memory_get_slot(",
+                        "lookup_memory_read_slot(",
                     )
                     .await;
                     tokio::task::block_in_place(|| {
@@ -20840,9 +21023,80 @@ fn evidence_body(handle: &mut Handle, evidence_id: Uuid) -> (Vec<u8>, Option<Val
     (sha, payload)
 }
 
+async fn assert_correction_read(
+    address: SocketAddr,
+    bearer: &str,
+    workspace: Uuid,
+    (memory, evidence, text, authority): (Uuid, Uuid, &str, &str),
+    successor: Option<Uuid>,
+) {
+    let (status, plain) = memory_get_in(address, bearer, 10, memory, Some(workspace)).await;
+    assert_eq!(status, 200, "{plain}");
+    if successor.is_some() {
+        assert_memory_not_found(&plain);
+        assert!(!plain.to_string().contains(text), "{plain}");
+    } else {
+        let items = memory_items(assert_tool_response(&plain, ToolName::Memory));
+        assert_eq!(items.len(), 1, "{plain}");
+        assert_eq!(items[0]["memory_id"], json!(memory));
+        assert_eq!(items[0]["content"], text);
+        for key in ["status", "superseded_by", "provenance"] {
+            assert!(
+                items[0].get(key).is_none(),
+                "default get exposed {key}: {plain}"
+            );
+        }
+
+        let (status, hits) = memory_call(
+            address,
+            bearer,
+            11,
+            json!({"action":"grep","workspace_id":workspace,"pattern":"Weekly review"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{hits}");
+        let page = assert_tool_response(&hits, ToolName::Memory);
+        assert_eq!(page["total_matching_lines"], 1, "{hits}");
+        let rows = memory_items(page);
+        assert_eq!(rows.len(), 1, "{hits}");
+        assert_eq!(rows[0]["memory_id"], json!(memory));
+        assert_eq!(rows[0]["line"], text);
+        assert_eq!(rows[0]["status"], "active");
+    }
+
+    let (status, history) = memory_call(
+        address,
+        bearer,
+        12,
+        json!({"action":"get","workspace_id":workspace,"memory_id":memory,"include_history":true}),
+    )
+    .await;
+    assert_eq!(status, 200, "{history}");
+    let items = memory_items(assert_tool_response(&history, ToolName::Memory));
+    assert_eq!(items.len(), 1, "{history}");
+    let item = &items[0];
+    assert_eq!(item["memory_id"], json!(memory));
+    assert_eq!(item["content"], text);
+    assert_eq!(item["provenance"]["primary_evidence_id"], json!(evidence));
+    assert_eq!(item["provenance"]["origin"], "DirectUserInput");
+    assert_eq!(item["provenance"]["authority_class"], authority);
+    if authority == "UserCorrection" {
+        assert_eq!(item["provenance"]["event_kind"], "USER_CORRECTION");
+    }
+    if let Some(next) = successor {
+        assert_eq!(item["status"], "superseded");
+        assert_eq!(item["superseded_by"], json!(next));
+    } else {
+        assert_eq!(item["status"], "active");
+        assert!(item.get("superseded_by").is_none(), "{history}");
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // One HTTP fixture carries the whole correction acceptance gate.
 fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
+    const ORIGINAL: &str = "Weekly review on Friday";
+    const CORRECTED: &str = "Weekly review on Thursday";
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -20857,7 +21111,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
             &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
             96,
         );
-        let m = handle.seed_workspace_visible_context_record();
+        let m = handle.seed_workspace_visible_context_record_with_content(&json!(ORIGINAL));
 
         // The original Evidence body, captured before the correction runs.
         let body_before = tokio::task::block_in_place(|| evidence_body(&mut handle, m.evidence_id));
@@ -20870,11 +21124,17 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
         runtime_handle.block_on(async {
             let (address, server) = start(app).await;
             let bearer = credential.bearer.as_str();
+            let workspace = handle.workspace_id;
+            let read = |version, successor| {
+                assert_correction_read(address, bearer, workspace, version, successor)
+            };
+            let original = (m.memory_id, m.evidence_id, ORIGINAL, "ProjectConstraint");
+            read(original, None).await;
 
             // Correct M1 with new content.
             let token = mint_correct_token(address, bearer, 1, m.memory_id).await;
             let (status, done) =
-                correct_call(address, bearer, 2, m.memory_id, "the corrected fact", Some(&token))
+                correct_call(address, bearer, 2, m.memory_id, CORRECTED, Some(&token))
                     .await;
             assert_eq!(status, 200, "confirmed correct: {done}");
             assert_ne!(done["result"]["isError"], true, "{done}");
@@ -20941,7 +21201,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     (row.get(0), row.get(1))
                 };
                 assert_eq!(e2_kind, "USER_CORRECTION");
-                assert_eq!(e2_payload, json!("the corrected fact"), "E2 carries the new text");
+                assert_eq!(e2_payload, json!(CORRECTED), "E2 carries the new text");
 
                 // ACCEPTANCE: the ORIGINAL Evidence body is unchanged byte-for-byte. If the
                 // adapter were changed to UPDATE M1's Evidence text in place, this goes red.
@@ -20994,7 +21254,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
 
             // Replay of the same confirmed call returns the original success, no second version.
             let (status, replay) =
-                correct_call(address, bearer, 3, m.memory_id, "the corrected fact", Some(&token))
+                correct_call(address, bearer, 3, m.memory_id, CORRECTED, Some(&token))
                     .await;
             assert_eq!(status, 200, "{replay}");
             assert_eq!(
@@ -21002,7 +21262,15 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                 m2.to_string(),
                 "replay is idempotent (same M2), never a second correction"
             );
+            let replayed = assert_tool_response(&replay, ToolName::Memory);
+            for field in ["superseded", "evidence_id", "stream_seq", "commit_seq"] {
+                assert_eq!(replayed[field], structured[field], "replay changed {field}");
+            }
             tokio::task::block_in_place(|| {
+                let tenant = handle.tenant_id;
+                assert_eq!(count_rows(&mut handle, EVIDENCE_OF_TENANT, tenant), 2);
+                let memories = "SELECT count(*) FROM private.memory_records WHERE tenant_id=$1";
+                assert_eq!(count_rows(&mut handle, memories, tenant), 2, "only M1 and M2 after replay");
                 let versions: i64 = handle
                     .admin
                     .query_one(
@@ -21014,6 +21282,9 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     .get(0);
                 assert_eq!(versions, 1, "exactly one M2");
             });
+            let corrected = (m2, e2, CORRECTED, "UserCorrection");
+            read(corrected, None).await;
+            read(original, Some(m2)).await;
 
             // ACCEPTANCE: the correction is itself restorable via card 3 (memory.restore undoes
             // the SUPERSEDE(USER_CORRECTION) within the window).
@@ -21061,6 +21332,8 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
                     "restoring a correction leaves exactly one active version (M1), never two"
                 );
             });
+            read(original, None).await;
+            read(corrected, Some(m.memory_id)).await;
 
             stop_server(server).await.expect("server shutdown");
         });
@@ -22955,6 +23228,102 @@ async fn replay_persisted_pin(
         "the legacy write path shares the pin replay boundary"
     );
     invoke_binding_key(handle, &auth, binding, &key, token).await
+}
+
+#[test]
+fn native_mcp_released_enumeration_excludes_same_key_confirmed_pin() {
+    assert_confirmed_pin_after_enumeration(true);
+}
+
+#[test]
+fn native_mcp_released_enumeration_allows_fresh_key_confirmed_pin() {
+    assert_confirmed_pin_after_enumeration(false);
+}
+
+fn assert_confirmed_pin_after_enumeration(same_key: bool) {
+    run_db_fixture::<Fixture, _>("enumerate_confirmed_pin", |mut handle| {
+        let credential = wiring_remember_credential(
+            &mut handle,
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+        );
+        handle.seed_current_entitlement_and_window(8);
+        let plan = operation_receipt_fixture::seed_receipt_lease_plan(&mut handle, 2);
+        let binding = MeteredBinding {
+            op: DestructiveOp::MemoryPin,
+            memory: handle.seed_workspace_visible_context_record().memory_id,
+            task: None,
+        };
+        let epoch = receipt_journal_epoch(&mut handle);
+        let auth = binding_fixture_auth(&handle, credential.api_key_id);
+        let token = handle.rt.block_on(async {
+            let runtime = handle.fresh_runtime().await.unwrap();
+            let (address, server) = start(application(&handle, runtime)).await;
+            let bearer = &credential.bearer;
+            let (status, denied) = enumerate_call(
+                address,
+                bearer,
+                json!({"action":"enumerate","cursor":"not-a-cursor"}),
+            )
+            .await;
+            assert_eq!(status, 400, "{denied}");
+            assert_eq!(denied["error"]["data"]["code"], "INVALID_INPUT");
+            let token = binding.mint(address, bearer, 2).await;
+            stop_server(server).await.unwrap();
+            token
+        });
+        // dep: PostgreSQL(owner) — only the server's durable read supplies the original key.
+        let row = handle.admin.query_one(
+            "SELECT request_id,lease_id FROM control.memory_get_lease_slots
+             WHERE tenant_id=$1 AND principal_id=$2 AND authorization_epoch=$3 AND plan_version_id=$4
+               AND operation='memory.enumerate' AND state='RELEASED' AND slot=0
+               AND terminal_audit_id IS NOT NULL AND journal_event_id IS NULL",
+            &[&handle.tenant_id, &credential.api_key_id, &epoch, &plan],
+        ).expect("the admitted enumeration released slot zero");
+        let read: Uuid = row.get(0);
+        let lease: Uuid = row.get(1);
+        let args = json!({"action":"pin","memory_id":binding.memory,"confirm_token":token});
+        let key = BindingOperationKey {
+            id: if same_key { read } else { Uuid::now_v7() },
+            fingerprint: hex::encode(Sha256::digest(args.to_string().as_bytes())),
+            epoch: Some(epoch),
+        };
+        assert_eq!(binding_meter_facts(&mut handle, binding), (0, 0, 0, 0));
+        assert_eq!(token_consumed(&mut handle, &token), Some(false));
+        let outcome = handle
+            .rt
+            .block_on(invoke_binding_key(&handle, &auth, binding, &key, &token))
+            .map(|pin| pin.inserted);
+        let facts = pin_charge_facts(&mut handle);
+        let pinned = pinned_rows(&mut handle, binding.memory).0;
+        let consumed = token_consumed(&mut handle, &token);
+        let matching: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation_id=$2
+               AND principal_id=$3 AND operation='memory.pin' AND lease_id=$4 AND slot=1
+               AND authorization_epoch=$5 AND request_fingerprint=$6",
+                &[
+                    &handle.tenant_id,
+                    &key.id,
+                    &credential.api_key_id,
+                    &lease,
+                    &epoch,
+                    &key.fingerprint,
+                ],
+            )
+            .unwrap()
+            .get(0);
+        let expected = if same_key {
+            (Err(ErrorCode::Conflict), (0, 0, None), 0, Some(false), 0)
+        } else {
+            (Ok(true), (1, 0, Some(plan)), 1, Some(true), 1)
+        };
+        assert_eq!(
+            (outcome, facts, pinned, consumed, matching),
+            expected,
+            "same_key={same_key}: confirmed pin, ledger, active pins, token consumed, matching slot 1"
+        );
+    });
 }
 
 #[test]
