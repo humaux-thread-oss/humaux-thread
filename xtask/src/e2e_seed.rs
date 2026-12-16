@@ -1693,7 +1693,7 @@ mod tests {
     /// 0201's `ALTER ROLE` (like every GRANT/REVOKE on a role) writes the cluster-global `pg_authid` tuple, so two
     /// test binaries migrating their own throwaway databases concurrently end in `XX000 tuple concurrently updated`
     /// (run 39960284181). One session advisory lock in the `postgres` database — the key `throwaway_db.rs`'s
-    /// in-process `CLUSTER_DDL` cannot cover across processes — serializes them; dropping `cluster_lock` releases it.
+    /// in-process `CLUSTER_DDL` cannot cover across processes — serializes them. Drop releases it on failure.
     fn apply_every_migration(owner: &mut Client, cluster_dsn: &str) {
         // dep: PostgreSQL(any) — one session advisory lock in the `postgres` database around the migration bodies
         let mut cluster_lock = Client::connect(cluster_dsn, NoTls).expect("cluster lock connect");
@@ -1719,6 +1719,13 @@ mod tests {
                 .batch_execute(&std::fs::read_to_string(&body).expect("migration body"))
                 .unwrap_or_else(|e| panic!("apply {}: {e:?}", body.display()));
         }
+        assert!(
+            cluster_lock
+                .query_one("SELECT pg_advisory_unlock(5212157086801349959)", &[])
+                .expect("release cluster migration lock")
+                .get::<_, bool>(0),
+            "migration session did not hold the cluster DDL lock at the end of migrations"
+        );
     }
 
     /// The `postgres` DSN gets an `application_name` so the lock probe below can count exactly its own waiting
