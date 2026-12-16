@@ -514,7 +514,19 @@ mod stage_witness {
         );
     }
 
-    struct RecheckQueue(Vec<Result<bool, ()>>);
+    struct RecheckQueue {
+        claim: Result<Vec<Result<bool, ()>>, ()>,
+        defer_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RecheckQueue {
+        fn new(claim: Result<Vec<Result<bool, ()>>, ()>) -> Self {
+            Self {
+                claim,
+                defer_calls: Default::default(),
+            }
+        }
+    }
 
     #[async_trait::async_trait]
     impl humaux_application::scheduler::GroundingRecheckQueue for RecheckQueue {
@@ -527,10 +539,12 @@ mod stage_witness {
             _: f64,
             _: i64,
         ) -> Result<Vec<Self::Lease<'a>>, ()> {
-            Ok(self.0.clone())
+            self.claim.clone()
         }
 
         async fn defer_unresolved_recheck(&self, lease: &Self::Lease<'_>) -> Result<bool, ()> {
+            self.defer_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             *lease
         }
     }
@@ -561,18 +575,31 @@ mod stage_witness {
 
     #[tokio::test]
     async fn d07_stage_distinguishes_lost_lease_and_partial_dependency_failure() {
-        let queue = RecheckQueue(vec![Ok(true), Ok(false)]);
+        let queue = RecheckQueue::new(Ok(vec![Ok(true), Ok(false)]));
         let lost = grounding_iteration(dispatch_grounding_rechecks(&queue, "fixture", 60.0, 4))
             .await
             .expect("queue pass returned its settlements");
         assert_eq!(lost, (1, 1));
         assert_failed_recheck_stage(ErrorCode::Conflict, 3, 2);
 
-        let queue = RecheckQueue(vec![Ok(true), Ok(false), Err(()), Ok(true)]);
+        let queue = RecheckQueue::new(Ok(vec![Ok(true), Ok(false), Err(()), Ok(true)]));
         let failed = grounding_iteration(dispatch_grounding_rechecks(&queue, "fixture", 60.0, 4))
             .await
             .expect_err("settlement failure stops the pass");
         assert_eq!(failed.processed, 3);
+        assert_eq!(queue.defer_calls.into_inner(), 3);
         assert_failed_recheck_stage(ErrorCode::DependencyUnavailable, 5, 3);
+
+        claim_failure_processes_no_leases().await;
+    }
+
+    async fn claim_failure_processes_no_leases() {
+        let queue = RecheckQueue::new(Err(()));
+        let failed = grounding_iteration(dispatch_grounding_rechecks(&queue, "fixture", 60.0, 4))
+            .await
+            .expect_err("claim failed before returning leases");
+        assert_eq!(queue.defer_calls.into_inner(), 0);
+        assert_eq!(failed.processed, 0);
+        assert_failed_recheck_stage(ErrorCode::DependencyUnavailable, 5, 0);
     }
 }
