@@ -1360,6 +1360,69 @@ fn verdict_literals_equal_the_rust_set_and_the_function_is_pinned() {
     );
 }
 
+fn predicate_layout(sql: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut space = false;
+    let punctuation = ['(', ')', ',', '.', ';', '='];
+    for (i, c) in sql.char_indices() {
+        if let Some(end) = quote {
+            out.push(c);
+            if c == end {
+                quote = None;
+            }
+        } else if c.is_ascii_whitespace() {
+            space = true;
+        } else {
+            if space
+                && !punctuation.contains(&c)
+                && !out.ends_with(punctuation)
+                && !["::", "<>"]
+                    .into_iter()
+                    .any(|op| out.ends_with(op) || sql[i..].starts_with(op))
+            {
+                out.push(' ');
+            }
+            space = false;
+            if matches!(c, '\'' | '"') {
+                quote = Some(c);
+            }
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn has_only_live_project_reader(definition: &str) -> bool {
+    let lower = definition.to_ascii_lowercase();
+    if lower.matches("memory_in_project").count() != 1
+        || [
+            "memory_applicability",
+            "memory_project",
+            "evidence_projects",
+            "public.",
+        ]
+        .into_iter()
+        .any(|name| lower.contains(name))
+    {
+        return false;
+    }
+    let sql = predicate_layout(definition);
+    let project = predicate_layout(
+        ") UNION SELECT pr.dst_id FROM (SELECT DISTINCT ON (r.relation_id) r.src_id, r.dst_id, \
+         r.relation_kind, r.valid FROM private.project_subject_relations r WHERE r.tenant_id = p_tenant_id \
+         ORDER BY r.relation_id, r.revision DESC) pr WHERE pr.relation_kind IN ('SERVES', 'TARGETS') \
+         AND pr.valid <> '{}'::tstzmultirange \
+         AND private.memory_in_project(p_tenant_id, p_memory_id, pr.src_id)), edge(src_id, dst_id) AS (",
+    );
+    let Some((seed, walk)) = sql.split_once(&project) else {
+        return false;
+    };
+    !sql.contains("public.")
+        && seed.contains(";if exists(with recursive seed(subject_id)as(")
+        && walk.contains(")then return 'PERSON_OR_CUSTOMER_LINK';end if;return 'ELIGIBLE';")
+}
+
 /// ADR-0090 D-A, ADR-0096 D-F: attribution can only add a subject to the customer exclusion.
 #[test]
 fn the_predicate_body_reads_no_applicability_or_public_object() {
@@ -1375,33 +1438,44 @@ fn the_predicate_body_reads_no_applicability_or_public_object() {
                 .expect("function definition")
                 .get(0);
             assert!(definition.contains("memory_evidence"), "sentinel positive");
-            let definition = definition.to_ascii_lowercase();
-            assert_eq!(definition.matches("memory_in_project").count(), 1);
-            let sql = definition.split_whitespace().collect::<Vec<_>>().join(" ");
-            let (seed, walk) = sql
-                .split_once("and private.memory_in_project(p_tenant_id, p_memory_id, pr.src_id)")
-                .expect("the sole M29 call must require a live attribution");
-            assert!(seed.contains("if exists (with recursive seed(subject_id) as ("));
-            assert!(seed.ends_with(
-                "union select pr.dst_id from (select distinct on (r.relation_id) r.src_id, r.dst_id, \
-                 r.relation_kind, r.valid from private.project_subject_relations r where r.tenant_id = p_tenant_id \
-                 order by r.relation_id, r.revision desc) pr where pr.relation_kind in ('serves', 'targets') \
-                 and pr.valid <> '{}'::tstzmultirange "
-            ));
-            assert!(walk.starts_with("), edge(src_id, dst_id) as ("));
             assert!(
-                walk.contains("then return 'person_or_customer_link'; end if; return 'eligible';")
+                has_only_live_project_reader(&definition),
+                "installed predicate"
             );
-            for forbidden in [
-                "memory_applicability",
-                "memory_project",
-                "evidence_projects",
-                "public.",
+            let mut spaced = definition.clone();
+            let reader = "memory_in_project";
+            let pos = definition
+                .to_ascii_lowercase()
+                .find(reader)
+                .expect("M29 reader");
+            spaced.insert(pos + reader.len(), ' ');
+            assert!(
+                has_only_live_project_reader(&spaced),
+                "equivalent call spacing"
+            );
+
+            let sql = predicate_layout(&definition);
+            assert!(
+                has_only_live_project_reader(&sql),
+                "control before mutations"
+            );
+            let call = "and private.memory_in_project(p_tenant_id,p_memory_id,pr.src_id)";
+            let valid = "and pr.valid<>'{}'::tstzmultirange";
+            let moved = sql.replace(&format!("{valid} {call}"), &format!("{call} {valid}"));
+            let negated = call.replace("and ", "and not ");
+            for (case, changed) in [
+                ("omitted", sql.replace(call, "")),
+                ("repeated", sql.replace(call, &format!("{call} {call}"))),
+                ("misplaced", moved),
+                ("negated", sql.replace(call, &negated)),
+                (
+                    "direct",
+                    format!("{sql} SELECT 1 FROM private.memory_projects"),
+                ),
+                ("literal", sql.replace("'SERVES'", "'SERVES '")),
+                ("identifier", sql.replace("p_memory_id", "p_memory_ id")),
             ] {
-                assert!(
-                    !definition.contains(forbidden),
-                    "the predicate must not name {forbidden}"
-                );
+                assert!(!has_only_live_project_reader(&changed), "{case}");
             }
         },
     );
