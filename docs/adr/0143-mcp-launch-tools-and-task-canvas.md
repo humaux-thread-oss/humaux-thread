@@ -44,6 +44,7 @@
 | `memory.correct`、`memory.supersede` | `memory_manage.correct`、`memory_manage.supersede` | 保留原纠正证据、替代谱系及各自确认意图。 |
 | `memory.forget` | `memory_forget.forget` | 原 M19 目标、确认、审计及删除闭包适用。 |
 | `artifact.create_upload` | `artifact_upload.create_upload` | 保留对象授权、上传票据和检疫，原件只能通过获授权的发布定位符读取。 |
+| `artifact.status` | 同名，按 `session_id` 定位，输入为 `launch-candidate/artifact-status.schema.json` | 仅新目录按上传会话查询。授权收窄后只剩一个工作区可省略 `workspace_id`，多个须指定，空集或越权拒绝。v2 仍按 `artifact_id` 声明且未接线。沿用原操作键、scope、计量、确认和输出声明。 |
 | `memory.confirm`、`memory.reject` | `memory_manage.review_candidate`（可选） | 两个决策分支各自映射回原确认、事务和计费身份，确认 token 禁互用。 |
 | `memory.note_put` | `memory_manage.note_put`（可选） | 保留 ADR-0067/0124 的笔记创建、替换和确认规则。 |
 | `coordinate.handoff` | 同名，映射为 `run_yield(HANDOFF)` | 沿封存交接事务；如需外露独立的 `run_yield`，另走 §78.6 并重计。 |
