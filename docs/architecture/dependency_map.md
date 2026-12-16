@@ -8756,7 +8756,6 @@ written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
-- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
@@ -10242,6 +10241,7 @@ executed by:
 ### `coord.workspace_unfiled_projects`
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::coord_task_run`
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -13577,6 +13577,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -21255,6 +21256,7 @@ modules naming it:
 - `gateway::bootstrap`
 - `gateway::cached_embedding`
 - `gateway::route_cache`
+- `gateway::tests::mcp_gateway`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::service_credentials`
 - `tests`
