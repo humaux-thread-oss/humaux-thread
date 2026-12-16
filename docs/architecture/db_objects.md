@@ -4920,7 +4920,6 @@ written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
-- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
@@ -8255,6 +8254,7 @@ grants (runtime roles):
 
 foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, parent_task_id -> coord.tasks (NULL)
 - fk: tenant_id, project_id -> private.continuity_projects (NOT NULL)
 
 read by:
@@ -8327,6 +8327,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::coord_task_run`
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -15300,6 +15301,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`

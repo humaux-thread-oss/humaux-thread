@@ -2,17 +2,18 @@
 //!   §30.1 state closed set (§78.2) and the ADR-0046 epoch bump on close, plus G-T04a-6..8 (#76): the verification
 //!   judges the run after the task lock is held, and the write-time recheck; against a real Postgres.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio]; services=[PostgreSQL(any)
-//!   r=[coord.task_runs_one_open_lease_per_task] w=[control.tenants, control.workspaces, coord.task_runs, coord.tasks],
+//!   r=[coord.task_runs_one_open_lease_per_task, coord.workspace_unfiled_projects]
+//!   w=[control.tenants, control.workspaces, coord.task_runs, coord.tasks],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::coord_repo, adapters::postgres, adapters::retrieve,
 //!   domain::coordination, domain::error, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [cargo-test]
-//! Invariants: [every test owns a throwaway control.tenants row and one workspace (ADR-0102 D-D: submit places a task
+//! Invariants: [each handle owns a throwaway control.tenants row and one workspace (ADR-0102 D-D: submit places a task
 //!   in its workspace's Unfiled project) and purges the tenant on drop; lease expiry is
 //!   moved on the DB clock by SQL, never by sleeping; every rejection case has a passing positive control in the same
 //!   test; a two-connection test proves its block through pg_blocking_pids, never a timed sleep; no DSN or
 //!   unreachable DB goes through the §79.2 three-state skip]
-//! Spec: Baseline §30.1; §30.2; §78.2; §79.2; §80.1; ADR-0046 D-C
+//! Spec: Baseline §30.1; §30.2; §78.2; §79.2; §80.1; ADR-0046 D-C; ADR-0103 D-A
 //!
 //! Runs on the real `coord.tasks` / `coord.task_runs` (migration 0248) through `role_gateway`, rows
 //! scoped to a tenant this file creates (the repo's DB-lane convention, as in `jobs_claim.rs`).
@@ -485,6 +486,78 @@ fn g_m18_24_task_kind_matches_db() {
             error.as_db_error().and_then(|e| e.constraint()),
             Some("tasks_kind_check")
         );
+    });
+}
+
+#[test]
+fn task_parent_scope_and_legacy_submit() {
+    run_db_fixture::<CoordFixture, _>("task_parent_scope_and_legacy_submit", |mut h| {
+        let other = CoordFixture::isolate().expect("second tenant");
+        assert_ne!(h.tenant_id, other.tenant_id);
+        let child = submit(&h, &scope(&h)).0;
+        let group = submit(&h, &scope(&h)).0;
+        let foreign = submit(&other, &scope(&other)).0;
+        let mut tx = h.admin.transaction().expect("fixture-only task links");
+        let assert_work = |tx: &mut postgres::Transaction<'_>, parent: Option<Uuid>| {
+            let row = tx
+                .query_one(
+                    "SELECT t.state, t.kind, t.parent_task_id FROM coord.tasks t \
+                     JOIN coord.workspace_unfiled_projects u USING (tenant_id, project_id) \
+                     WHERE t.task_id = $1 AND t.tenant_id = $2 AND u.workspace_id = $3",
+                    &[&child, &h.tenant_id, &h.workspace_id],
+                )
+                .expect("submitted task in its workspace's Unfiled project");
+            assert_eq!(row.get::<_, String>(0), "SUBMITTED");
+            assert_eq!(row.get::<_, String>(1), "WORK");
+            assert_eq!(row.get::<_, Option<Uuid>>(2), parent);
+        };
+        assert_work(&mut tx, None);
+        for (task, tenant) in [(group, h.tenant_id), (foreign, other.tenant_id)] {
+            assert_eq!(
+                tx.execute(
+                    "UPDATE coord.tasks SET kind = 'GROUP' \
+                     WHERE task_id = $1 AND tenant_id = $2 AND parent_task_id IS NULL",
+                    &[&task, &tenant],
+                )
+                .expect("root group"),
+                1
+            );
+        }
+        let link = "UPDATE coord.tasks SET parent_task_id = $2 WHERE task_id = $1";
+        assert_eq!(tx.execute(link, &[&child, &group]).expect("same tenant"), 1);
+        assert_work(&mut tx, Some(group));
+
+        for (parent, state, constraint, case) in [
+            (foreign, "23503", "tasks_parent_fkey", "cross-tenant GROUP"),
+            (Uuid::nil(), "23503", "tasks_parent_fkey", "missing parent"),
+            (child, "23514", "tasks_parent_not_self", "self-parent"),
+        ] {
+            let error = tx
+                .transaction()
+                .expect("savepoint")
+                .execute(link, &[&child, &parent])
+                .expect_err(case);
+            let db = error.as_db_error().expect("Postgres rejection");
+            assert_eq!(db.code().code(), state, "{case}");
+            assert_eq!(db.constraint(), Some(constraint), "{case}");
+        }
+        let error = tx
+            .transaction()
+            .expect("savepoint")
+            .execute("DELETE FROM coord.tasks WHERE task_id = $1", &[&group])
+            .expect_err("cannot delete a referenced group");
+        let db = error.as_db_error().expect("Postgres rejection");
+        assert_eq!(db.code().code(), "23503");
+        assert_eq!(db.constraint(), Some("tasks_parent_fkey"));
+        assert_work(&mut tx, Some(group));
+        assert_eq!(
+            tx.execute(link, &[&child, &None::<Uuid>])
+                .expect("clear parent"),
+            1
+        );
+        assert_work(&mut tx, None);
+        tx.rollback()
+            .expect("discard fixture links before tenant purge");
     });
 }
 
