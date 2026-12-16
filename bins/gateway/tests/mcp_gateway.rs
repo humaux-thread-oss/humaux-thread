@@ -9169,7 +9169,7 @@ async fn serve_fixture_host_http(
 fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
     exercise_lookup_wire(
         "experience_lookup_wire_checks_scope_lease_budget_and_disclosure",
-        false,
+        LookupWireCase::Practice { legacy: false },
     );
 }
 
@@ -9177,11 +9177,24 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
 fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure_legacy() {
     exercise_lookup_wire(
         "experience_lookup_wire_checks_scope_lease_budget_and_disclosure_legacy",
-        true,
+        LookupWireCase::Practice { legacy: true },
     );
 }
 
-fn exercise_lookup_wire(name: &str, legacy: bool) {
+#[test]
+fn experience_lookup_wire_returns_unapproved_cross_business_lesson() {
+    exercise_lookup_wire(
+        "experience_lookup_wire_returns_unapproved_cross_business_lesson",
+        LookupWireCase::Lesson,
+    );
+}
+
+enum LookupWireCase {
+    Practice { legacy: bool },
+    Lesson,
+}
+
+fn exercise_lookup_wire(name: &str, case: LookupWireCase) {
     run_db_fixture::<Fixture, _>(name, |mut handle| {
         handle.assert_gateway_login();
         let _cleanup = SemanticProjectionCleanup {
@@ -9194,20 +9207,29 @@ fn exercise_lookup_wire(name: &str, legacy: bool) {
         probe.enable_sparse = Some(true);
         let probe = Arc::new(probe);
         let mut harness = recall_harness_with(&mut handle, "lookup", Some(probe.clone()));
+        let (kind, claim) = match case {
+            LookupWireCase::Practice { .. } => (
+                "PROCEDURE",
+                "synthetic fixture for cumulative lookup budget",
+            ),
+            LookupWireCase::Lesson => ("LESSON", "synthetic cross-business lesson"),
+        };
         let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
             &mut handle,
             G8_QUERY,
             |i| {
                 let body = if i == 0 {
-                    format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")
+                    format!("{G8_QUERY} {claim}")
                 } else {
                     format!("{G8_QUERY} non-practice control {i}")
                 };
                 json!({"key_claim": body})
             },
-            &["PROCEDURE", "NOTE", "NOTE", "NOTE", "NOTE"],
+            &[kind, "NOTE", "NOTE", "NOTE", "NOTE"],
         );
         let [target_business, source_business] = seed_lookup_source(&mut handle, target, source);
+        assert_ne!(source, target);
+        assert_ne!(source_business, target_business);
         seed_g8_coverage(&mut handle);
         let scope_denied =
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
@@ -9241,7 +9263,7 @@ fn exercise_lookup_wire(name: &str, legacy: bool) {
                 task,
                 (target, target_business, source_business, &points[0].record),
                 &probe,
-                legacy,
+                case,
             ));
         }));
         runtime.block_on(delete_semantic_collection(
@@ -9596,7 +9618,7 @@ async fn exercise_lookup_internal_http(
     task: Uuid,
     (target, target_business, source_business, record): (Uuid, Uuid, Uuid, &ScopedContextRecord),
     probe: &RecallFailureProbe,
-    legacy: bool,
+    case: LookupWireCase,
 ) {
     let pool = handle.fresh_runtime().await.unwrap();
     let (address, server, limits) = serve_internal_lookup(harness.app.take().unwrap()).await;
@@ -9607,6 +9629,15 @@ async fn exercise_lookup_internal_http(
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
+    let LookupWireCase::Practice { legacy } = case else {
+        let claimed = coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
+            .await
+            .unwrap();
+        let (memory_id, run_id) = (record.memory_id, claimed.task_run_id.0);
+        assert_lookup_lesson_wire(handle, memory_id, run_id, address, &harness.bearer, &args).await;
+        stop_server(server).await.unwrap();
+        return;
+    };
     if !legacy {
         assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
     }
@@ -9682,6 +9713,39 @@ async fn exercise_lookup_internal_http(
         "customer-bound practice must leave the unbound task's result empty"
     );
     stop_server(server).await.unwrap();
+}
+
+async fn assert_lookup_lesson_wire(
+    handle: &mut Handle,
+    memory_id: Uuid,
+    task_run_id: Uuid,
+    address: SocketAddr,
+    bearer: &str,
+    args: &Value,
+) {
+    let before = lookup_formal_state(handle, memory_id);
+    assert!(before["applicability"].is_null());
+    let expected = json!({"items": [{
+        "excerpt": format!("来源上下文 · 渠道：marketplace\n{G8_QUERY} synthetic cross-business lesson"),
+        "source": {"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"},
+        "recorded_at": before["recorded_at"],
+        "verification":"未核验", "prerequisites":"前提未知"
+    }]});
+    for legacy in [false, true] {
+        let wire = ContextWire {
+            address,
+            bearer,
+            legacy,
+        };
+        let (_, hit) = lookup_wire_items(wire, args).await;
+        assert_eq!(
+            hit, expected,
+            "legacy={legacy}: explicit cross-business LESSON"
+        );
+        assert_eq!(lookup_formal_state(handle, memory_id), before);
+    }
+    assert_eq!(before["memory"]["memory_type"], "LESSON");
+    assert_lookup_persisted_charge(handle, task_run_id, lookup_fixture_token_bound(&expected));
 }
 
 async fn assert_lookup_customer_wire(
