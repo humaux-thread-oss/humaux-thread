@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 CONTRACT = Path("contracts/mcp")
 ADR = Path("docs/adr/0143-mcp-launch-tools-and-task-canvas.md")
 PENDING = "PENDING_M26"
+STATUS_INPUT = "launch-candidate/artifact-status.schema.json"
 SCOPES = {"context:read", "coordination:manage"}
 PROTOCOL = {"/mcp": "2026-07-28", "/mcp/legacy": "2025-06-18"}
 PROFILES = (
@@ -192,6 +193,19 @@ def v2_inventory(manifest, lock, baseline):
     return inventory
 
 
+def check_status_input(schema, prior):
+    assert prior["input_schema"] == "artifact.schema.json#/oneOf/1", "artifact.status: v2 input"
+    uuid = {"type": "string", "format": "uuid"}
+    expected = {
+        "type": "object",
+        "x-humaux-operation": {**prior["meter"], "required_scope": prior["scope"]},
+        "properties": {"action": {"const": "status"}, "session_id": uuid, "workspace_id": uuid},
+        "required": ["action", "session_id"],
+        "additionalProperties": False,
+    }
+    assert digest(schema) == digest(expected), "artifact.status: launch input differs from upload session contract"
+
+
 def launch_contract(adr, v2):
     revision = adr.split("## 首发范围修订", 1)[1].split("## 一页结论", 1)[0]
     summary = adr.split("## 一页结论", 1)[1].split("## 1.", 1)[0]
@@ -214,6 +228,7 @@ def launch_contract(adr, v2):
     optional_line = next(line for line in summary.splitlines() if re.match(r"- \*\*\d+ 项候选删除。\*\*", line))
     optional = {key: key for key in re.findall(r"`([^`]+)`", optional_line)}
     canvas = {}
+    inputs = {}
     aliases, changed, new_scopes = {}, {}, {}
     for prior, planned, condition in re.findall(r"^\| (`[^\n]+?|无) \| ([^\n]+?) \| ([^\n]+?) \|$", compatibility, re.M):
         sources = re.findall(r"`([^`]+)`", prior)
@@ -237,6 +252,11 @@ def launch_contract(adr, v2):
             if planned.startswith("同名，映射为"):
                 target, = destinations
                 changed[target] = re.search(r"`([^`]+)`", planned)[1]
+            elif planned.startswith("同名，按"):
+                target, = destinations
+                inputs[target] = tuple(re.findall(r"`([^`]+)`", planned))
+    assert inputs == {"artifact.status": ("session_id", STATUS_INPUT)}, "ADR-0143 status input mapping"
+    assert not inputs.keys() & changed.keys(), "input-only changes must keep v2 confirmations, outputs and meters"
     assert set(canvas.values()) == held and aliases.keys() <= targets, "ADR-0143 compatibility table disagrees with revision"
 
     removed_line = next(line for line in compatibility.splitlines() if line.startswith("- Memory 管理 action"))
@@ -258,13 +278,13 @@ def launch_contract(adr, v2):
               "locator": locator, "reason": reason, **({"freeze": PENDING} if key == relay_key else {})}
         for rows, locator in ((removed, "Memory 管理 action"), (deferred, "M16 后置")) for key, reason in rows.items()
     }
-    return ({key: aliases.get(key, key) for key in sorted(targets)}, changed, new_scopes,
+    return ({key: aliases.get(key, key) for key in sorted(targets)}, changed, inputs, new_scopes,
             {"canvas_hold": canvas, "optional": optional,
              "removed": dict.fromkeys(removed), "m16_deferred": dict.fromkeys(deferred)}, retired)
 
 
 def reconcile_launch(candidate, v2, contract, *, freeze=False):
-    actions, changed, new_scopes, v2_only, retired = contract
+    actions, changed, inputs, new_scopes, v2_only, retired = contract
     launch = candidate["launch"]
     missing = actions.keys() - launch.keys()
     if missing:
@@ -287,7 +307,11 @@ def reconcile_launch(candidate, v2, contract, *, freeze=False):
         required_scope = prior["scope"] if legacy else new_scopes[action]
         if row["scope"] != required_scope:
             raise ValueError(f"wrong launch scope: {action} needs {required_scope}, got {row['scope']}")
-        assert row["behavior"] == changed.get(action, "carry_forward"), f"{action}: ADR-0143 behavior"
+        behavior = changed.get(action, "carry_forward")
+        if action in inputs:
+            behavior, schema = inputs[action]
+            prior = {**prior, "input_schema": schema}
+        assert row["behavior"] == behavior, f"{action}: ADR-0143 behavior"
         for field in ("input_schema", "output_schema", "confirmation", "meter"):
             expected = PENDING if action in changed else prior[field]
             assert row[field] == expected, f"{action}: {field} changed, expected {expected}"
@@ -320,10 +344,48 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
     assert manifest_hash == lock["manifest_sha256"], "S-M1 manifest digest"
     v2 = v2_inventory(json.loads(manifest), lock, baseline)
     contract = launch_contract(ADR.read_text(), v2)
+    status = json.loads((CONTRACT / STATUS_INPUT).read_text())
+    check_status_input(status, v2["artifact.status"])
     candidate = json.loads((HERE / "launch_ops.json").read_text())
     launch = candidate["launch"]
 
     class LaunchReconciliation(unittest.TestCase):
+        def test_rejects_status_input_from_other_version(self):
+            key = "artifact.status"
+            row, prior = launch[key], v2[key]
+            invalid = {**launch, key: {**row, "input_schema": prior["input_schema"]}}
+            with self.assertRaisesRegex(AssertionError, "artifact.status: input_schema"):
+                reconcile_launch({**candidate, "launch": invalid}, v2, contract)
+            with self.assertRaisesRegex(AssertionError, "artifact.status: v2 input"):
+                check_status_input(status, {**prior, "input_schema": row["input_schema"]})
+
+        def test_rejects_status_schema_drift(self):
+            fields = status["properties"]
+            metadata = status["x-humaux-operation"]
+            for name, change in {
+                "mixed": {"properties": {**fields, "artifact_id": fields["session_id"]}},
+                "missing_session": {"required": ["action"]},
+                "missing_workspace": {"properties": {k: v for k, v in fields.items() if k != "workspace_id"}},
+                "scope": {"x-humaux-operation": {**metadata, "required_scope": "context:read"}},
+                "feature": {"x-humaux-operation": {**metadata, "feature_key": "wrong"}},
+                "meter": {"x-humaux-operation": {**metadata, "meter_kind": "zeroControl"}},
+            }.items():
+                with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "artifact.status: launch input"):
+                    check_status_input({**status, **change}, v2["artifact.status"])
+
+        def test_rejects_status_identity_drift(self):
+            key = "artifact.status"
+            row = launch[key]
+            invalid = {**launch, key: {**row, "scope": "context:read"}}
+            with self.assertRaisesRegex(ValueError, "wrong launch scope: artifact.status"):
+                reconcile_launch({**candidate, "launch": invalid}, v2, contract)
+            for field, value in (("behavior", "carry_forward"), ("output_schema", PENDING),
+                                 ("confirmation", PENDING), ("meter", launch["artifact.get"]["meter"])):
+                invalid = {**launch, key: {**row, field: value}}
+                reason = "ADR-0143 behavior" if field == "behavior" else field
+                with self.subTest(field=field), self.assertRaisesRegex(AssertionError, "artifact.status: " + reason):
+                    reconcile_launch({**candidate, "launch": invalid}, v2, contract)
+
         def test_rejects_missing_action(self):
             removed = next(iter(launch))
             incomplete = {key: row for key, row in launch.items() if key != removed}
