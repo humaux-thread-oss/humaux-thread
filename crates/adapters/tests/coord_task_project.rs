@@ -1005,6 +1005,56 @@ fn g_m18_6_h_an_invisible_source_is_not_found_and_writes_nothing() {
     );
 }
 
+/// G-M18-6 (j): a caller may commit a refusal, so even the visible source must be untouched.
+#[test]
+fn g_m18_6_j_an_invisible_future_source_prevents_a_partial_move() {
+    run_db_fixture::<Fixture, _>(
+        "g_m18_6_j_an_invisible_future_source_prevents_a_partial_move",
+        |mut handle| {
+            let (source, target, authz) = world(&mut handle);
+            let task = submit(&handle);
+            assert_eq!(move_task(&handle, authz, task, source), Ok(()));
+            let other = handle.seed_workspace();
+            let hidden = project(&mut handle, other);
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.project_task_relations (tenant_id, relation_id, revision, src_id, dst_id, \
+                       relation_kind, valid, decided_by, factual_evidence_ids, authorization_evidence_id) \
+                     VALUES ($1, uuidv7(), 1, $2, $3, 'CONTAINS', \
+                       tstzmultirange(tstzrange(now() + interval '30 days', NULL, '[)')), \
+                       'rule:fixture@1', '{}', $4)",
+                    &[&handle.tenant_id, &hidden, &task.0, &authz],
+                )
+                .expect("seed the future source outside the caller's workspace");
+
+            let refused = move_task(&handle, authz, task, target);
+            let after_refusal = (column(&mut handle, task), relation_rows(&mut handle, task));
+            let scope = &handle.auth;
+            handle.auth = AuthorizationScope::new(
+                scope.tenant_id(),
+                scope.principal(),
+                scope.user_id(),
+                BoundedSet::new([WorkspaceId(handle.workspace_id), WorkspaceId(other)])
+                    .expect("two workspaces"),
+            );
+            let moved = move_task(&handle, authz, task, target);
+            let placed = column(&mut handle, task);
+            let future = edges(&mut handle, hidden, task);
+            let broken = violations(&mut handle);
+            purge_relations(&mut handle);
+
+            assert_eq!(refused, Err(ErrorCode::NotFound));
+            assert_eq!(after_refusal, (source, 2), "neither source was closed");
+            assert_eq!(moved, Ok(()), "both sources visible");
+            assert_eq!(placed, target);
+            assert_eq!(future.len(), 2);
+            assert!(future[1].2.is_empty(), "the future source was retracted");
+            assert!(broken.is_empty(), "{broken:?}");
+        },
+    );
+}
+
 /// G-M18-6 (f): two moves of one task, racing for its row, take turns; whichever lands last, the task has exactly one
 /// open edge and it is the column's project.
 #[test]
