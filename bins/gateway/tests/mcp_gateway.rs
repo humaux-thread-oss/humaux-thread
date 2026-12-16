@@ -9633,33 +9633,8 @@ async fn exercise_lookup_internal_http(
         let claimed = coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
             .await
             .unwrap();
-        let before = lookup_formal_state(handle, record.memory_id);
-        assert!(before["applicability"].is_null());
-        let expected = json!({"items": [{
-            "excerpt": format!("来源上下文 · 渠道：marketplace\n{G8_QUERY} synthetic cross-business lesson"),
-            "source": {"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"},
-            "recorded_at": before["recorded_at"],
-            "verification":"未核验", "prerequisites":"前提未知"
-        }]});
-        for legacy in [false, true] {
-            let wire = ContextWire {
-                address,
-                bearer: &harness.bearer,
-                legacy,
-            };
-            let (_, hit) = lookup_wire_items(wire, &args).await;
-            assert_eq!(
-                hit, expected,
-                "legacy={legacy}: explicit cross-business LESSON"
-            );
-            assert_eq!(lookup_formal_state(handle, record.memory_id), before);
-        }
-        assert_eq!(before["memory"]["memory_type"], "LESSON");
-        assert_lookup_persisted_charge(
-            handle,
-            claimed.task_run_id.0,
-            lookup_fixture_token_bound(&expected),
-        );
+        let (memory_id, run_id) = (record.memory_id, claimed.task_run_id.0);
+        assert_lookup_lesson_wire(handle, memory_id, run_id, address, &harness.bearer, &args).await;
         stop_server(server).await.unwrap();
         return;
     };
@@ -9738,6 +9713,39 @@ async fn exercise_lookup_internal_http(
         "customer-bound practice must leave the unbound task's result empty"
     );
     stop_server(server).await.unwrap();
+}
+
+async fn assert_lookup_lesson_wire(
+    handle: &mut Handle,
+    memory_id: Uuid,
+    task_run_id: Uuid,
+    address: SocketAddr,
+    bearer: &str,
+    args: &Value,
+) {
+    let before = lookup_formal_state(handle, memory_id);
+    assert!(before["applicability"].is_null());
+    let expected = json!({"items": [{
+        "excerpt": format!("来源上下文 · 渠道：marketplace\n{G8_QUERY} synthetic cross-business lesson"),
+        "source": {"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"},
+        "recorded_at": before["recorded_at"],
+        "verification":"未核验", "prerequisites":"前提未知"
+    }]});
+    for legacy in [false, true] {
+        let wire = ContextWire {
+            address,
+            bearer,
+            legacy,
+        };
+        let (_, hit) = lookup_wire_items(wire, args).await;
+        assert_eq!(
+            hit, expected,
+            "legacy={legacy}: explicit cross-business LESSON"
+        );
+        assert_eq!(lookup_formal_state(handle, memory_id), before);
+    }
+    assert_eq!(before["memory"]["memory_type"], "LESSON");
+    assert_lookup_persisted_charge(handle, task_run_id, lookup_fixture_token_bound(&expected));
 }
 
 async fn assert_lookup_customer_wire(
