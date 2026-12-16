@@ -1288,6 +1288,7 @@ fn g_m20_5_t_project_attribution_withdrawal() {
              VALUES ($1, $2, $3, 'rule:fixture@1', 'withdraw declared attribution')",
             &[&t.id, &memory, &project],
         ).expect("revoke attribution");
+        // dep: PostgreSQL(role_gateway) — check live attribution under the gateway grant and tenant RLS
         tx.batch_execute("SET LOCAL ROLE role_gateway")
             .expect("gateway role");
         let live = tx.query_one(
@@ -1295,7 +1296,6 @@ fn g_m20_5_t_project_attribution_withdrawal() {
             &[&t.id, &memory, &project, &control],
         ).expect("live attributions");
         tx.commit().expect("commit withdrawal");
-
         assert_eq!(
             h.verdict(t.id, user, memory),
             original,
