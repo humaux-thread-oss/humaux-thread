@@ -10242,6 +10242,7 @@ executed by:
 ### `coord.workspace_unfiled_projects`
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::coord_task_run`
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
