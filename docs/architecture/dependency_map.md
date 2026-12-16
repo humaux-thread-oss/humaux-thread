@@ -8756,7 +8756,6 @@ written by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
-- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
@@ -21257,6 +21256,7 @@ modules naming it:
 - `gateway::bootstrap`
 - `gateway::cached_embedding`
 - `gateway::route_cache`
+- `gateway::tests::mcp_gateway`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::service_credentials`
 - `tests`
