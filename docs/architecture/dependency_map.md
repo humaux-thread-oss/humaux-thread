@@ -2027,9 +2027,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::audited_read_quota`
-- executes `control.finish_memory_get_slot`
-- executes `control.hold_memory_get_slot`
-- executes `control.read_memory_get_slot`
+- executes `control.finish_memory_read_slot`
+- executes `control.hold_memory_read_slot`
+- executes `control.lookup_memory_read_slot`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::billing_repo`
@@ -6797,6 +6797,7 @@ read by:
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::reasoning_routes`
@@ -7495,6 +7496,7 @@ read by:
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`
@@ -7631,6 +7633,14 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+
+### `control.finish_memory_read_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.handover_fault_hits`
@@ -7642,6 +7652,14 @@ written by:
 executed by:
 
 ### `control.hold_memory_get_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+
+### `control.hold_memory_read_slot`
 read by:
 
 written by:
@@ -7722,6 +7740,15 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::login_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.lookup_memory_read_slot`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.maintenance_tenant_page`
 read by:
@@ -7908,6 +7935,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -8692,6 +8720,7 @@ read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -8713,6 +8742,7 @@ read by:
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8761,7 +8791,6 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
-- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 read by:
@@ -9495,6 +9524,7 @@ read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -9687,6 +9717,7 @@ read by:
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export::retirement`
@@ -10858,6 +10889,7 @@ executed by:
 
 ### `ops.jobs`
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -11762,6 +11794,7 @@ read by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -12376,6 +12409,7 @@ executed by:
 
 ### `private.document_nodes`
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::document_storage`
 - (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
@@ -12685,6 +12719,7 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -14321,6 +14356,7 @@ written by:
 
 executed by:
 - (no process): `adapters::project_rollup`
+- (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -18229,6 +18265,7 @@ modules naming it:
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::project_continuity_read_0137`
 - `adapters::tests::project_continuity_read_0137_acceptance`
+- `adapters::tests::project_rollup`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_worker`
@@ -18363,6 +18400,7 @@ modules naming it:
 - `adapters::retrieval_provisioning`
 - `adapters::retrieval_query_source`
 - `adapters::retrieve`
+- `adapters::tests::artifact_intake`
 - `adapters::tests::console_session`
 - `adapters::tests::evidence_sources_dedupe`
 - `adapters::tests::facet_contract`
@@ -21367,6 +21405,8 @@ modules naming it:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::model_stub`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `sha2` (normal)
@@ -21422,6 +21462,7 @@ modules naming it:
 - `gateway::tests::read_decoupling`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `tokio` (normal)
@@ -21460,6 +21501,7 @@ modules naming it:
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `uuid` (normal)
@@ -21555,6 +21597,7 @@ modules naming it:
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
+- `gateway::tests::task_recall_eval::support`
 - `tests`
 
 ### humaux-gateway → `humaux-testkit` (dev)
@@ -22077,6 +22120,7 @@ modules naming it:
 why: sqlx Uuid and rows of the included a2 fixture (same spec as humaux-adapters)
 
 modules naming it:
+- `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `maintenance::tests::restore_erasure`
@@ -25297,9 +25341,9 @@ default run:
 - `bins/gateway/src/bootstrap.rs:4816` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4821` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4826` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/tests/mcp_gateway.rs:1204` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1210` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1362` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1207` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1213` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1365` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

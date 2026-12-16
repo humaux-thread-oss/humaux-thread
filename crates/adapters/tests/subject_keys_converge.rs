@@ -1,7 +1,7 @@
 //! `adapters::tests::subject_keys_converge` — G-M28-5 exact CRM key convergence on PostgreSQL.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[private.subject_keys, private.subjects]
-//!   w=[control.api_keys, control.tenants, control.workspaces],
+//!   w=[control.api_keys, control.tenants, control.workspaces, private.subjects],
 //!   PostgreSQL(role_gateway) r=[private.subject_keys, private.subjects] w=[private.subjects]];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::subject_repo,
 //!   domain::error, domain::identity, domain::ids, domain::subject, testkit::disposable, testkit::fixture_purge]
@@ -165,7 +165,7 @@ async fn race(gateway_dsn: &str, auth: &AuthorizationScope, key: &SubjectKey) ->
 async fn register_existing_key(
     ordinary: &RuntimeDbPool,
     auth: &AuthorizationScope,
-) -> (SubjectId, SubjectKey) {
+) -> (SubjectId, SubjectKey, Uuid) {
     let first = register_subject(
         ordinary,
         auth,
@@ -189,17 +189,13 @@ async fn register_existing_key(
             .unwrap_err(),
         ErrorCode::Conflict
     );
-    (SubjectId(first.subject_id), distinct)
+    (SubjectId(first.subject_id), distinct, second.subject_id)
 }
 
-async fn check_existing_then_stage_rollback(
+async fn open_caller(
     gateway_dsn: &str,
     auth: &AuthorizationScope,
-) -> (Transaction<'static, Postgres>, Uuid, SubjectId, SubjectId) {
-    // dep: PostgreSQL(role_gateway) — exercise the existing runtime registry entries.
-    let ordinary = RuntimeDbPool::connect(gateway_dsn).await.expect("gateway");
-    let (expected, distinct) = register_existing_key(&ordinary, auth).await;
-
+) -> Transaction<'static, Postgres> {
     // dep: PostgreSQL(role_gateway) — observe the caller-owned rollback independently.
     let pool = PgPoolOptions::new()
         .max_connections(1)
@@ -214,6 +210,27 @@ async fn check_existing_then_stage_rollback(
         .execute(&mut *txn)
         .await
         .expect("scope the caller to the fixture tenant");
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT current_user = 'role_gateway'
+            AND current_setting('transaction_isolation') = 'read committed'",
+    )
+    .fetch_one(&mut *txn)
+    .await
+    .expect("caller role and isolation");
+    assert!(scoped, "expected a READ COMMITTED gateway transaction");
+    txn
+}
+
+async fn check_existing_then_stage_rollback(
+    gateway_dsn: &str,
+    auth: &AuthorizationScope,
+) -> (Transaction<'static, Postgres>, Uuid, SubjectId, SubjectId) {
+    // dep: PostgreSQL(role_gateway) — exercise the existing runtime registry entries.
+    let ordinary = RuntimeDbPool::connect(gateway_dsn).await.expect("gateway");
+    let (expected, distinct, _) = register_existing_key(&ordinary, auth).await;
+
+    let mut txn = open_caller(gateway_dsn, auth).await;
+    let tenant_id = auth.tenant_id().0;
     let sentinel: Uuid = sqlx::query_scalar(
         "INSERT INTO private.subjects (tenant_id, kind, display_name)
          VALUES ($1, 'PERSON', $2) RETURNING subject_id",
@@ -277,11 +294,9 @@ async fn check_existing_then_stage_rollback(
     (txn, sentinel, transient, existing)
 }
 
-#[test]
-#[ignore = "lane(a:shared_db) G-M28-5 holds 80 gateway connections at once against the cluster-wide limit of 100"]
-fn g_m28_5_eighty_crm_writers_converge() {
+fn fixture() -> (Fixture, String, tokio::runtime::Runtime) {
     let admin_dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("CI owner DSN");
-    // dep: PostgreSQL(owner) — seed and census only the synthetic fixture tenant.
+    // dep: PostgreSQL(owner) — only the disposable tenant may be seeded, merged or inspected.
     let mut admin = Client::connect(&admin_dsn, NoTls).expect("fixture owner");
     disposable::require_disposable(&mut admin).expect("disposable CI database");
     let version: i32 = admin
@@ -290,14 +305,21 @@ fn g_m28_5_eighty_crm_writers_converge() {
         .get(0);
     println!("G-M28-5 PostgreSQL server_version_num={version}");
     let auth = seed_scope(&mut admin);
-    let mut fixture = Fixture { admin, auth };
+    let fixture = Fixture { admin, auth };
     let gateway_dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN").expect("CI gateway DSN");
-    let key = SubjectKey::new(SubjectKeyKind::Crm, " CRM-α:427 ").unwrap();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
+    (fixture, gateway_dsn, runtime)
+}
+
+#[test]
+#[ignore = "lane(a:shared_db) G-M28-5 holds 80 gateway connections at once against the cluster-wide limit of 100"]
+fn g_m28_5_eighty_crm_writers_converge() {
+    let (mut fixture, gateway_dsn, runtime) = fixture();
+    let key = SubjectKey::new(SubjectKeyKind::Crm, " CRM-α:427 ").unwrap();
     let winner = runtime.block_on(race(&gateway_dsn, &fixture.auth, &key));
     assert_eq!(subject_count(&mut fixture), 1, "no speculative subjects");
     let keys = fixture
@@ -354,4 +376,144 @@ fn g_m28_5_eighty_crm_writers_converge() {
         "G-M28-5 CALLER_ROLLBACK_OK sentinel_preserved staged_key_and_subject_visible independent_rollback_clean winners_unchanged"
     );
     println!("G-M28-5 CRM_CONVERGENCE_OK writers={WRITERS} subjects=1 keys=1");
+}
+
+#[test]
+#[ignore = "lane(a:shared_db) G-M28-5 requires the disposable owner and gateway roles"]
+fn g_m28_5_crm_conflict_without_live_winner() {
+    let (mut fixture, gateway_dsn, runtime) = fixture();
+    let auth = &fixture.auth;
+    let tenant = auth.tenant_id().0;
+    let (alias, key, root) = runtime.block_on(async {
+        // dep: PostgreSQL(role_gateway) — seed through the normal registry.
+        let ordinary = RuntimeDbPool::connect(&gateway_dsn).await.expect("gateway");
+        register_existing_key(&ordinary, auth).await
+    });
+    let merged = fixture
+        .admin
+        .execute(
+            "UPDATE private.subjects SET merged_into = $3
+             WHERE tenant_id = $1 AND subject_id = $2 AND merged_into IS NULL",
+            &[&tenant, &alias.0, &root],
+        )
+        .expect("merge into the second registered person");
+    assert_eq!(merged, 1);
+
+    runtime.block_on(async {
+        let mut txn = open_caller(&gateway_dsn, auth).await;
+        let owners: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT k.subject_id, r.subject_id FROM private.subject_keys k
+             JOIN private.subjects a USING (tenant_id, subject_id)
+             JOIN private.subjects r ON r.tenant_id = a.tenant_id AND r.subject_id = a.merged_into
+             WHERE k.tenant_id = $1 AND k.key_kind = 'CRM' AND k.key_value = $2
+               AND r.merged_into IS NULL",
+        )
+        .bind(tenant)
+        .bind(&key.value)
+        .fetch_all(&mut *txn)
+        .await
+        .expect("gateway sees the exact key, merged owner and live target");
+        assert_eq!(owners, [(alias.0, root)]);
+        let result =
+            ensure_subject_by_key_in_txn(&mut txn, auth, SubjectKind::Person, "Unclaimed", &key)
+                .await;
+        assert_eq!(result, Err(ErrorCode::InvalidInput), "merged CRM owner");
+        let remaining: (i64, i64, Uuid) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM private.subjects WHERE tenant_id = $1),
+                    (SELECT count(*) FROM private.subject_keys WHERE tenant_id = $1),
+                    (SELECT subject_id FROM private.subject_keys
+                     WHERE tenant_id = $1 AND key_kind = 'CRM' AND key_value = $2)",
+        )
+        .bind(tenant)
+        .bind(&key.value)
+        .fetch_one(&mut *txn)
+        .await
+        .expect("caller can still read the original key");
+        assert_eq!(remaining, (2, 1, alias.0), "no replacement subject or key");
+        txn.rollback().await.expect("caller rollback");
+    });
+    assert_eq!(subject_count(&mut fixture), 2);
+}
+
+async fn assert_only_sentinel(
+    txn: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+    sentinel: SubjectId,
+) {
+    let rows: Vec<(Uuid, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT s.subject_id, s.display_name, k.key_kind, k.key_value
+         FROM private.subjects s LEFT JOIN private.subject_keys k USING (tenant_id, subject_id)
+         WHERE s.tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_all(&mut **txn)
+    .await
+    .expect("read all caller subjects including any orphan");
+    assert_eq!(
+        rows,
+        [(
+            sentinel.0,
+            SENTINEL_NAME.to_owned(),
+            Some("CRM".to_owned()),
+            Some(STAGED_KEY.to_owned())
+        )],
+        "only the caller's earlier subject and exact key may remain"
+    );
+}
+
+#[test]
+#[ignore = "lane(a:shared_db) G-M28-5 requires the disposable owner and gateway roles"]
+fn g_m28_5_crm_key_error_preserves_caller() {
+    let (mut fixture, gateway_dsn, runtime) = fixture();
+    let auth = &fixture.auth;
+    let tenant = auth.tenant_id().0;
+    let valid = SubjectKey::new(SubjectKeyKind::Crm, STAGED_KEY).unwrap();
+    let invalid = SubjectKey::new(SubjectKeyKind::Crm, format!("{STAGED_KEY}\0")).unwrap();
+
+    runtime.block_on(async {
+        let mut probe = open_caller(&gateway_dsn, auth).await;
+        let error = sqlx::query("SELECT $1::text")
+            .bind(&invalid.value)
+            .execute(&mut *probe)
+            .await
+            .expect_err("PostgreSQL text rejects embedded NUL");
+        let db = error.as_database_error().expect("server-side text error");
+        assert_eq!(db.code().as_deref(), Some("22021"));
+        probe.rollback().await.expect("discard independent probe");
+
+        let mut txn = open_caller(&gateway_dsn, auth).await;
+        let sentinel = ensure_subject_by_key_in_txn(
+            &mut txn,
+            auth,
+            SubjectKind::Person,
+            SENTINEL_NAME,
+            &valid,
+        )
+        .await
+        .expect("stage a valid CRM key before the failing call");
+        assert_only_sentinel(&mut txn, tenant, sentinel).await;
+        let result = ensure_subject_by_key_in_txn(
+            &mut txn,
+            auth,
+            SubjectKind::Person,
+            SENTINEL_NAME,
+            &invalid,
+        )
+        .await;
+        assert_eq!(result, Err(ErrorCode::Internal), "CRM key insert error");
+        assert_only_sentinel(&mut txn, tenant, sentinel).await;
+        txn.rollback()
+            .await
+            .expect("caller owns rollback after key failure");
+    });
+    assert_eq!(subject_count(&mut fixture), 0, "outer subject rolled back");
+    let keys: i64 = fixture
+        .admin
+        .query_one(
+            "SELECT count(*) FROM private.subject_keys WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .expect("independent owner key census after caller rollback")
+        .get(0);
+    assert_eq!(keys, 0, "outer key rolled back");
 }

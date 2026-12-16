@@ -9,10 +9,9 @@
 //!   domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::coord_repo, tests]
 //! Invariants: [coord.tasks.project_id is written only here: the INSERT by insert_task_in_txn, the UPDATE by
-//!   set_task_project_in_txn; that UPDATE closes the old CONTAINS edge's valid and opens the new one in the same
-//!   transaction after both projects pass workspace visibility, both at one DB-clock instant read after the task row
-//!   lock, so the edges never overlap and never leave
-//!   a gap; every CONTAINS revision goes through relation_repo::append_contains_revision from one call site (xtask
+//!   set_task_project_in_txn; a move checks visibility of every affected project before writing, closes all other
+//!   current or future CONTAINS edges and opens the destination at one DB-clock instant taken under the task lock;
+//!   every CONTAINS revision goes through relation_repo::append_contains_revision from one call site (xtask
 //!   m18_task_project_sole_writer); an Unfiled project carries no CONTAINS edge (N09 R3, never a default); provenance
 //!   (decided_by, factual and authorization Evidence) is the caller's on a move; Owner confirmation commits
 //!   its Evidence with the consumed receipt and bindings; every rejection is an
@@ -41,7 +40,7 @@ use humaux_application::coordination::{
     CustomerBindingSession, TaskCustomerConfirmationPort,
 };
 use humaux_domain::continuity::ProjectId;
-use humaux_domain::coordination::TaskState;
+use humaux_domain::coordination::{TaskKind, TaskState};
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
@@ -286,7 +285,8 @@ pub(crate) async fn insert_task_in_txn(
     project: ProjectId,
 ) -> Result<TaskId, ErrorCode> {
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO coord.tasks (tenant_id, title, description, state, project_id) VALUES ($1, $2, $3, $4, $5) \
+        "INSERT INTO coord.tasks (tenant_id, title, description, state, project_id, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
          RETURNING task_id",
     )
     .bind(scope.tenant_id().0)
@@ -294,6 +294,7 @@ pub(crate) async fn insert_task_in_txn(
     .bind(description)
     .bind(TaskState::Submitted.as_db_str())
     .bind(project.0)
+    .bind(TaskKind::Work.as_db_str())
     .fetch_one(&mut **txn)
     .await
     .map_err(db_error)?;
@@ -460,9 +461,9 @@ async fn open_edge(
     .await
 }
 
-/// ADR-0102 D-A: moves `task` to `project`. Writes `coord.tasks.project_id` and, in this one transaction, ends the old
-/// project's CONTAINS edge and opens the new one's at the same DB-clock instant `t`, so A3 attribution
-/// (`valid @> occurred_at`, 0252) reads the old project before `t` and the new one from `t`. The caller owns COMMIT;
+/// ADR-0102 D-A: moves `task` to `project`. Writes `coord.tasks.project_id` and, in this one transaction, ends all
+/// other CONTAINS edges and opens the destination at the same DB-clock instant `t`, preserving A3 attribution
+/// (`valid @> occurred_at`, 0252) before `t`. The caller owns COMMIT;
 /// provenance (`decided_by`, `factual_evidence_ids`, `authorization_evidence_id`) passes through to the relation
 /// kernel unchanged and this door mints no Evidence (0253).
 ///
@@ -472,7 +473,7 @@ async fn open_edge(
 /// 2. the task row is read `FOR UPDATE`; a task already in `project` is `Ok` and nothing is written;
 /// 3. the current project must pass the same visibility check, else `NOT_FOUND`; no write precedes either check;
 /// 4. `t` is one `clock_timestamp()` read after the lock: the close's upper bound and the open's lower bound;
-/// 5. every segment of the old edge that reaches `t` ends at `t` (skipped when the old project is an Unfiled project);
+/// 5. check visibility of every other source reaching or starting after `t` before closing any of them;
 /// 6. the new edge is opened at `t` (skipped when `project` is an Unfiled project: Unfiled carries no CONTAINS);
 /// 7. ADR-0141: the placement update advances both versions and revokes the old project's binding under
 ///    the same lock, so a move out and back cannot make an earlier confirmation current again.
@@ -515,19 +516,40 @@ pub async fn set_task_project_in_txn(
     if !project_visible(txn, tenant, current, &workspaces).await? {
         return Err(ErrorCode::NotFound);
     }
-    let at: i64 =
-        sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint")
-            .fetch_one(&mut **txn)
-            .await
-            .map_err(db_error)?;
+    // 0289 backfills only current membership. Even an Unfiled task can have future A3 sources.
+    let (at, sources): (i64, Vec<Uuid>) = sqlx::query_as(
+        "WITH instant AS (SELECT clock_timestamp() AS t),
+              latest AS (
+                SELECT DISTINCT ON (relation_id) src_id, relation_kind, valid
+                  FROM private.project_task_relations
+                 WHERE tenant_id = $1 AND dst_id = $2
+                 ORDER BY relation_id, revision DESC)
+         SELECT (extract(epoch FROM instant.t) * 1000000)::bigint,
+                ARRAY(SELECT src_id FROM latest
+                       WHERE relation_kind = $3 AND src_id <> $4
+                         AND valid && tstzmultirange(tstzrange(instant.t, NULL, '[)')))
+           FROM instant",
+    )
+    .bind(tenant)
+    .bind(task.0)
+    .bind(RelationKind::Contains.as_str())
+    .bind(project.0)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    for &source in &sources {
+        if source != current && !project_visible(txn, tenant, source, &workspaces).await? {
+            return Err(ErrorCode::NotFound);
+        }
+    }
     let provenance = Provenance {
         decided_by,
         proposed_by: None,
         factual_evidence_ids,
         authorization_evidence_id,
     };
-    if !is_unfiled(txn, tenant, current).await? {
-        close_edge(txn, tenant, current, task, at, &provenance).await?;
+    for source in sources {
+        close_edge(txn, tenant, source, task, at, &provenance).await?;
     }
     if !is_unfiled(txn, tenant, project.0).await? {
         open_edge(txn, tenant, project.0, task, at, &provenance).await?;
