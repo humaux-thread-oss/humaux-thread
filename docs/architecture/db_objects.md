@@ -451,6 +451,7 @@ written by:
 
 executed by:
 - (no process): `adapters::candidate_repo`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::confirm_token_repo`
@@ -566,6 +567,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::request_guard`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `adapters::membership_repo`
 - process(cargo-xtask): `adapters::provisioning`
@@ -617,6 +619,7 @@ read by:
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::reasoning_routes`
@@ -2155,6 +2158,7 @@ read by:
 - (no process): `billing-worker::tests::process`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`
@@ -2176,6 +2180,7 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
 
 executed by:
@@ -2438,6 +2443,24 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+
+### `control.finish_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.guard_anonymous_claim_trust_authority_append_only`
@@ -2553,6 +2576,24 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
+
+### `control.hold_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
 - process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.identity_connections`
@@ -2645,6 +2686,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
@@ -2733,6 +2775,25 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::login_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `control.lookup_memory_read_slot`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0365_memory_read_lease_operation
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::operation_receipts`
+- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.maintenance_tenant_page`
 - kind: function (SECURITY DEFINER)
@@ -3066,6 +3127,7 @@ read by:
 written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
@@ -3111,6 +3173,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -4782,6 +4845,7 @@ read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -4842,6 +4906,7 @@ read by:
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -4910,7 +4975,6 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::operation_receipts`
-- process(humaux-gateway): `adapters::audited_read_quota`
 
 ### `control.reap_quota_leases`
 - kind: function (SECURITY DEFINER)
@@ -6967,6 +7031,7 @@ read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -7235,6 +7300,7 @@ read by:
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export::retirement`
@@ -8539,6 +8605,7 @@ grants (runtime roles):
 - role_migration_owner: UPDATE
 
 foreign keys (outgoing):
+- fk: backup_label, verified_is_knowledge -> ops.backup_sets (NULL)
 - fk: backup_label, verified_manifest_sha256 -> ops.backup_sets (NULL)
 
 read by:
@@ -8795,6 +8862,7 @@ read by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -9851,6 +9919,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -11731,6 +11800,7 @@ read by:
 - (no process): `adapters::tests::quota_leases`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -13260,6 +13330,7 @@ foreign keys (outgoing):
 - fk: tenant_id, extraction_id -> private.document_extractions (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::document_storage`
 - (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::retrieve`
@@ -13820,6 +13891,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -13854,6 +13926,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -13942,6 +14015,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -16619,6 +16693,7 @@ written by:
 
 executed by:
 - (no process): `adapters::project_rollup`
+- (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -18523,6 +18598,7 @@ written by:
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::measure`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::rebuild_cli`
@@ -18725,6 +18801,7 @@ written by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::distill_hop_e2e`

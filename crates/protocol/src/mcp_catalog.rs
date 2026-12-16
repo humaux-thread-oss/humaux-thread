@@ -653,6 +653,50 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn artifact_status_launch_and_v2_distinguish_upload_from_publication() {
+        let schema = json_document(include_str!(
+            "../../../contracts/mcp/launch-candidate/artifact-status.schema.json"
+        ))
+        .unwrap();
+        let launch = validator_for(&schema).unwrap();
+        let catalog = CanonicalCatalog::load().unwrap();
+        let v2 = |args: &Value| catalog.validate(ToolName::Artifact, args);
+        let id = "018d32a7-0000-7000-8000-000000000001";
+        let workspace = "018d32a7-0000-7000-8000-000000000002";
+        let published = json!({"action":"status","artifact_id":id});
+        let status = v2(&published).unwrap();
+        assert_eq!(status.operation_key(), "artifact.status");
+        let (_, branch) = catalog.operations()[status.operation_key()]
+            .input_branch()
+            .unwrap();
+        assert_eq!(schema["x-humaux-operation"], branch["x-humaux-operation"]);
+        assert_eq!(schema["type"], "object");
+
+        for args in [
+            json!({"action":"status","session_id":id}),
+            json!({"action":"status","session_id":id,"workspace_id":workspace}),
+        ] {
+            assert!(launch.is_valid(&args), "{args}");
+            assert!(v2(&args).is_err(), "{args}");
+        }
+        assert!(!launch.is_valid(&published));
+        for args in [
+            json!({"action":"status","session_id":id,"artifact_id":id}),
+            json!({"action":"status"}),
+            json!({"session_id":id}),
+            json!({"action":"get","session_id":id}),
+            json!({"action":"status","session_id":"bad"}),
+            json!({"action":"status","session_id":id,"workspace_id":"bad"}),
+            json!({"action":"status","artifact_id":"bad"}),
+            json!({"action":"status","session_id":id,"extra":true}),
+            json!([]),
+        ] {
+            assert!(!launch.is_valid(&args), "{args}");
+            assert!(v2(&args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
     fn registry_v2_closed_sets_and_schema_coverage() {
         assert_eq!(Edition::ALL, &["core", "cloud"]);
         assert_eq!(

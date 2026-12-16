@@ -1516,6 +1516,8 @@ files = [
   "bins/admin/src/tls_expiry.rs",
   "bins/admin/tests/exit_codes.rs",
   "bins/admin/tests/probes.rs",
+  "bins/gateway/tests/task_recall_eval/model_stub.rs",
+  "bins/gateway/tests/task_recall_eval/support.rs",
   "crates/adapters/build.rs",
   "crates/adapters/src/health.rs",
   "crates/application/src/health.rs",

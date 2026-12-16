@@ -1,0 +1,23 @@
+migration_id = "0364_coord_task_kind"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('coord.tasks') IS NOT NULL
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('coord.tasks')
+                    AND attname = 'kind' AND NOT attisdropped) AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_attribute a
+    JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    JOIN pg_constraint c ON c.conrelid = a.attrelid AND c.conkey = ARRAY[a.attnum]
+    WHERE a.attrelid = 'coord.tasks'::regclass AND a.attname = 'kind' AND a.attnotnull
+      AND pg_get_expr(d.adbin, d.adrelid) = '''WORK''::text'
+      AND c.conname = 'tasks_kind_check' AND c.contype = 'c' AND c.convalidated
+      AND pg_get_constraintdef(c.oid) = 'CHECK ((kind = ANY (ARRAY[''WORK''::text, ''GROUP''::text, ''MILESTONE''::text])))'
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Apply before the new writer. Keep the column and WORK default on binary rollback. Correct the constraint by forward migration."
+backup_restore_requirement = "Use the normal pre-migration restore point under §46.1. No task or run data is rewritten."
