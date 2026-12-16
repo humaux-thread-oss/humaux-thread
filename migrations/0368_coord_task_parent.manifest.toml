@@ -1,0 +1,37 @@
+migration_id = "0368_coord_task_parent"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('coord.tasks')
+               AND conname = 'tasks_tenant_task_key' AND contype = 'u' AND convalidated
+               AND pg_get_constraintdef(oid) = 'UNIQUE (tenant_id, task_id)')
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('coord.tasks')
+                   AND attname = 'parent_task_id' AND NOT attisdropped)
+   AND to_regclass('coord.tasks_tenant_parent_idx') IS NULL
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT NOT EXISTS (SELECT FROM coord.tasks WHERE parent_task_id IS NOT NULL)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'coord.tasks'::regclass
+               AND conname = 'tasks_parent_not_self' AND contype = 'c' AND convalidated
+               AND pg_get_constraintdef(oid) = 'CHECK ((parent_task_id <> task_id))')
+   AND EXISTS (SELECT FROM pg_constraint fk
+               JOIN pg_constraint target ON target.conrelid = fk.confrelid AND target.conindid = fk.conindid
+               JOIN pg_attribute parent ON parent.attrelid = fk.conrelid AND parent.attname = 'parent_task_id'
+               WHERE fk.conrelid = 'coord.tasks'::regclass AND fk.confrelid = fk.conrelid
+                 AND parent.atttypid = 'uuid'::regtype AND NOT parent.attnotnull AND NOT parent.atthasdef
+                 AND fk.conname = 'tasks_parent_fkey' AND fk.contype = 'f' AND fk.convalidated
+                 AND fk.confdeltype = 'a' AND fk.confupdtype = 'a' AND NOT fk.condeferrable
+                 AND target.conname = 'tasks_tenant_task_key' AND fk.confkey = target.conkey
+                 AND fk.conkey = ARRAY[target.conkey[1], parent.attnum])
+   AND EXISTS (SELECT FROM pg_index WHERE indrelid = 'coord.tasks'::regclass
+               AND indexrelid = to_regclass('coord.tasks_tenant_parent_idx') AND indisvalid AND NOT indisunique
+               AND pg_get_indexdef(indexrelid, 1, true) = 'tenant_id'
+               AND pg_get_indexdef(indexrelid, 2, true) = 'parent_task_id'
+               AND pg_get_expr(indpred, indrelid) = '(parent_task_id IS NOT NULL)')
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Apply before any parent-aware binary. Keep the nullable column on binary rollback. Leave parent writes disabled and correct constraints or the index in a forward migration."
+backup_restore_requirement = "Use the §46.1 pre-migration restore point. Validation and the index build scan coord.tasks under ACCESS EXCLUSIVE, blocking reads and writes. No backfill or table rewrite."

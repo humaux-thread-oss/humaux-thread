@@ -8255,6 +8255,7 @@ grants (runtime roles):
 
 foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, parent_task_id -> coord.tasks (NULL)
 - fk: tenant_id, project_id -> private.continuity_projects (NOT NULL)
 
 read by:
@@ -8327,6 +8328,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::coord_task_run`
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
