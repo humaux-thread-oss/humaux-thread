@@ -4390,6 +4390,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
@@ -7174,6 +7175,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -7554,6 +7556,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `gateway::tests::auth_pages`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -7757,6 +7760,7 @@ written by:
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -7857,6 +7861,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -7894,6 +7899,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -8439,6 +8445,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -8505,6 +8512,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_repo`
@@ -8589,6 +8597,7 @@ written by:
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
@@ -10231,6 +10240,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
@@ -12975,6 +12985,7 @@ written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -14518,6 +14529,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
@@ -17632,6 +17644,7 @@ read by:
 - (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 

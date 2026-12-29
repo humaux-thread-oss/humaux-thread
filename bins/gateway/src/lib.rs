@@ -4,6 +4,7 @@
 //! Invariants: []
 //! Spec: none
 
+pub mod acceptance;
 pub mod admission;
 mod artifact;
 pub mod auth;

@@ -6839,6 +6839,7 @@ modules:
 - `consolidation-worker::tests::run_once_e2e`
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
