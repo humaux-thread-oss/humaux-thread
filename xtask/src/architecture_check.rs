@@ -17679,7 +17679,7 @@ fn w2_continuity_contract_from(
         );
     }
     for needle in [
-        "SUPPORTED_OPERATION_KEYS: [&str; 34]",
+        "SUPPORTED_OPERATION_KEYS: [&str; 35]",
         "\"continuity.get\" =>",
         "\"continuity.publish\" =>",
     ] {
@@ -25797,7 +25797,7 @@ runs:
             (5, "WorkspaceAdmission::PreserveContinuityFilter => None"),
             (5, "operation.operation_key() != \"continuity.get\""),
             (6, "catalog.validate_output(ToolName::Continuity, &value)"),
-            (6, "SUPPORTED_OPERATION_KEYS: [&str; 34]"),
+            (6, "SUPPORTED_OPERATION_KEYS: [&str; 35]"),
             (6, "\"continuity.get\" =>"),
             (6, "\"continuity.publish\" =>"),
         ] {
@@ -26097,8 +26097,8 @@ async fn bypass(
         let shrunk = dispatch
             .replace("    DestructiveOp::MemoryConfirm.operation_key(),\n", "")
             .replace(
+                "SUPPORTED_OPERATION_KEYS: [&str; 35]",
                 "SUPPORTED_OPERATION_KEYS: [&str; 34]",
-                "SUPPORTED_OPERATION_KEYS: [&str; 33]",
             );
         assert!(
             matches!(
@@ -26110,8 +26110,8 @@ async fn bypass(
 
         // (2) the array's declared length stops matching its entries.
         let miscounted = dispatch.replace(
-            "SUPPORTED_OPERATION_KEYS: [&str; 34]",
             "SUPPORTED_OPERATION_KEYS: [&str; 35]",
+            "SUPPORTED_OPERATION_KEYS: [&str; 36]",
         );
         assert!(
             matches!(

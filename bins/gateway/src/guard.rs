@@ -881,6 +881,7 @@ impl GatewayGuard {
             if !matches!(
                 operation.operation_key(),
                 "artifact.get"
+                    | "artifact.search"
                     | "context.assemble"
                     | "memory.get"
                     | "memory.enumerate"

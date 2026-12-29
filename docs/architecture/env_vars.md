@@ -1756,6 +1756,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::ops_listener`
 
 ### `HUMAUX_GATEWAY_BIND_ADDR`
 - witness: literal
@@ -6320,6 +6321,7 @@ processes:
 - process(humaux-maintenance)
 
 modules:
+- `gateway::tests::ops_listener`
 - `humaux-testkit`
 - `maintenance::roles`
 
@@ -6738,7 +6740,9 @@ modules:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`

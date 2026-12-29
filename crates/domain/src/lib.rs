@@ -41,6 +41,8 @@ macro_rules! closed_set {
     };
 }
 
+/// ADR-0106: acceptance gate vector, derived verifier, and receipts.
+pub mod acceptance;
 pub mod affect;
 pub mod affect_read;
 /// ADR-0096: closed applicability vocabulary, independent of visibility (§78.2).

@@ -93,6 +93,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `projection.stream_point_ledger_scoped`
 - service `PostgreSQL(any)`
 
+#### `adapters::continuity_repo`
+- executes `private.publish_continuity_facet`
+- executes `private.read_continuity_project_storage_v1`
+- executes `private.register_continuity_project`
+- service `PostgreSQL(any)`
+
 #### `adapters::contribution_entry_repo`
 - reads `control.contribution_policies`
 - reads `control.memberships`
@@ -154,7 +160,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `control.private_reasoning_domains`
+- reads `coord.handoffs`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `private.project_task_relations`
+- writes `coord.handoffs`
+- writes `coord.task_runs`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `coord.customer_binding_confirmation`
@@ -667,6 +678,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -2253,7 +2266,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `control.private_reasoning_domains`
+- reads `coord.handoffs`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `private.project_task_relations`
+- writes `coord.handoffs`
+- writes `coord.task_runs`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `coord.customer_binding_confirmation`
@@ -2787,6 +2805,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `contracts::retrieval_config`
 
+#### `domain::acceptance`
+
 #### `domain::affect`
 
 #### `domain::affect_read`
@@ -3268,6 +3288,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `projection.stream_point_ledger_scoped`
 - service `PostgreSQL(any)`
 
+#### `adapters::continuity_repo`
+- executes `private.publish_continuity_facet`
+- executes `private.read_continuity_project_storage_v1`
+- executes `private.register_continuity_project`
+- service `PostgreSQL(any)`
+
 #### `adapters::contribution_entry_repo`
 - reads `control.contribution_policies`
 - reads `control.memberships`
@@ -3329,7 +3355,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `control.private_reasoning_domains`
+- reads `coord.handoffs`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `private.project_task_relations`
+- writes `coord.handoffs`
+- writes `coord.task_runs`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `coord.customer_binding_confirmation`
@@ -3940,6 +3971,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `contracts::freshness`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -4851,6 +4884,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `projection.stream_point_ledger_scoped`
 - service `PostgreSQL(any)`
 
+#### `adapters::continuity_repo`
+- executes `private.publish_continuity_facet`
+- executes `private.read_continuity_project_storage_v1`
+- executes `private.register_continuity_project`
+- service `PostgreSQL(any)`
+
 #### `adapters::contribution_entry_repo`
 - reads `control.contribution_policies`
 - reads `control.memberships`
@@ -4912,7 +4951,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `control.private_reasoning_domains`
+- reads `coord.handoffs`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `private.project_task_relations`
+- writes `coord.handoffs`
+- writes `coord.task_runs`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `coord.customer_binding_confirmation`
@@ -5376,6 +5420,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `contracts::freshness`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -5868,6 +5914,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `projection.stream_point_ledger_scoped`
 - service `PostgreSQL(any)`
 
+#### `adapters::continuity_repo`
+- executes `private.publish_continuity_facet`
+- executes `private.read_continuity_project_storage_v1`
+- executes `private.register_continuity_project`
+- service `PostgreSQL(any)`
+
 #### `adapters::contribution_entry_repo`
 - reads `control.contribution_policies`
 - reads `control.memberships`
@@ -5929,7 +5981,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `control.private_reasoning_domains`
+- reads `coord.handoffs`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `private.project_task_relations`
+- writes `coord.handoffs`
+- writes `coord.task_runs`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `coord.customer_binding_confirmation`
@@ -6418,6 +6475,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `contracts::freshness`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -8649,7 +8708,9 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::enumerate_scale`
@@ -9734,7 +9795,9 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
@@ -9978,6 +10041,7 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::email_outbox`
@@ -10025,6 +10089,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `gateway::tests::auth_pages`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -10118,7 +10183,9 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
@@ -10200,21 +10267,25 @@ executed by:
 
 ### `coord.candidate_members`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
 
 ### `coord.candidates`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -10271,13 +10342,24 @@ executed by:
 
 ### `coord.handoffs`
 read by:
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
+- process(cargo-xtask): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 
@@ -10365,10 +10447,12 @@ executed by:
 
 ### `coord.task_plan_revisions`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -10376,22 +10460,31 @@ executed by:
 ### `coord.task_runs`
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -10402,10 +10495,15 @@ written by:
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::coord_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 
@@ -10420,27 +10518,35 @@ executed by:
 ### `coord.tasks`
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::context_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::context_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::context_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::context_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
@@ -11120,6 +11226,7 @@ read by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
@@ -11151,6 +11258,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::scheduler`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::contribution_execution_0131`
@@ -12088,6 +12196,7 @@ written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12331,6 +12440,7 @@ executed by:
 ### `private.continuity_facet_versions`
 read by:
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `gateway::tests::mcp_gateway`
@@ -12358,6 +12468,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -12543,6 +12654,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::memory_attribution`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::coord_repo`
@@ -12635,6 +12747,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12655,6 +12768,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12667,6 +12781,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12694,6 +12809,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12954,6 +13070,7 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -13073,7 +13190,9 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::disclosure_ledger`
@@ -13724,6 +13843,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
@@ -14027,6 +14147,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
@@ -14357,6 +14478,7 @@ written by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::evidence_repo`
@@ -14381,6 +14503,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `adapters::tests::reasoning_route_runtime`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -14549,11 +14672,15 @@ executed by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::continuity_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 
 ### `private.purge_evidence_closure`
 read by:
@@ -14584,6 +14711,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -14591,10 +14719,13 @@ executed by:
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `maintenance::migrate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::continuity_repo`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 
 ### `private.read_project_rollup`
 read by:
@@ -14637,14 +14768,18 @@ executed by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::continuity_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 ### `private.reject_memory_affect_update`
@@ -14785,11 +14920,14 @@ executed by:
 
 ### `private.run_acceptances`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -15009,6 +15147,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
@@ -16729,7 +16868,9 @@ executed by:
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::continuity_publish`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
@@ -16885,6 +17026,7 @@ executed by:
 - `adapters::tests::projection_worker`
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::ops_listener`
 
 ### `PostgreSQL(role_consolidation_worker)`
 - `adapters::postgres`
@@ -16906,6 +17048,7 @@ executed by:
 - `adapters::billing_repo`
 - `adapters::brief_read`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
 - `adapters::document_repo`
@@ -16937,7 +17080,9 @@ executed by:
 - `adapters::tests::console_session`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
@@ -17612,6 +17757,8 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
@@ -17708,6 +17855,7 @@ modules naming it:
 - `adapters::contribution_execution_repo`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
@@ -17792,6 +17940,7 @@ modules naming it:
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::cost_repo`
@@ -17893,6 +18042,7 @@ modules naming it:
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
@@ -17975,6 +18125,8 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_scan`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::cost_repo`
@@ -18157,6 +18309,7 @@ modules naming it:
 - `adapters::contribution_execution_repo`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::credential_repo`
@@ -18219,6 +18372,8 @@ modules naming it:
 - `adapters::tests::contribution_pipeline`
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_reasoner`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
@@ -18371,6 +18526,7 @@ modules naming it:
 - `adapters::contribution_execution_ingress`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::credential_repo`
@@ -18455,6 +18611,7 @@ modules naming it:
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_task_repo`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
@@ -18502,6 +18659,7 @@ modules naming it:
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::email_outbox`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::evidence_sources`
@@ -18748,6 +18906,7 @@ modules naming it:
 - `adapters::tests::contribution_scan`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
@@ -18848,6 +19007,8 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_scan`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
@@ -18994,7 +19155,9 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
@@ -19165,6 +19328,7 @@ modules naming it:
 - `adapters::tests::contribution_scan`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
@@ -19244,6 +19408,8 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_execution_repo_0131`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -19376,6 +19542,8 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
+- `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
@@ -19566,6 +19734,7 @@ modules naming it:
 - `application::continuity`
 - `application::contribute`
 - `application::contribution_execution`
+- `application::coordination`
 - `application::forget`
 - `application::lifecycle_execution`
 - `application::oauth`
@@ -19585,6 +19754,7 @@ modules naming it:
 - `application::auth`
 - `application::continuity`
 - `application::contribute`
+- `application::coordination`
 - `application::oauth_exchange`
 - `application::operator_provisioning`
 - `application::private_reasoning`
@@ -19616,6 +19786,7 @@ modules naming it:
 - `application::consolidation_execution`
 - `application::continuity`
 - `application::contribution_execution`
+- `application::coordination`
 - `application::distill`
 - `application::distill_execution`
 - `application::entitlement`
@@ -19860,6 +20031,7 @@ modules naming it:
 why: UUID ids (v7) and parsing
 
 modules naming it:
+- `domain::acceptance`
 - `domain::affect`
 - `domain::audit`
 - `domain::audit_types`
@@ -24289,7 +24461,25 @@ services (computed):
 
 default run:
 
+### `crates/adapters/tests/coord_accept.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
 ### `crates/adapters/tests/coord_acceptance_ddl.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/coord_handoff.rs`
 db-bound (default run): yes
 
 services (computed):
@@ -25643,9 +25833,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4867` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4872` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4877` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4873` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4878` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4883` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/tests/mcp_gateway.rs:1208` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1214` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1366` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL

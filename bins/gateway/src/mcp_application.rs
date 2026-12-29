@@ -131,7 +131,7 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 34] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 35] = [
     "remember.put",
     "remember.begin_batch",
     "remember.batch_status",
@@ -142,6 +142,7 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 34] = [
     "memory.get",
     "artifact.get",
     "artifact.create_upload",
+    "artifact.search",
     "memory.enumerate",
     "memory.grep",
     "continuity.get",
@@ -1875,6 +1876,34 @@ impl GatewayMcpApplication {
             .await
     }
 
+    async fn artifact_search(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let requested_workspace = workspace(value)?;
+        self.guard
+            .run_local_read(
+                context,
+                operation,
+                requested_workspace,
+                raw_arguments,
+                |request| async move {
+                    let result = crate::artifact::search(
+                        self.context_recall_reads.document_searcher(),
+                        request.authorization(),
+                        value,
+                    )
+                    .await?;
+                    self.catalog.validate_output(ToolName::Artifact, &result)?;
+                    output(result)
+                },
+            )
+            .await
+    }
+
     async fn memory_get(
         &self,
         context: &McpHttpContext,
@@ -3528,6 +3557,10 @@ impl McpApplication for GatewayMcpApplication {
             }
             "artifact.create_upload" => {
                 self.artifact_create_upload(context, &operation, &raw_arguments, &value)
+                    .await
+            }
+            "artifact.search" => {
+                self.artifact_search(context, &operation, &raw_arguments, &value)
                     .await
             }
             "memory.enumerate" => {
