@@ -5246,3 +5246,470 @@ fn adr0141_r24_refuses_merge_committed_during_confirmation() {
         "ADR-0141 concurrent customer merge",
     );
 }
+
+const CROSS_CUSTOMER_ROUTE: &str = "/console/cross-customer-query";
+const CROSS_CUSTOMER_INTENT: &str = "confirm_cross_customer_read";
+
+fn cross_customer_headers(world: &BindingWorld) -> [(&'static str, String); 3] {
+    [
+        ("Cookie", world.cookie.clone()),
+        ("Origin", ORIGIN.to_owned()),
+        ("Sec-Fetch-Site", "same-origin".to_owned()),
+    ]
+}
+
+fn cross_customer_header_refs<'a>(
+    headers: &'a [(&'static str, String)],
+) -> Vec<(&'a str, &'a str)> {
+    headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect()
+}
+
+fn bind_cross_customer_tasks(h: &Handle, world: &BindingWorld, customer: Uuid, tasks: &[Uuid]) {
+    let review = binding_review(h, world, "bind", customer, tasks);
+    apply_binding_review(h, world, &review);
+}
+
+fn cross_customer_csrf(h: &Handle, world: &BindingWorld) -> String {
+    let page = browser_get(h, world.address, CROSS_CUSTOMER_ROUTE, &world.cookie);
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert_eq!(
+        page.headers
+            .get("x-humaux-human-console")
+            .map(String::as_str),
+        Some("explicit-only")
+    );
+    hidden(&page, "csrf").to_owned()
+}
+
+fn cross_customer_payload(
+    csrf: &str,
+    tenant: Uuid,
+    intent: &str,
+    customers: &str,
+    limit: &str,
+    offset: &str,
+) -> String {
+    form(&[
+        ("csrf", csrf),
+        ("tenant_id", &tenant.to_string()),
+        ("explicit_intent", intent),
+        ("customer_ids", customers),
+        ("limit", limit),
+        ("offset", offset),
+    ])
+}
+
+fn cross_customer_post(
+    h: &Handle,
+    world: &BindingWorld,
+    headers: &[(&str, &str)],
+    payload: &str,
+) -> Reply {
+    h.rt.block_on(http_with(
+        world.address,
+        "POST",
+        CROSS_CUSTOMER_ROUTE,
+        headers,
+        payload,
+    ))
+}
+
+fn assert_cross_customer_refusal(reply: &Reply, status: u16) {
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert_eq!(
+        reply.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert!(
+        !reply.body.contains("customer_id") && !reply.body.contains("task_id"),
+        "refusal leaked customer data: {}",
+        reply.body
+    );
+}
+
+fn parse_cross_customer_page(reply: &Reply) -> Value {
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert_eq!(
+        reply
+            .headers
+            .get("x-humaux-human-console")
+            .map(String::as_str),
+        Some("explicit-only")
+    );
+    serde_json::from_str(&reply.body).expect("cross-customer JSON")
+}
+
+#[test]
+fn cross_customer_query_human_session_pages_two_customers() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 human cross-customer query", |mut h| {
+        let world = binding_world(&mut h);
+        let customer_b = binding_customer(&mut h);
+        bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+        bind_cross_customer_tasks(&h, &world, customer_b, &world.tasks[1..2]);
+        let csrf = cross_customer_csrf(&h, &world);
+        let headers = cross_customer_headers(&world);
+        let refs = cross_customer_header_refs(&headers);
+        let first = parse_cross_customer_page(&cross_customer_post(
+            &h,
+            &world,
+            &refs,
+            &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "1", "0"),
+        ));
+        let second = parse_cross_customer_page(&cross_customer_post(
+            &h,
+            &world,
+            &refs,
+            &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "1", "1"),
+        ));
+        assert_eq!(first["total_matching"], 2);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["items"].as_array().unwrap().len(), 1);
+        assert_eq!(second["has_more"], false);
+        assert_eq!(second["items"].as_array().unwrap().len(), 1);
+        assert_ne!(first["items"][0]["task_id"], second["items"][0]["task_id"]);
+        let summaries = first["summaries"].as_array().unwrap();
+        assert_eq!(summaries.len(), 2);
+        let counts: BTreeMap<_, _> = summaries
+            .iter()
+            .map(|row| {
+                (
+                    row["customer_id"].as_str().unwrap().to_owned(),
+                    row["task_count"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(counts.get(&world.customer.to_string()), Some(&1));
+        assert_eq!(counts.get(&customer_b.to_string()), Some(&1));
+        let ordered = [
+            first["items"][0]["task_id"].clone(),
+            second["items"][0]["task_id"].clone(),
+        ];
+        let expected = h
+            .admin
+            .query(
+                "SELECT task_id FROM coord.tasks WHERE tenant_id=$1 AND task_id=ANY($2)
+                 ORDER BY created_at DESC, task_id ASC",
+                &[&world.tenant, &world.tasks[..2].to_vec()],
+            )
+            .unwrap();
+        assert_eq!(
+            ordered,
+            [
+                Value::String(expected[0].get::<_, Uuid>(0).to_string()),
+                Value::String(expected[1].get::<_, Uuid>(0).to_string())
+            ]
+        );
+    });
+}
+
+#[test]
+fn cross_customer_query_refuses_bearer_even_with_cookie() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "ADR-0141 cross-customer bearer isolation",
+        |mut h| {
+            let world = binding_world(&mut h);
+            bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+            let tokens = issued(&h, world.address);
+            let bearer = format!("Bearer {}", raw_access(&tokens));
+            let csrf = cross_customer_csrf(&h, &world);
+            let payload =
+                cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0");
+            for headers in [
+                vec![("Authorization", bearer.as_str())],
+                vec![
+                    ("Authorization", bearer.as_str()),
+                    ("Cookie", world.cookie.as_str()),
+                    ("Origin", ORIGIN),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ],
+            ] {
+                let get = h.rt.block_on(http_with(
+                    world.address,
+                    "GET",
+                    CROSS_CUSTOMER_ROUTE,
+                    &headers,
+                    "",
+                ));
+                assert_cross_customer_refusal(&get, 403);
+                let post = cross_customer_post(&h, &world, &headers, &payload);
+                assert_cross_customer_refusal(&post, 403);
+            }
+        },
+    );
+}
+
+#[test]
+fn cross_customer_query_refuses_missing_or_wrong_intent() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 cross-customer intent", |mut h| {
+        let world = binding_world(&mut h);
+        bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+        let csrf = cross_customer_csrf(&h, &world);
+        let headers = cross_customer_headers(&world);
+        let refs = cross_customer_header_refs(&headers);
+        for intent in ["", "please"] {
+            let reply = cross_customer_post(
+                &h,
+                &world,
+                &refs,
+                &cross_customer_payload(&csrf, world.tenant, intent, "", "20", "0"),
+            );
+            assert!(reply.status == 400 || reply.status == 403, "{}", reply.body);
+            assert_cross_customer_refusal(&reply, reply.status);
+        }
+    });
+}
+
+#[test]
+fn cross_customer_query_refuses_csrf_and_cross_origin() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 cross-customer CSRF origin", |mut h| {
+        let world = binding_world(&mut h);
+        bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+        let csrf = cross_customer_csrf(&h, &world);
+        let payload =
+            cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0");
+        let missing_csrf = cross_customer_post(
+            &h,
+            &world,
+            &[
+                ("Cookie", &world.cookie),
+                ("Origin", ORIGIN),
+                ("Sec-Fetch-Site", "same-origin"),
+            ],
+            &cross_customer_payload(
+                "deadbeef",
+                world.tenant,
+                CROSS_CUSTOMER_INTENT,
+                "",
+                "20",
+                "0",
+            ),
+        );
+        assert_cross_customer_refusal(&missing_csrf, 403);
+        let cross_origin = cross_customer_post(
+            &h,
+            &world,
+            &[
+                ("Cookie", &world.cookie),
+                ("Origin", "https://evil.example.test"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ],
+            &payload,
+        );
+        assert_cross_customer_refusal(&cross_origin, 403);
+    });
+}
+
+#[test]
+fn cross_customer_query_refuses_revoked_session() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "ADR-0141 cross-customer revoked session",
+        |mut h| {
+            let world = binding_world(&mut h);
+            bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+            let csrf = cross_customer_csrf(&h, &world);
+            let secret = world.cookie.split_once('=').unwrap().1;
+            h.admin
+                .execute(
+                    "UPDATE control.sessions SET revoked_at=clock_timestamp()
+                 WHERE token_hash=sha256(decode($1,'hex'))",
+                    &[&secret],
+                )
+                .unwrap();
+            let get = browser_get(&h, world.address, CROSS_CUSTOMER_ROUTE, &world.cookie);
+            assert_cross_customer_refusal(&get, 403);
+            let post = cross_customer_post(
+                &h,
+                &world,
+                &[
+                    ("Cookie", &world.cookie),
+                    ("Origin", ORIGIN),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ],
+                &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+            );
+            assert_cross_customer_refusal(&post, 403);
+            let missing = h.rt.block_on(http_with(
+                world.address,
+                "GET",
+                CROSS_CUSTOMER_ROUTE,
+                &[],
+                "",
+            ));
+            assert_cross_customer_refusal(&missing, 403);
+        },
+    );
+}
+
+fn hidden_workspace_binding(h: &mut Handle, world: &BindingWorld) -> (Uuid, Uuid) {
+    let workspace: Uuid = h
+        .admin
+        .query_one(
+            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'hidden fixture') RETURNING workspace_id",
+            &[&world.tenant],
+        )
+        .unwrap()
+        .get(0);
+    h.admin
+        .execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role)
+             VALUES ($1,$2,$3,'MEMBER')",
+            &[&world.tenant, &workspace, &h.user_id],
+        )
+        .unwrap();
+    let project: Uuid = h
+        .admin
+        .query_one(
+            "INSERT INTO private.continuity_projects(project_id,tenant_id,workspace_id,title)
+             VALUES (uuidv7(),$1,$2,'hidden fixture') RETURNING project_id",
+            &[&world.tenant, &workspace],
+        )
+        .unwrap()
+        .get(0);
+    let task: Uuid = h
+        .admin
+        .query_one(
+            "INSERT INTO coord.tasks(tenant_id,project_id,title) VALUES ($1,$2,'hidden fixture')
+             RETURNING task_id",
+            &[&world.tenant, &project],
+        )
+        .unwrap()
+        .get(0);
+    let customer = binding_customer(h);
+    bind_cross_customer_tasks(h, world, customer, &[task]);
+    h.admin
+        .execute(
+            "UPDATE control.workspace_memberships SET state='REMOVED'
+             WHERE tenant_id=$1 AND workspace_id=$2 AND user_id=$3",
+            &[&world.tenant, &workspace, &h.user_id],
+        )
+        .unwrap();
+    (customer, task)
+}
+
+#[test]
+fn cross_customer_query_hides_unauthorized_workspace_and_tenant() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 cross-customer ACL hide", |mut h| {
+        let [world, other] = binding_tenants(&mut h);
+        let customer_b = binding_customer(&mut h);
+        bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..1]);
+        bind_cross_customer_tasks(&h, &world, customer_b, &world.tasks[1..2]);
+        let (hidden_customer, hidden_task) = hidden_workspace_binding(&mut h, &world);
+        bind_cross_customer_tasks(&h, &other, other.customer, &other.tasks[..1]);
+        let csrf = cross_customer_csrf(&h, &world);
+        let headers = cross_customer_headers(&world);
+        let refs = cross_customer_header_refs(&headers);
+        let page = parse_cross_customer_page(&cross_customer_post(
+            &h,
+            &world,
+            &refs,
+            &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+        ));
+        let body = page.to_string();
+        assert_eq!(page["total_matching"], 2);
+        assert!(!body.contains(&hidden_customer.to_string()));
+        assert!(!body.contains(&hidden_task.to_string()));
+        assert!(!body.contains(&other.customer.to_string()));
+        assert!(!body.contains(&other.tasks[0].to_string()));
+        let summaries = page["summaries"].as_array().unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert!(summaries.iter().all(|row| row["task_count"] == 1));
+        let other_page = parse_cross_customer_page(&cross_customer_post(
+            &h,
+            &world,
+            &refs,
+            &cross_customer_payload(&csrf, other.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+        ));
+        let other_body = other_page.to_string();
+        assert_eq!(other_page["total_matching"], 1);
+        assert!(!other_body.contains(&world.customer.to_string()));
+        assert!(!other_body.contains(&world.tasks[0].to_string()));
+        assert!(!other_body.contains(&hidden_customer.to_string()));
+        let unknown_tenant: Uuid = h
+            .admin
+            .query_one(
+                "INSERT INTO control.tenants(name,state) VALUES ('unjoined tenant fixture','ACTIVE') RETURNING tenant_id",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        let foreign = cross_customer_post(
+            &h,
+            &world,
+            &refs,
+            &cross_customer_payload(&csrf, unknown_tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+        );
+        assert_cross_customer_refusal(&foreign, 403);
+    });
+}
+
+#[test]
+fn cross_customer_query_hides_rebound_revoked_and_stale_bindings() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "ADR-0141 cross-customer current binding versions",
+        |mut h| {
+            let world = binding_world(&mut h);
+            let customer_b = binding_customer(&mut h);
+            bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..2]);
+            let rebind = binding_review(&h, &world, "rebind", customer_b, &world.tasks[..1]);
+            apply_binding_review(&h, &world, &rebind);
+            let revoke = binding_review(&h, &world, "revoke", world.customer, &world.tasks[1..2]);
+            apply_binding_review(&h, &world, &revoke);
+            let csrf = cross_customer_csrf(&h, &world);
+            let headers = cross_customer_headers(&world);
+            let refs = cross_customer_header_refs(&headers);
+            let page = parse_cross_customer_page(&cross_customer_post(
+                &h,
+                &world,
+                &refs,
+                &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+            ));
+            let body = page.to_string();
+            assert_eq!(page["total_matching"], 1);
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                page["items"][0]["task_id"].as_str().unwrap(),
+                world.tasks[0].to_string()
+            );
+            assert_eq!(
+                page["items"][0]["customer_id"].as_str().unwrap(),
+                customer_b.to_string()
+            );
+            assert!(!body.contains(&world.customer.to_string()));
+            assert!(!body.contains(&world.tasks[1].to_string()));
+            let summaries = page["summaries"].as_array().unwrap();
+            assert_eq!(summaries.len(), 1);
+            assert_eq!(summaries[0]["customer_id"], customer_b.to_string());
+            assert_eq!(summaries[0]["task_count"], 1);
+            h.admin
+                .execute(
+                    "UPDATE coord.tasks SET customer_binding_version=customer_binding_version+1
+                     WHERE tenant_id=$1 AND task_id=$2",
+                    &[&world.tenant, &world.tasks[0]],
+                )
+                .unwrap();
+            let stale = parse_cross_customer_page(&cross_customer_post(
+                &h,
+                &world,
+                &refs,
+                &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+            ));
+            let stale_body = stale.to_string();
+            assert_eq!(stale["total_matching"], 0);
+            assert_eq!(stale["items"].as_array().unwrap().len(), 0);
+            assert_eq!(stale["summaries"].as_array().unwrap().len(), 0);
+            assert!(!stale_body.contains(&customer_b.to_string()));
+            assert!(!stale_body.contains(&world.tasks[0].to_string()));
+        },
+    );
+}

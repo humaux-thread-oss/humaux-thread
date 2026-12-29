@@ -16,7 +16,7 @@ use axum::{
         ConnectInfo, DefaultBodyLimit, RawQuery, Request, State,
         rejection::{FormRejection, JsonRejection},
     },
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -24,8 +24,11 @@ use axum::{
 use humaux_application::{
     cimd::{CimdClient, CimdResolver, is_url_identifier},
     coordination::{
+        CROSS_CUSTOMER_QUERY_INTENT, CrossCustomerQueryPage, CrossCustomerQueryRequest,
         CustomerBindingAction, CustomerBindingCommit, CustomerBindingDraft, CustomerBindingIntent,
         CustomerBindingPreview, CustomerBindingReceipt, CustomerBindingSession,
+        DEFAULT_CROSS_CUSTOMER_QUERY_LIMIT, MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS,
+        MAX_CROSS_CUSTOMER_QUERY_LIMIT, MAX_CROSS_CUSTOMER_QUERY_OFFSET,
         MAX_CUSTOMER_BINDING_TASKS, TaskCustomerConfirmationPort,
     },
     login::{self, PasswordlessLoginPort},
@@ -62,7 +65,10 @@ const BINDING_LABEL: TokenLabel =
     TokenLabel::new(b"task-customer-binding@1", b"task-customer-binding.kid@1");
 const BINDING_PAGE: &str = "/console/task-customer-binding";
 const BINDING_CONFIRM: &str = "/console/task-customer-binding/confirm";
+const CROSS_CUSTOMER_QUERY: &str = "/console/cross-customer-query";
 const BINDING_FORM_LIMIT: usize = 128 * 1024;
+const CROSS_CUSTOMER_FORM_LIMIT: usize = 8192;
+const HUMAN_CONSOLE_HEADER: HeaderName = HeaderName::from_static("x-humaux-human-console");
 // A signed, hex-encoded return value must fit in the browser's 4 KiB cookie.
 const MAX_AUTH_QUERY: usize = 1750;
 
@@ -177,6 +183,12 @@ pub fn router_with_ports(
         .route(
             BINDING_CONFIRM,
             post(confirm_binding).layer(DefaultBodyLimit::max(BINDING_FORM_LIMIT)),
+        )
+        .route(
+            CROSS_CUSTOMER_QUERY,
+            get(cross_customer_query_page)
+                .post(cross_customer_query_submit)
+                .layer(DefaultBodyLimit::max(CROSS_CUSTOMER_FORM_LIMIT)),
         )
         .route(REVOKE, post(revoke))
         .route(
@@ -716,6 +728,148 @@ fn binding_failure(code: ErrorCode) -> Response {
         ).into_response(),
         ErrorCode::Conflict => (StatusCode::CONFLICT, Html("<!doctype html><meta charset=utf-8><title>Review tasks again</title><main><h1>Review tasks again</h1></main>")).into_response(),
         _ => server_failure(code),
+    }
+}
+
+fn human_console(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HUMAN_CONSOLE_HEADER,
+        HeaderValue::from_static("explicit-only"),
+    );
+    response
+}
+
+fn human_console_status(status: StatusCode) -> Response {
+    human_console((status, Html("<!doctype html><meta charset=utf-8><title>Query unavailable</title><main><h1>Query unavailable</h1></main>")).into_response())
+}
+
+fn reject_work_agent(headers: &HeaderMap) -> Option<Response> {
+    headers
+        .contains_key(header::AUTHORIZATION)
+        .then(|| human_console_status(StatusCode::FORBIDDEN))
+}
+
+async fn cross_customer_query_page(
+    State(state): State<Arc<HttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(denied) = reject_work_agent(&headers) {
+        return denied;
+    }
+    let (session, _) = match binding_browser_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(_) => return human_console_status(StatusCode::FORBIDDEN),
+    };
+    let csrf = csrf_token(&state.config.keys, session.session_id);
+    human_console(
+        Html(format!(
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Cross-customer query</title>
+<main><h1>Cross-customer query</h1>
+<form action="{CROSS_CUSTOMER_QUERY}" method="post">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Tenant ID <input name="tenant_id" required></label>
+<label>Customer IDs, separated by commas <input name="customer_ids"></label>
+<label>Limit <input name="limit" value="{DEFAULT_CROSS_CUSTOMER_QUERY_LIMIT}"></label>
+<label>Offset <input name="offset" value="0"></label>
+<label><input type="checkbox" name="explicit_intent" value="{CROSS_CUSTOMER_QUERY_INTENT}" required> Confirm this explicit cross-customer read</label>
+<button type="submit">Query</button></form></main></html>"#
+        ))
+        .into_response(),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrossCustomerQueryForm {
+    csrf: String,
+    tenant_id: Uuid,
+    explicit_intent: String,
+    #[serde(default)]
+    customer_ids: String,
+    limit: Option<u16>,
+    offset: Option<u32>,
+}
+
+fn parse_customer_ids(raw: &str) -> Result<Vec<Uuid>, ErrorCode> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = trimmed
+        .split(',')
+        .take(MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS + 1)
+        .map(|id| id.trim().parse::<Uuid>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ErrorCode::InvalidInput)?;
+    if ids.len() > MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(ids)
+}
+
+fn parse_cross_customer_form(
+    form: CrossCustomerQueryForm,
+) -> Result<(String, CrossCustomerQueryRequest), ErrorCode> {
+    if form.explicit_intent != CROSS_CUSTOMER_QUERY_INTENT {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let limit = form.limit.unwrap_or(DEFAULT_CROSS_CUSTOMER_QUERY_LIMIT);
+    let offset = form.offset.unwrap_or(0);
+    if limit == 0
+        || limit > MAX_CROSS_CUSTOMER_QUERY_LIMIT
+        || offset > MAX_CROSS_CUSTOMER_QUERY_OFFSET
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok((
+        form.csrf,
+        CrossCustomerQueryRequest {
+            tenant_id: form.tenant_id,
+            customer_ids: parse_customer_ids(&form.customer_ids)?,
+            limit,
+            offset,
+        },
+    ))
+}
+
+async fn cross_customer_query_submit(
+    State(state): State<Arc<HttpState>>,
+    headers: HeaderMap,
+    form: Result<Form<CrossCustomerQueryForm>, FormRejection>,
+) -> Response {
+    if let Some(denied) = reject_work_agent(&headers) {
+        return denied;
+    }
+    let Ok(Form(form)) = form else {
+        return human_console_status(StatusCode::BAD_REQUEST);
+    };
+    let (csrf, request) = match parse_cross_customer_form(form) {
+        Ok(parsed) => parsed,
+        Err(_) => return human_console_status(StatusCode::BAD_REQUEST),
+    };
+    let (verified, secret) = match binding_post_session(&state, &headers, &csrf).await {
+        Ok(session) => session,
+        Err(_) => return human_console_status(StatusCode::FORBIDDEN),
+    };
+    let session = CustomerBindingSession {
+        verified,
+        secret: &secret,
+        policy: state.config.session_policy,
+    };
+    match state
+        .ports
+        .task_customer_confirmation
+        .cross_customer_query(session, request)
+        .await
+    {
+        Ok(page) => human_console(Json::<CrossCustomerQueryPage>(page).into_response()),
+        Err(ErrorCode::InvalidInput) => human_console_status(StatusCode::BAD_REQUEST),
+        Err(ErrorCode::Forbidden | ErrorCode::NotFound) => {
+            human_console_status(StatusCode::FORBIDDEN)
+        }
+        Err(_) => human_console_status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
