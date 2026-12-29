@@ -679,6 +679,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `contracts::retrieval_config`
 
+#### `domain::acceptance`
+
 #### `domain::affect`
 
 #### `domain::affect_read`
@@ -2733,6 +2735,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `contracts::retrieval_config`
 
+#### `domain::acceptance`
+
 #### `domain::affect`
 
 #### `domain::affect_read`
@@ -3895,6 +3899,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `contracts::freshness`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -5343,6 +5349,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `contracts::retrieval_config`
 
+#### `domain::acceptance`
+
 #### `domain::affect`
 
 #### `domain::affect_read`
@@ -6365,6 +6373,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `contracts::freshness`
 
 #### `contracts::retrieval_config`
+
+#### `domain::acceptance`
 
 #### `domain::affect`
 
@@ -8596,6 +8606,7 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::disclosure_ledger`
@@ -9682,6 +9693,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
@@ -9927,6 +9939,7 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::email_outbox`
@@ -10067,6 +10080,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
@@ -10150,21 +10164,25 @@ executed by:
 
 ### `coord.candidate_members`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
 
 ### `coord.candidates`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -10326,10 +10344,12 @@ executed by:
 
 ### `coord.task_plan_revisions`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -10337,6 +10357,7 @@ executed by:
 ### `coord.task_runs`
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
@@ -10358,6 +10379,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
@@ -10393,6 +10415,7 @@ executed by:
 ### `coord.tasks`
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
@@ -10420,6 +10443,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
@@ -11099,6 +11123,7 @@ read by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
@@ -11130,6 +11155,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::scheduler`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::contribution_execution_0131`
@@ -12338,6 +12364,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -12523,6 +12550,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::memory_attribution`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::coord_repo`
@@ -12934,6 +12962,7 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -13053,6 +13082,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
@@ -14778,11 +14808,14 @@ executed by:
 
 ### `private.run_acceptances`
 read by:
+- (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -16722,6 +16755,7 @@ executed by:
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::continuity_publish`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
@@ -16898,6 +16932,7 @@ executed by:
 - `adapters::billing_repo`
 - `adapters::brief_read`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
 - `adapters::document_repo`
@@ -16929,6 +16964,7 @@ executed by:
 - `adapters::tests::console_session`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
@@ -17605,6 +17641,7 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -17702,6 +17739,7 @@ modules naming it:
 - `adapters::contribution_execution_repo`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
@@ -17786,6 +17824,7 @@ modules naming it:
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::cost_repo`
@@ -17887,6 +17926,7 @@ modules naming it:
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
@@ -17969,6 +18009,7 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_scan`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -18152,6 +18193,7 @@ modules naming it:
 - `adapters::contribution_execution_repo`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::credential_repo`
@@ -18214,6 +18256,7 @@ modules naming it:
 - `adapters::tests::contribution_pipeline`
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_reasoner`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::entitlement_projector`
@@ -18367,6 +18410,7 @@ modules naming it:
 - `adapters::contribution_execution_ingress`
 - `adapters::contribution_reasoner`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_repo`
 - `adapters::coord_task_repo`
 - `adapters::credential_repo`
@@ -18450,6 +18494,7 @@ modules naming it:
 - `adapters::contribution_reasoner`
 - `adapters::contribution_repo`
 - `adapters::contribution_scan`
+- `adapters::coord_acceptance_repo`
 - `adapters::coord_task_repo`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
@@ -18845,6 +18890,7 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_scan`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -18992,6 +19038,7 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_acceptance_ddl`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
@@ -19244,6 +19291,7 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_execution_repo_0131`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_task_project`
@@ -19377,6 +19425,7 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_accept`
 - `adapters::tests::coord_handoff`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -19865,6 +19914,7 @@ modules naming it:
 why: UUID ids (v7) and parsing
 
 modules naming it:
+- `domain::acceptance`
 - `domain::affect`
 - `domain::audit`
 - `domain::audit_types`
@@ -24293,6 +24343,15 @@ services (computed):
 - PostgreSQL
 
 default run:
+
+### `crates/adapters/tests/coord_accept.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `crates/adapters/tests/coord_acceptance_ddl.rs`
 db-bound (default run): yes
