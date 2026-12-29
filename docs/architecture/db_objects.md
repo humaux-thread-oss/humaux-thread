@@ -4320,6 +4320,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::remember`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_authorization`
@@ -11971,6 +11972,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
@@ -13305,6 +13307,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13344,6 +13347,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13375,6 +13379,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13459,6 +13464,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -14126,6 +14132,7 @@ read by:
 written by:
 - (no process): `adapters::tests::a2_point_identity`
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::auth_scope_rls`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::continuity_publish`
@@ -16253,6 +16260,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `gateway::tests::recall_provenance`
@@ -16304,6 +16312,7 @@ read by:
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
@@ -17516,6 +17525,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -17698,6 +17708,7 @@ executed by:
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::subject_registry_rls`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.worktree_overlays`

@@ -1,7 +1,7 @@
 //! `adapters::document_repo` — Stores upload quarantine sessions and reads canonical document text.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
 //!   private.document_nodes, private.document_versions, private.evidence_objects, private.upload_sessions]
-//!   w=[private.upload_sessions]]; env=[];
+//!   w=[private.upload_sessions] x=[private.visibility_allowed]]; env=[];
 //!   modules=[adapters::confirm_token_repo, adapters::object_store, adapters::object_store::fs, adapters::postgres, application::document_read, application::document_upload, domain::error, domain::evidence, domain::identity, domain::source]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
@@ -11,7 +11,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use humaux_application::{
-    document_read::{DocumentVersionReadPort, DocumentVersionText},
+    document_read::{
+        DocumentSearchHit, DocumentSearchPort, DocumentVersionReadPort, DocumentVersionText,
+        admit_document_search, admit_document_search_scope,
+    },
     document_upload::{
         CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia, DocumentUploadPort,
         DocumentUploadReceipt, DocumentUploadSessionStatus, MAX_UPLOAD_BYTES,
@@ -102,6 +105,98 @@ impl DocumentVersionReadPort for RuntimeDbPool {
             payload_sha256,
             text,
         })
+    }
+}
+
+fn literal_like_pattern(literal: &str) -> String {
+    let escaped = literal
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_");
+    format!("%{escaped}%")
+}
+
+#[async_trait]
+impl DocumentSearchPort for RuntimeDbPool {
+    async fn search_documents(
+        &self,
+        scope: &AuthorizationScope,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<DocumentSearchHit>, ErrorCode> {
+        let (query, limit) = admit_document_search(query, Some(limit))?;
+        admit_document_search_scope(scope)?;
+        let workspaces: Vec<_> = scope
+            .allowed_workspace_ids()
+            .iter()
+            .map(|id| id.0)
+            .collect();
+        let pattern = literal_like_pattern(&query);
+        // dep: PostgreSQL(role_gateway) — binds the caller's current scope before searching published versions.
+        let mut transaction = self
+            .pool()
+            .begin()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        set_authorization_local(&mut transaction, scope).await?;
+        let rows = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String)>(
+            r#"SELECT version.receipt_evidence_id, version.document_id, version.version_id,
+                      extraction.extraction_id, version.title
+               FROM private.document_versions AS version
+               JOIN private.evidence_objects AS evidence
+                 ON (evidence.tenant_id, evidence.evidence_id)
+                  = (version.tenant_id, version.receipt_evidence_id)
+               JOIN private.document_extractions AS extraction
+                 ON (extraction.tenant_id, extraction.receipt_evidence_id)
+                  = (version.tenant_id, version.receipt_evidence_id)
+                AND extraction.published
+               WHERE version.tenant_id = $1
+                 AND evidence.payload_sha256 IS NOT NULL
+                 AND private.visibility_allowed(
+                       version.visibility_class,
+                       true,
+                       version.visibility_user_id IS NOT DISTINCT FROM $2,
+                       version.visibility_workspace_id = ANY($3))
+                 AND (
+                   version.title ILIKE $4 ESCAPE '!'
+                   OR EXISTS (
+                     SELECT 1 FROM private.document_nodes AS node
+                     WHERE (node.tenant_id, node.extraction_id)
+                         = (extraction.tenant_id, extraction.extraction_id)
+                       AND node.body ILIKE $4 ESCAPE '!'
+                   )
+                 )
+               ORDER BY
+                 CASE WHEN version.title ILIKE $4 ESCAPE '!' THEN 0 ELSE 1 END,
+                 evidence.created_at DESC,
+                 version.document_id,
+                 version.version_id
+               LIMIT $5"#,
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.user_id().map(|id| id.0))
+        .bind(&workspaces)
+        .bind(&pattern)
+        .bind(i64::from(limit))
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(artifact_id, document_id, version_id, extraction_id, title)| DocumentSearchHit {
+                    artifact_id,
+                    document_id,
+                    version_id,
+                    extraction_id,
+                    title,
+                },
+            )
+            .collect())
     }
 }
 

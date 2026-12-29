@@ -1,19 +1,24 @@
-//! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe and upgrade contracts.
+//! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe, upgrade and authorized search contracts.
 //! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
-//!   w=[control.api_keys, control.memberships,
-//!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.upload_sessions],
+//!   w=[control.api_keys, control.memberships, control.private_reasoning_domains,
+//!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.artifacts,
+//!   private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions,
+//!   private.evidence_objects, private.observations, private.processing_runs, private.subjects, private.upload_sessions],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_read, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
-//! Invariants: [session contracts use disposable PostgreSQL fixtures and rolled-back rows]
-//! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b, M17-6, #312
+//! Invariants: [session contracts use disposable PostgreSQL fixtures; search returns only authorized published hits]
+//! Spec: C-6, G-M17-7; ADR-0115, ADR-0116, ADR-0120; M17-4b, M17-6, M17-SEARCH-1, #312
 
 use std::{path::PathBuf, sync::Arc};
 
 use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
-use humaux_application::document_upload::{CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia};
+use humaux_application::{
+    document_read::{DocumentSearchHit, DocumentSearchPort, admit_document_search},
+    document_upload::{CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia},
+};
 use humaux_domain::{
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
@@ -591,4 +596,459 @@ fn document_intake_upgrade_preserves_legacy_parts_and_defaults_to_no_raw_consent
             .batch_execute(sql)
             .unwrap_or_else(|error| panic!("{error:?}"));
     }
+}
+
+struct SearchActor {
+    tenant: Uuid,
+    user: Uuid,
+    workspace: Uuid,
+    domain: Uuid,
+    scope: AuthorizationScope,
+}
+
+struct SearchSeeded {
+    artifact: Uuid,
+    document: Uuid,
+    version: Uuid,
+    extraction: Uuid,
+}
+
+fn skip_search_without_db(test: &str) -> Option<()> {
+    if std::env::var("HUMAUX_TEST_PG_DSN").is_err() {
+        skip_or_fail(test, "PG DSN", ExternalDep::Postgres);
+        return None;
+    }
+    Some(())
+}
+
+fn seed_search_actor(client: &mut Client, label: &str) -> SearchActor {
+    let tenant = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let principal = Uuid::new_v4();
+    // dep: PostgreSQL(owner) — seed one tenant, member and workspace for the search fixture.
+    let mut transaction = client.transaction().unwrap();
+    transaction
+        .execute(
+            "INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1,$2,'ACTIVE')",
+            &[&tenant, &label],
+        )
+        .unwrap();
+    transaction
+        .execute(
+            "INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')",
+            &[&user],
+        )
+        .unwrap();
+    transaction
+        .execute(
+            "INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'OWNER','ACTIVE')",
+            &[&tenant, &user],
+        )
+        .unwrap();
+    transaction
+        .execute(
+            "INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'fixture')",
+            &[&tenant, &workspace],
+        )
+        .unwrap();
+    transaction
+        .execute(
+            "INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role) VALUES ($1,$2,$3,'OWNER')",
+            &[&tenant, &workspace, &user],
+        )
+        .unwrap();
+    let domain: Uuid = transaction
+        .query_one(
+            "INSERT INTO control.private_reasoning_domains (tenant_id, name) VALUES ($1,'fixture') RETURNING reasoning_domain_id",
+            &[&tenant],
+        )
+        .unwrap()
+        .get(0);
+    transaction.commit().unwrap();
+    SearchActor {
+        tenant,
+        user,
+        workspace,
+        domain,
+        scope: AuthorizationScope::new(
+            TenantId(tenant),
+            PrincipalId(principal),
+            Some(UserId(user)),
+            BoundedSet::new([WorkspaceId(workspace)]).unwrap(),
+        ),
+    }
+}
+
+fn seed_search_document(
+    client: &mut Client,
+    actor: &SearchActor,
+    title: &str,
+    body: &str,
+    visibility: &str,
+    published: bool,
+) -> SearchSeeded {
+    let document = Uuid::new_v4();
+    let hash = Sha256::digest(body.as_bytes()).to_vec();
+    // dep: PostgreSQL(owner) — insert one receipt, version and extraction for search.
+    let mut transaction = client.transaction().unwrap();
+    transaction
+        .execute(
+            "INSERT INTO private.subjects (tenant_id, subject_id, kind, display_name)
+             VALUES ($1,$2,'DOCUMENT','DOCUMENT')",
+            &[&actor.tenant, &document],
+        )
+        .unwrap();
+    let (user, workspace) = match visibility {
+        "USER_PRIVATE" => (Some(actor.user), None),
+        "WORKSPACE_SHARED" => (None, Some(actor.workspace)),
+        "TENANT_SHARED" => (None, None),
+        other => panic!("unknown visibility {other}"),
+    };
+    let artifact: Uuid = transaction
+        .query_one(
+            "INSERT INTO private.evidence_objects
+                (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+                 visibility_class, visibility_user_id, visibility_workspace_id, reasoning_domain_id)
+             VALUES ($1,'ARTIFACT',$2,'PRIVATE','UploadedArtifact',$3,$4,$5,$6)
+             RETURNING evidence_id",
+            &[
+                &actor.tenant,
+                &hash,
+                &visibility,
+                &user,
+                &workspace,
+                &actor.domain,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    transaction
+        .execute(
+            "INSERT INTO private.artifacts (artifact_id, artifact_kind) VALUES ($1,'TEXT')",
+            &[&artifact],
+        )
+        .unwrap();
+    let version: Uuid = transaction
+        .query_one(
+            "INSERT INTO private.document_versions (tenant_id, document_id, receipt_evidence_id, title)
+             VALUES ($1,$2,$3,$4) RETURNING version_id",
+            &[&actor.tenant, &document, &artifact, &title],
+        )
+        .unwrap()
+        .get(0);
+    transaction
+        .execute(
+            "INSERT INTO private.document_receipts
+                (tenant_id, evidence_id, ingest_channel, received_payload_kind,
+                 original_bytes_verified, coverage, attribution_mode)
+             VALUES ($1,$2,'UPLOAD_API','ORIGINAL_BYTES',true,'FULL','WHOLE')",
+            &[&actor.tenant, &artifact],
+        )
+        .unwrap();
+    let extraction: Uuid = transaction
+        .query_one(
+            "WITH run AS (
+               INSERT INTO private.processing_runs
+                 (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                  model_revision, prompt_version, prompt_hash, parser_version, evidence_payload_sha256,
+                  source_hash, context_snapshot_seq)
+               VALUES ($1,$2,'parse','1','synthetic','fixture','1','1','fixture','1',ARRAY[$3::bytea],sha256($3),0)
+               RETURNING processing_run_id
+             ), observation AS (
+               INSERT INTO private.observations (tenant_id,evidence_id,processing_run_id,processor,model,content)
+               SELECT $1,$2,processing_run_id,'parse','fixture','{}' FROM run
+               RETURNING observation_id
+             )
+             INSERT INTO private.document_extractions
+               (tenant_id, receipt_evidence_id, observation_id, processor, processor_version, config_sha256, published)
+             SELECT $1,$2,observation_id,'parse','1',sha256(''::bytea),$4 FROM observation
+             RETURNING extraction_id",
+            &[&actor.tenant, &artifact, &hash, &published],
+        )
+        .unwrap()
+        .get(0);
+    transaction
+        .execute(
+            "INSERT INTO private.document_nodes
+                (tenant_id, extraction_id, ordinal, body, derivation, start_cp, end_cp)
+             VALUES ($1,$2,0,$3,'LOCAL_TEXT',0,char_length($3))",
+            &[&actor.tenant, &extraction, &body],
+        )
+        .unwrap();
+    transaction.commit().unwrap();
+    SearchSeeded {
+        artifact,
+        document,
+        version,
+        extraction,
+    }
+}
+
+fn seed_unpublished_overlay(
+    client: &mut Client,
+    actor: &SearchActor,
+    published: &SearchSeeded,
+    body: &str,
+) {
+    let hash = Sha256::digest(body.as_bytes()).to_vec();
+    // dep: PostgreSQL(owner) — attach an unpublished extraction whose text must stay hidden.
+    let mut transaction = client.transaction().unwrap();
+    let extraction: Uuid = transaction
+        .query_one(
+            "WITH run AS (
+               INSERT INTO private.processing_runs
+                 (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                  model_revision, prompt_version, prompt_hash, parser_version, evidence_payload_sha256,
+                  source_hash, context_snapshot_seq)
+               VALUES ($1,$2,'parse','2','synthetic','fixture','1','1','fixture','1',ARRAY[$3::bytea],sha256($3),0)
+               RETURNING processing_run_id
+             ), observation AS (
+               INSERT INTO private.observations (tenant_id,evidence_id,processing_run_id,processor,model,content)
+               SELECT $1,$2,processing_run_id,'parse','fixture','{}' FROM run
+               RETURNING observation_id
+             )
+             INSERT INTO private.document_extractions
+               (tenant_id, receipt_evidence_id, observation_id, processor, processor_version, config_sha256, published)
+             SELECT $1,$2,observation_id,'parse','2',sha256(''::bytea),false FROM observation
+             RETURNING extraction_id",
+            &[&actor.tenant, &published.artifact, &hash],
+        )
+        .unwrap()
+        .get(0);
+    transaction
+        .execute(
+            "INSERT INTO private.document_nodes
+                (tenant_id, extraction_id, ordinal, body, derivation, start_cp, end_cp)
+             VALUES ($1,$2,0,$3,'LOCAL_TEXT',0,char_length($3))",
+            &[&actor.tenant, &extraction, &body],
+        )
+        .unwrap();
+    transaction.commit().unwrap();
+}
+
+fn seed_search_quarantine(client: &mut Client, actor: &SearchActor) -> Uuid {
+    // dep: PostgreSQL(owner) — a PENDING upload session is not a published document.
+    client
+        .query_one(
+            "INSERT INTO private.upload_sessions
+                (tenant_id, owner_user_id, received_at, deadline_at, review_window, nonce,
+                 visibility_class, visibility_workspace_id)
+             VALUES ($1,$2,statement_timestamp(), statement_timestamp() + interval '24 hours',
+                     false, gen_random_uuid(), 'USER_PRIVATE', NULL)
+             RETURNING session_id",
+            &[&actor.tenant, &actor.user],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn search_gateway_pool(db: &throwaway_db::ThrowawayDb) -> RuntimeDbPool {
+    let owner = db.dsn();
+    let gateway =
+        humaux_testkit::role_login_dsn(&owner, "role_gateway", |name| std::env::var(name).ok())
+            .unwrap_or_else(|missing| panic!("missing object: {missing}"));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        // dep: PostgreSQL(role_gateway) — connect the production search adapter as role_gateway.
+        .block_on(RuntimeDbPool::connect(&gateway))
+        .unwrap()
+}
+
+fn search_documents(
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    query: &str,
+    limit: u32,
+) -> Result<Vec<DocumentSearchHit>, ErrorCode> {
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(pool.search_documents(scope, query, limit))
+}
+
+fn seed_hidden_neighbors(
+    client: &mut Client,
+    actor: &SearchActor,
+    visible: &SearchSeeded,
+) -> (SearchSeeded, SearchActor, Uuid) {
+    seed_unpublished_overlay(client, actor, visible, "shared-token unpublished-only");
+    let unpublished = seed_search_document(
+        client,
+        actor,
+        "draft",
+        "shared-token unpublished-receipt",
+        "WORKSPACE_SHARED",
+        false,
+    );
+    let other_tenant = seed_search_actor(client, "search-other-tenant");
+    seed_search_document(
+        client,
+        &other_tenant,
+        "foreign tenant",
+        "shared-token other-tenant",
+        "TENANT_SHARED",
+        true,
+    );
+    let other_user = Uuid::new_v4();
+    client
+        .execute(
+            "INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')",
+            &[&other_user],
+        )
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'MEMBER','ACTIVE')",
+            &[&actor.tenant, &other_user],
+        )
+        .unwrap();
+    seed_search_document(
+        client,
+        &SearchActor {
+            tenant: actor.tenant,
+            user: other_user,
+            workspace: actor.workspace,
+            domain: actor.domain,
+            scope: actor.scope.clone(),
+        },
+        "someone else private",
+        "shared-token other-user",
+        "USER_PRIVATE",
+        true,
+    );
+    let other_workspace = Uuid::new_v4();
+    client
+        .execute(
+            "INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'other')",
+            &[&actor.tenant, &other_workspace],
+        )
+        .unwrap();
+    seed_search_document(
+        client,
+        &SearchActor {
+            tenant: actor.tenant,
+            user: actor.user,
+            workspace: other_workspace,
+            domain: actor.domain,
+            scope: actor.scope.clone(),
+        },
+        "other workspace",
+        "shared-token other-workspace",
+        "WORKSPACE_SHARED",
+        true,
+    );
+    (
+        unpublished,
+        other_tenant,
+        seed_search_quarantine(client, actor),
+    )
+}
+
+#[test]
+fn authorized_published_hits_are_bounded_and_stable() {
+    if skip_search_without_db("authorized_published_hits_are_bounded_and_stable").is_none() {
+        return;
+    }
+    let db = throwaway_db::create("m17_search_hits").expect("disposable database");
+    // dep: PostgreSQL(owner) — seed published documents for the authorized caller.
+    let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
+    let actor = seed_search_actor(&mut client, "search-a");
+    let first = seed_search_document(
+        &mut client,
+        &actor,
+        "alpha title",
+        "body without the token",
+        "WORKSPACE_SHARED",
+        true,
+    );
+    let second = seed_search_document(
+        &mut client,
+        &actor,
+        "other title",
+        "contains alpha in the body",
+        "WORKSPACE_SHARED",
+        true,
+    );
+    let third = seed_search_document(
+        &mut client,
+        &actor,
+        "third title",
+        "also alpha later",
+        "TENANT_SHARED",
+        true,
+    );
+    let pool = search_gateway_pool(&db);
+    let page = search_documents(&pool, &actor.scope, "alpha", 2).unwrap();
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].artifact_id, first.artifact);
+    assert_eq!(page[0].document_id, first.document);
+    assert_eq!(page[0].version_id, first.version);
+    assert_eq!(page[0].extraction_id, first.extraction);
+    let again = search_documents(&pool, &actor.scope, "alpha", 2).unwrap();
+    assert_eq!(page, again);
+    let all = search_documents(&pool, &actor.scope, "alpha", 100).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].artifact_id, first.artifact);
+    let rest: Vec<_> = all[1..].iter().map(|hit| hit.artifact_id).collect();
+    assert!(rest.contains(&second.artifact) && rest.contains(&third.artifact));
+    assert_eq!(
+        admit_document_search("alpha", Some(101)),
+        Err(ErrorCode::InvalidInput)
+    );
+}
+
+#[test]
+fn foreign_unpublished_and_quarantine_rows_stay_hidden() {
+    if skip_search_without_db("foreign_unpublished_and_quarantine_rows_stay_hidden").is_none() {
+        return;
+    }
+    let db = throwaway_db::create("m17_search_hide").expect("disposable database");
+    // dep: PostgreSQL(owner) — seed foreign, unpublished and quarantined rows beside one visible hit.
+    let mut client = Client::connect(&db.dsn(), NoTls).unwrap();
+    let actor = seed_search_actor(&mut client, "search-owner");
+    let visible = seed_search_document(
+        &mut client,
+        &actor,
+        "visible",
+        "shared-token published",
+        "WORKSPACE_SHARED",
+        true,
+    );
+    let (unpublished, other_tenant, session) = seed_hidden_neighbors(&mut client, &actor, &visible);
+    let pool = search_gateway_pool(&db);
+    let hits = search_documents(&pool, &actor.scope, "shared-token", 100).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].artifact_id, visible.artifact);
+    assert_ne!(hits[0].artifact_id, unpublished.artifact);
+    assert_ne!(hits[0].artifact_id, session);
+    assert!(
+        search_documents(&pool, &actor.scope, "unpublished-only", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        search_documents(&pool, &actor.scope, "unpublished-receipt", 10)
+            .unwrap()
+            .is_empty()
+    );
+    let empty = AuthorizationScope::new(
+        actor.scope.tenant_id(),
+        actor.scope.principal(),
+        actor.scope.user_id(),
+        BoundedSet::new([]).unwrap(),
+    );
+    assert_eq!(
+        search_documents(&pool, &empty, "shared-token", 10),
+        Err(ErrorCode::Forbidden)
+    );
+    assert_eq!(
+        search_documents(&pool, &actor.scope, "", 10),
+        Err(ErrorCode::InvalidInput)
+    );
+    assert_eq!(
+        search_documents(&pool, &other_tenant.scope, "shared-token", 10)
+            .unwrap()
+            .len(),
+        1
+    );
 }
