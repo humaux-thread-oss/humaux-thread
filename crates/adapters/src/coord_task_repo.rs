@@ -3,9 +3,9 @@
 //!   Also the ADR-0109 `run_yield(HANDOFF)` door: one transaction seals `coord.handoffs`, publishes M14 facets and
 //!   ends the yielded run.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[control.private_reasoning_domains, coord.handoffs, coord.task_runs, coord.tasks, private.project_task_relations]
+//!   services=[PostgreSQL(role_gateway) r=[control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, coord.handoffs, coord.task_customer_bindings, coord.task_runs, coord.tasks, private.project_task_relations]
 //!   w=[coord.handoffs, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects] x=[coord.customer_binding_confirmation,
-//!   coord.revoke_moved_task_customer_binding, private.declared_project_visible, private.register_continuity_project]];
+//!   coord.revoke_moved_task_customer_binding, private.declared_project_visible, private.project_ancestors, private.register_continuity_project]];
 //!   env=[]; modules=[adapters::context_repo, adapters::continuity_repo, adapters::evidence_repo, adapters::postgres, adapters::relation_repo, application::coordination,
 //!   domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::relation]
@@ -40,8 +40,11 @@
 use std::{ops::Bound, str::FromStr, time::Duration};
 
 use humaux_application::coordination::{
-    CustomerBindingCommit, CustomerBindingDraft, CustomerBindingPreview, CustomerBindingReceipt,
-    CustomerBindingSession, HandoffCommand, HandoffReceipt, TaskCustomerConfirmationPort,
+    CrossCustomerCustomerSummary, CrossCustomerQueryItem, CrossCustomerQueryPage,
+    CrossCustomerQueryRequest, CustomerBindingCommit, CustomerBindingDraft, CustomerBindingPreview,
+    CustomerBindingReceipt, CustomerBindingSession, HandoffCommand, HandoffReceipt,
+    MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS, MAX_CROSS_CUSTOMER_QUERY_LIMIT,
+    MAX_CROSS_CUSTOMER_QUERY_OFFSET, TaskCustomerConfirmationPort,
 };
 use humaux_domain::continuity::{ContinuityFacetKind, ContinuityPublishState, ProjectId};
 use humaux_domain::coordination::{FencingToken, TaskKind, TaskRunId, TaskState};
@@ -198,6 +201,180 @@ impl TaskCustomerConfirmationPort for RuntimeDbPool {
         }
         .map_err(db_error)?;
         Ok(result)
+    }
+
+    async fn cross_customer_query(
+        &self,
+        session: CustomerBindingSession<'_>,
+        request: CrossCustomerQueryRequest,
+    ) -> Result<CrossCustomerQueryPage, ErrorCode> {
+        validate_cross_customer_query(&request)?;
+        // dep: PostgreSQL(role_gateway) — ADR-0141 trusted human-session cross-customer read
+        let mut txn = self
+            .pool()
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(db_error)?;
+        verify_human_query_session(&mut txn, &session).await?;
+        sqlx::query(
+            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+        )
+        .bind(request.tenant_id.to_string())
+        .bind(session.verified.user_id.0.to_string())
+        .execute(&mut *txn)
+        .await
+        .map_err(db_error)?;
+        verify_human_query_membership(&mut txn, request.tenant_id, session.verified.user_id.0)
+            .await?;
+        let workspaces =
+            authorized_query_workspaces(&mut txn, request.tenant_id, session.verified.user_id.0)
+                .await?;
+        let rows = matching_cross_customer_rows(&mut txn, &request, &workspaces).await?;
+        txn.commit().await.map_err(db_error)?;
+        Ok(page_cross_customer_rows(
+            rows,
+            request.limit,
+            request.offset,
+        ))
+    }
+}
+
+fn validate_cross_customer_query(request: &CrossCustomerQueryRequest) -> Result<(), ErrorCode> {
+    if request.limit == 0
+        || request.limit > MAX_CROSS_CUSTOMER_QUERY_LIMIT
+        || request.offset > MAX_CROSS_CUSTOMER_QUERY_OFFSET
+        || request.customer_ids.len() > MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(())
+}
+
+async fn verify_human_query_session(
+    txn: &mut Txn<'_>,
+    session: &CustomerBindingSession<'_>,
+) -> Result<(), ErrorCode> {
+    let idle = i32::try_from(session.policy.idle_ttl.as_secs()).map_err(|_| ErrorCode::Internal)?;
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM control.sessions s JOIN control.users u USING (user_id)
+          WHERE s.session_id = $1 AND s.user_id = $2 AND u.state = 'ACTIVE'
+            AND s.token_hash = sha256(decode($3, 'hex')) AND s.session_epoch = u.security_epoch
+            AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+            AND s.last_seen_at > clock_timestamp() - make_interval(secs => $4)",
+    )
+    .bind(session.verified.session_id.0)
+    .bind(session.verified.user_id.0)
+    .bind(session.secret.cookie_value())
+    .bind(idle)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    live.ok_or(ErrorCode::Forbidden).map(|_| ())
+}
+
+async fn verify_human_query_membership(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), ErrorCode> {
+    let member: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM control.memberships m JOIN control.tenants t USING (tenant_id)
+          WHERE m.tenant_id = $1 AND m.user_id = $2 AND m.state = 'ACTIVE' AND t.state = 'ACTIVE'",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    member.ok_or(ErrorCode::Forbidden).map(|_| ())
+}
+
+async fn authorized_query_workspaces(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<Uuid>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT workspace_id FROM control.workspace_memberships
+          WHERE tenant_id = $1 AND user_id = $2 AND state = 'ACTIVE'
+          ORDER BY workspace_id",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(db_error)
+}
+
+async fn matching_cross_customer_rows(
+    txn: &mut Txn<'_>,
+    request: &CrossCustomerQueryRequest,
+    workspaces: &[Uuid],
+) -> Result<Vec<CrossCustomerQueryItem>, ErrorCode> {
+    if workspaces.is_empty() {
+        return Ok(Vec::new());
+    }
+    let customers = (!request.customer_ids.is_empty()).then(|| request.customer_ids.clone());
+    let rows = sqlx::query(
+        "SELECT t.task_id, t.project_id, ancestor.workspace_id, b.customer_subject_id,
+                t.title, t.state
+           FROM coord.task_customer_bindings b
+           JOIN coord.tasks t ON t.tenant_id = b.tenant_id AND t.task_id = b.task_id
+           JOIN LATERAL private.project_ancestors($1, t.project_id, $2) AS ancestor
+             ON ancestor.project_id = t.project_id
+          WHERE b.tenant_id = $1
+            AND b.confirmed_project_id = t.project_id
+            AND ($3::uuid[] IS NULL OR b.customer_subject_id = ANY($3))
+          ORDER BY t.created_at DESC, t.task_id ASC",
+    )
+    .bind(request.tenant_id)
+    .bind(workspaces)
+    .bind(customers)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(CrossCustomerQueryItem {
+                task_id: row.try_get("task_id").map_err(db_error)?,
+                project_id: row.try_get("project_id").map_err(db_error)?,
+                workspace_id: row.try_get("workspace_id").map_err(db_error)?,
+                customer_id: row.try_get("customer_subject_id").map_err(db_error)?,
+                title: row.try_get("title").map_err(db_error)?,
+                status: row.try_get("state").map_err(db_error)?,
+            })
+        })
+        .collect()
+}
+
+fn page_cross_customer_rows(
+    rows: Vec<CrossCustomerQueryItem>,
+    limit: u16,
+    offset: u32,
+) -> CrossCustomerQueryPage {
+    let total_matching = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    let mut summaries = std::collections::BTreeMap::<Uuid, i64>::new();
+    for row in &rows {
+        *summaries.entry(row.customer_id).or_insert(0) += 1;
+    }
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let items = rows
+        .into_iter()
+        .skip(start)
+        .take(usize::from(limit))
+        .collect::<Vec<_>>();
+    let seen = i64::try_from(start.saturating_add(items.len())).unwrap_or(i64::MAX);
+    CrossCustomerQueryPage {
+        has_more: seen < total_matching,
+        items,
+        total_matching,
+        summaries: summaries
+            .into_iter()
+            .map(|(customer_id, task_count)| CrossCustomerCustomerSummary {
+                customer_id,
+                task_count,
+            })
+            .collect(),
     }
 }
 

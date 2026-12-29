@@ -87,6 +87,48 @@ pub struct CustomerBindingSession<'a> {
     pub policy: SessionPolicy,
 }
 
+pub const MAX_CROSS_CUSTOMER_QUERY_CUSTOMERS: usize = 32;
+pub const MAX_CROSS_CUSTOMER_QUERY_LIMIT: u16 = 50;
+pub const DEFAULT_CROSS_CUSTOMER_QUERY_LIMIT: u16 = 20;
+pub const MAX_CROSS_CUSTOMER_QUERY_OFFSET: u32 = 10_000;
+pub const CROSS_CUSTOMER_QUERY_INTENT: &str = "confirm_cross_customer_read";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossCustomerQueryRequest {
+    pub tenant_id: Uuid,
+    pub customer_ids: Vec<Uuid>,
+    pub limit: u16,
+    pub offset: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossCustomerQueryItem {
+    pub task_id: Uuid,
+    pub project_id: Uuid,
+    pub workspace_id: Uuid,
+    pub customer_id: Uuid,
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossCustomerCustomerSummary {
+    pub customer_id: Uuid,
+    pub task_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossCustomerQueryPage {
+    pub items: Vec<CrossCustomerQueryItem>,
+    pub total_matching: i64,
+    pub has_more: bool,
+    pub summaries: Vec<CrossCustomerCustomerSummary>,
+}
+
 #[async_trait::async_trait]
 pub trait TaskCustomerConfirmationPort: Send + Sync {
     async fn preview(
@@ -102,6 +144,12 @@ pub trait TaskCustomerConfirmationPort: Send + Sync {
         session: CustomerBindingSession<'_>,
         receipt: &CustomerBindingReceipt,
     ) -> Result<CustomerBindingCommit, ErrorCode>;
+
+    async fn cross_customer_query(
+        &self,
+        session: CustomerBindingSession<'_>,
+        request: CrossCustomerQueryRequest,
+    ) -> Result<CrossCustomerQueryPage, ErrorCode>;
 }
 
 /// A lease opened by [`claim`].
