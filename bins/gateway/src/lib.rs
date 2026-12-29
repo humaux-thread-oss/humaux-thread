@@ -14,6 +14,7 @@ pub mod bootstrap;
 pub mod cached_embedding;
 pub mod context;
 pub mod continuity;
+pub mod coordinate;
 pub mod guard;
 pub mod limiter;
 pub mod mcp_application;
