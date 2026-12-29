@@ -5,7 +5,7 @@
 //!   the process holds no default write pair at all.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-infra-egress, humaux-protocol, humaux-retrieval, humaux-retrieval-worker, humaux-telemetry, serde, serde_json, sha2, time, tokio, uuid];
-//!   services=[PostgreSQL(role_gateway)];
+//!   services=[PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_BILLING_WEBHOOK_PROVIDERS, HUMAUX_CONTINUITY_LIST_MERGE_ATTEMPTS, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_RATE_PREAUTH_IP_MAX_SUBJECTS, HUMAUX_GATEWAY_RATE_CREDENTIAL_MAX_SUBJECTS,
 //!   HUMAUX_GATEWAY_RATE_USER_MAX_SUBJECTS, HUMAUX_GATEWAY_RATE_TENANT_MAX_SUBJECTS,
 //!   HUMAUX_GATEWAY_RATE_OPERATION_MAX_SUBJECTS, HUMAUX_GATEWAY_SESSION_LOCK_TIMEOUT_SECONDS, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY,
@@ -36,7 +36,7 @@
 //!   HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST,
 //!   HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS,
 //!   HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS,
-//!   HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN,
+//!   HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS,
 //!   HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS,
 //!   HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS,
@@ -57,7 +57,7 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::document_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::postgres::governance_meter, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::document_read, application::document_upload, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::projection_execution, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, humaux-gateway, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::batch, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::document_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::postgres::governance_meter, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::document_read, application::document_upload, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::projection_execution, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, humaux-gateway, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
@@ -85,7 +85,9 @@ use humaux_adapters::{
     attribution_repo::AttributionLadder,
     billing_repo::PostgresBillingWebhookInbox,
     email::RecipientAllowlist,
-    postgres::{PoolSettings, RuntimeDbPool, SessionLock, commercial_write_quota},
+    postgres::{
+        BatchIssuerDbPool, PoolSettings, RuntimeDbPool, SessionLock, commercial_write_quota,
+    },
     retrieve::install_token_keys,
 };
 use humaux_application::auth::{AuthConfig, ChallengePolicy, canonicalize_email};
@@ -204,6 +206,7 @@ const OAUTH_REGISTER_UNUSED_TTL: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_REGISTER_UNUS
 const OAUTH_RESOURCE_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_RESOURCE";
 const MCP_LEGACY_ENABLED_KEY: &str = "HUMAUX_GATEWAY_MCP_LEGACY_ENABLED";
 const ARTIFACT_UPLOAD_ROOT_KEY: &str = "HUMAUX_GATEWAY_ARTIFACT_UPLOAD_ROOT";
+const BATCH_ISSUER_PG_DSN_KEY: &str = "HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN";
 const OAUTH_CODE_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_CODE_TTL_SECONDS";
 const OAUTH_ACCESS_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_ACCESS_TTL_SECONDS";
 const OAUTH_REFRESH_TTL_KEY: &str = "HUMAUX_GATEWAY_AUTH_OAUTH_REFRESH_TTL_SECONDS";
@@ -341,6 +344,8 @@ pub struct GatewayBootstrap {
     http: McpHttpConfig,
     artifact_upload_root: Option<std::path::PathBuf>,
     pg_dsn: String,
+    /// Optional `role_batch_issuer` DSN. Empty keeps `remember.begin_batch` fail-closed.
+    batch_issuer_pg_dsn: String,
     deployment: String,
     session_lock_check: Duration,
     session_lock_timeout: Duration,
@@ -610,6 +615,7 @@ impl GatewayBootstrap {
         let pool = RuntimeDbPool::connect_with(&self.pg_dsn, &self.pool_settings)
             .await
             .map_err(|_| BootstrapError::new("HUMAUX_GATEWAY_PG_DSN", "connection rejected"))?;
+        let batch_issuer = connect_optional_batch_issuer(&self.batch_issuer_pg_dsn).await?;
         let session_lock = acquire_gateway_lock(&pool, &self.deployment)
             .await
             .map_err(|code| BootstrapError::new(DEPLOYMENT_KEY, code.as_str()))?;
@@ -644,6 +650,7 @@ impl GatewayBootstrap {
         .map_err(|_| BootstrapError::new(ENUMERATION_TTL_KEY, "must be positive seconds"))?
         .with_task_coordination(pool.clone(), self.task_lease_ttl)
         .map_err(|_| BootstrapError::new(TASK_LEASE_TTL_KEY, "must be positive seconds"))?;
+        application = inject_optional_batch_issuer(application, batch_issuer);
         let mut semantic = None;
         match self.semantic_recall {
             Some(config) => {
@@ -756,6 +763,7 @@ impl GatewayBootstrap {
             http,
             artifact_upload_root: parse_artifact_upload_root(&effective, &admission)?,
             pg_dsn: required(&effective, "HUMAUX_GATEWAY_PG_DSN")?.to_owned(),
+            batch_issuer_pg_dsn: present(&effective, BATCH_ISSUER_PG_DSN_KEY)?.to_owned(),
             deployment: required(&effective, DEPLOYMENT_KEY)?.to_owned(),
             session_lock_check: seconds(
                 required(&effective, SESSION_LOCK_CHECK_KEY)?,
@@ -813,6 +821,34 @@ fn parse_artifact_upload_root(
         ));
     }
     Ok(Some(root))
+}
+
+/// Opens the optional `role_batch_issuer` pool. An empty DSN leaves `remember.begin_batch` fail-closed.
+async fn connect_optional_batch_issuer(
+    dsn: &str,
+) -> Result<Option<Arc<BatchIssuerDbPool>>, BootstrapError> {
+    if dsn.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(
+        // dep: PostgreSQL(role_batch_issuer) — optional dedicated issuer pool; empty DSN leaves begin_batch fail-closed
+        BatchIssuerDbPool::connect(dsn)
+            .await
+            .map_err(|_| BootstrapError::new(BATCH_ISSUER_PG_DSN_KEY, "connection rejected"))?,
+    )))
+}
+
+/// Injects the dedicated issuer after `new_wired` so the W2 composition-root call stays a bare `McpWiring::new`.
+fn inject_optional_batch_issuer(
+    application: GatewayMcpApplication,
+    issuer: Option<Arc<BatchIssuerDbPool>>,
+) -> GatewayMcpApplication {
+    match issuer {
+        Some(issuer) => application.with_batch_issuer(Arc::new(
+            humaux_adapters::batch::PostgresBatchIssuer::from_shared(issuer),
+        )),
+        None => application,
+    }
 }
 
 /// Bind the configured quarantine volume to the gateway before it starts serving.
@@ -2155,6 +2191,7 @@ pub fn registry() -> Vec<ConfigEntry> {
     entries.extend([
         entry_with_default(MCP_LEGACY_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(ARTIFACT_UPLOAD_ROOT_KEY, "string", false, ""),
+        entry_with_default(BATCH_ISSUER_PG_DSN_KEY, "string", true, ""),
         entry_with_default(CREDENTIAL_BATCH_TOUCH_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_BYTES_KEY, "u64", false, "8388608"),
@@ -2668,6 +2705,9 @@ pub(crate) struct McpWiring {
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
+    pub(crate) batch_issuer: Option<Arc<dyn BatchIssuerPort>>,
+    pub(crate) batch_status: Arc<dyn BatchStatusReadPort>,
+    pub(crate) batch_quota: Arc<dyn BatchQuotaPort>,
 }
 
 impl McpWiring {
@@ -2677,6 +2717,15 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
+            batch_issuer: None,
+            batch_status: Arc::new(humaux_adapters::batch::PostgresBatchStatus::from_shared(
+                Arc::clone(&runtime_pool),
+            )),
+            batch_quota: Arc::new(
+                humaux_adapters::quota_repo::PostgresBatchQuota::from_shared(Arc::clone(
+                    &runtime_pool,
+                )),
+            ),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
@@ -3264,7 +3313,9 @@ use humaux_adapters::{
     memory_governance_repo::governance_meter::GOVERNANCE_LIFECYCLE_METER,
     operation_receipt::ReceiptStoreWiring,
 };
-use humaux_application::remember::{NoteStore, RememberStore};
+use humaux_application::remember::{
+    BatchIssuerPort, BatchQuotaPort, BatchStatusReadPort, NoteStore, RememberStore,
+};
 
 fn receipt_store_wiring(pool: &RuntimeDbPool, epoch: i64) -> ReceiptStoreWiring<'_> {
     ReceiptStoreWiring {

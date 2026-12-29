@@ -1,7 +1,7 @@
 //! `application::remember` — Remember intake and whole-write application port (§34 / §58; ADR-0130 D2/D7a).
 //! Depends-on: crates=[async-trait, humaux-domain, serde_json, time, tokio, uuid]; services=[];
 //!   env=[]; modules=[application::lifecycle_execution, domain::affect, domain::audit, domain::authority, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::ingest_ticket_repo, adapters::operation_receipt, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::ingest_ticket_repo, adapters::operation_receipt, adapters::quota_repo, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
 //! Invariants: [one port call owns the complete PG transaction; no transaction handles cross this boundary;
 //!   BeginBatchService holds only BatchIssuerPort; RememberStore holds no BatchIssuerPort; batch_status is read-only]
 //! Spec: §8.5.1; §34.0.1; §34.2; §58; §60
@@ -448,6 +448,78 @@ pub fn authorize_batch_scope(
         return Err(ErrorCode::TenantBoundary);
     }
     Ok(())
+}
+
+/// Derive the single authorized workspace for a batch call from the trusted grant.
+/// A sole allowed workspace may be omitted; several workspaces require an explicit
+/// selection already inside the grant. An empty grant or a wider client workspace is refused.
+pub fn resolve_batch_workspace(
+    authorization: &AuthorizationScope,
+    requested: Option<Uuid>,
+) -> Result<Uuid, ErrorCode> {
+    let allowed = authorization.allowed_workspace_ids();
+    if allowed.is_empty() {
+        return Err(ErrorCode::TenantBoundary);
+    }
+    match requested {
+        Some(workspace) => {
+            authorize_batch_scope(authorization, "workspace", workspace)?;
+            Ok(workspace)
+        }
+        None if allowed.len() == 1 => Ok(allowed.iter().next().expect("one workspace").0),
+        None => Err(ErrorCode::InvalidInput),
+    }
+}
+
+/// Quota claim for one `remember.begin_batch` idempotency key (§34.2 / §35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchQuotaClaim {
+    /// First reservation of `declared_count` units.
+    Fresh {
+        /// Ledger reservation id.
+        reservation_id: Uuid,
+        /// Stable usage key derived from tenant and `client_batch_id`.
+        request_id: Uuid,
+    },
+    /// A prior attempt reserved these units and has not finished.
+    Resume {
+        /// Ledger reservation id.
+        reservation_id: Uuid,
+        /// Stable usage key derived from tenant and `client_batch_id`.
+        request_id: Uuid,
+    },
+    /// The same key and declared count were already charged.
+    AlreadyCharged,
+}
+
+/// Runtime-pool quota reservation for batch issuance. The issuer pool never writes quota.
+#[async_trait::async_trait]
+pub trait BatchQuotaPort: Send + Sync {
+    /// Reserve `declared_count` BMO units, or report an idempotent replay.
+    async fn reserve(
+        &self,
+        authorization: &AuthorizationScope,
+        request_id: Uuid,
+        declared_count: u32,
+        fingerprint: &str,
+        ttl: Duration,
+    ) -> Result<BatchQuotaClaim, ErrorCode>;
+
+    /// Charge a finished reservation. A replay of an already consumed row is success.
+    async fn consume(
+        &self,
+        authorization: &AuthorizationScope,
+        reservation_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<(), ErrorCode>;
+
+    /// Release a reservation that never issued tickets.
+    async fn release(
+        &self,
+        authorization: &AuthorizationScope,
+        reservation_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<(), ErrorCode>;
 }
 
 /// One note as the gateway edge validated it (ADR-0067 D-C/D-D/D-E).
@@ -1024,6 +1096,51 @@ mod tests {
             authorize_batch_scope(&scope, "workspace", workspace),
             Ok(())
         );
+        assert_eq!(
+            authorize_batch_scope(&scope, "workspace", Uuid::now_v7()),
+            Err(ErrorCode::TenantBoundary)
+        );
+    }
+
+    #[test]
+    fn resolve_batch_workspace_narrows_from_the_trusted_grant() {
+        let only = Uuid::now_v7();
+        let scope = test_scope(only);
+        assert_eq!(resolve_batch_workspace(&scope, None), Ok(only));
+        assert_eq!(resolve_batch_workspace(&scope, Some(only)), Ok(only));
+        assert_eq!(
+            resolve_batch_workspace(&scope, Some(Uuid::now_v7())),
+            Err(ErrorCode::TenantBoundary)
+        );
+        let empty = AuthorizationScope::new(
+            humaux_domain::ids::TenantId::new(),
+            humaux_domain::identity::PrincipalId::new(),
+            None,
+            humaux_domain::identity::BoundedSet::new([]).unwrap(),
+        );
+        assert_eq!(
+            resolve_batch_workspace(&empty, None),
+            Err(ErrorCode::TenantBoundary)
+        );
+        let second = Uuid::now_v7();
+        let many = AuthorizationScope::new(
+            humaux_domain::ids::TenantId::new(),
+            humaux_domain::identity::PrincipalId::new(),
+            None,
+            humaux_domain::identity::BoundedSet::new([WorkspaceId(only), WorkspaceId(second)])
+                .unwrap(),
+        );
+        assert_eq!(
+            resolve_batch_workspace(&many, None),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(resolve_batch_workspace(&many, Some(second)), Ok(second));
+    }
+
+    #[test]
+    fn authorize_batch_scope_still_rejects_foreign_workspace() {
+        let workspace = Uuid::now_v7();
+        let scope = test_scope(workspace);
         assert_eq!(
             authorize_batch_scope(&scope, "workspace", Uuid::now_v7()),
             Err(ErrorCode::TenantBoundary)

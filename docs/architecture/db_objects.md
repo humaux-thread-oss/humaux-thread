@@ -14975,6 +14975,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::projection_worker`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::ingest_ticket_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -14998,6 +14999,7 @@ read by:
 written by:
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::outbox_batch_remember`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::ingest_ticket_repo`
