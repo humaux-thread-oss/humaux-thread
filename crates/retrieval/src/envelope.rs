@@ -6,13 +6,15 @@
 //!   and the only producer of PROJECTION_INVISIBLE_LOSS / PROJECTION_LAG, composed loss-then-lag (ADR-0057 D-E);
 //!   PendingEnvelope::finish is the only path to both final retrieval metrics, a dropped pending records neither
 //!   (ADR-0061 D-C); sparse_lane_unavailable is the only producer of SPARSE_LANE_UNAVAILABLE and returns it with the
-//!   Failed lane status, so the two are never reported apart (ADR-0083 D-C); totals is the only constructor of Totals
+//!   Failed lane status, so the two are never reported apart (ADR-0083 D-C); completeness_unknown_degradation is the
+//!   only producer of COMPLETENESS_UNKNOWN and pairs it with ErrorCode::CannotEstablishCompleteness when completeness
+//!   is required (§52.2, §53.1); totals is the only constructor of Totals
 //!   and reads ExactOutcome's fields alone, never a rendered or body length, so Exact needs the enumeration report and
 //!   a semantic or facet class never yields a total (ADR-0110 D-C, G-M13-3); FrontierBlock::new is the only place
 //!   `behind` is computed and saturates at 0, and FrontierPipelineBlock::new is the only producer of the frontier
 //!   pipeline, so `projection: null` always carries `no_checkpoint` and a missing checkpoint row is never a zero
 //!   frontier (ADR-0110 D-A, §23.1④, G-M13-2)]
-//! Spec: §22.0; §22.1; §23; §23.1; §23.1④; §41.2; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C
+//! Spec: §22.0; §22.1; §23; §23.1; §23.1④; §41.2; §52.2; §53.1; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C
 //!
 //! Assembles the five blocks
 //! (`pipeline` / `completeness` / `provenance` / `freshness` / `grounding`) and, most
@@ -904,6 +906,31 @@ pub fn sparse_lane_unavailable() -> (LaneStatus, Vec<DegradeCode>) {
     )
 }
 
+/// §52.2 / §53.1: the one place `COMPLETENESS_UNKNOWN` fires — through `abstain()` — on the
+/// degraded-return side of the `ErrorCode::CannotEstablishCompleteness` ↔
+/// `DegradeCode::CompletenessUnknown` concept pair.
+///
+/// - Established completeness (`Exact`, `FacetComplete`, `SemanticBounded`) returns `Ok(Vec::new())`
+///   without touching `degrade_total`.
+/// - `CannotEstablish` with `require_completeness_class == true` terminates with
+///   `Err(ErrorCode::CannotEstablishCompleteness)` and emits no degradation (G52-4 mutual exclusion).
+/// - `CannotEstablish` with `require_completeness_class == false` returns the degraded code via
+///   `abstain(DegradeCode::CompletenessUnknown, ())`.
+pub fn completeness_unknown_degradation(
+    outcome: &ExactOutcome,
+    require_completeness_class: bool,
+) -> Result<Vec<DegradeCode>, humaux_domain::error::ErrorCode> {
+    if outcome.class != CompletenessClassWire::CannotEstablish {
+        return Ok(Vec::new());
+    }
+    if require_completeness_class {
+        return Err(humaux_domain::error::ErrorCode::CannotEstablishCompleteness);
+    }
+    Ok(abstain(DegradeCode::CompletenessUnknown, ())
+        .degradations
+        .into_vec())
+}
+
 /// ADR-0140 D-G: called after authorized sparse retrieval and hydration succeed.
 pub fn sparse_only_outcome_block<T>(
     request: &RetrievalRequest,
@@ -1554,7 +1581,12 @@ pub fn no_serving_projection_envelope<I, T>(
     let class = CompletenessClass::CannotEstablish {
         reason: CannotEstablishReason::NoServingProjection,
     };
+    let outcome = exact_outcome_from_class(class, &CensusResult::ok_without_enumeration())?;
     let projection = projection_block_a2(ledger, None);
+    let degradations = completeness_unknown_degradation(&outcome, false)?
+        .into_iter()
+        .map(DegradeCode::line_format)
+        .collect();
     let envelope = Envelope {
         items: Vec::new(),
         pipeline: PipelineBlock {
@@ -1563,16 +1595,16 @@ pub fn no_serving_projection_envelope<I, T>(
             projection: projection.value,
         },
         completeness: CompletenessBlock {
-            class: CompletenessClassWire::from(class),
-            reason: CannotEstablishReasonWire::from_class(class),
-            exact: None,
-            known_lower_bound: None,
+            class: outcome.class,
+            reason: outcome.reason,
+            exact: outcome.exact,
+            known_lower_bound: outcome.known_lower_bound,
             lanes: BTreeMap::from([("semantic".to_owned(), LaneStatus::Failed)]),
             candidate_count: 0,
             reranked_count: 0,
             returned: 0,
             truncated: false,
-            degradations: Vec::new(),
+            degradations,
         },
         provenance: ProvenanceBlock {
             binary_build: binary_build.to_owned(),
@@ -3585,6 +3617,116 @@ mod tests {
             DegradeCode::LaneSubstituted.line_format(),
             "LANE_SUBSTITUTED"
         );
+    }
+
+    fn assert_completeness_unknown_degradation_pair() {
+        let established = |class| ExactOutcome {
+            class,
+            reason: None,
+            exact: None,
+            known_lower_bound: None,
+        };
+        let cannot_establish = ExactOutcome {
+            class: CompletenessClassWire::CannotEstablish,
+            reason: Some(CannotEstablishReasonWire::LedgerNotClosed),
+            exact: None,
+            known_lower_bound: None,
+        };
+
+        let before =
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::CompletenessUnknown);
+        for class in [
+            CompletenessClassWire::Exact,
+            CompletenessClassWire::FacetComplete,
+            CompletenessClassWire::SemanticBounded,
+        ] {
+            let outcome = established(class);
+            assert!(
+                completeness_unknown_degradation(&outcome, false)
+                    .expect("established class succeeds")
+                    .is_empty()
+            );
+            assert!(
+                completeness_unknown_degradation(&outcome, true)
+                    .expect("established class satisfies required completeness")
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            completeness_unknown_degradation(&cannot_establish, true),
+            Err(humaux_domain::error::ErrorCode::CannotEstablishCompleteness),
+            "§52.2 terminal half must return ErrorCode::CannotEstablishCompleteness"
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::CompletenessUnknown),
+            before,
+            "established classes and terminal error must not increment degrade_total"
+        );
+
+        let codes = completeness_unknown_degradation(&cannot_establish, false)
+            .expect("best-effort cannot_establish degrades");
+        assert_eq!(codes, vec![DegradeCode::CompletenessUnknown]);
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::CompletenessUnknown),
+            before + 1
+        );
+        assert_eq!(
+            DegradeCode::CompletenessUnknown.line_format(),
+            "COMPLETENESS_UNKNOWN"
+        );
+    }
+
+    fn assert_no_serving_projection_envelope_emits_completeness_unknown() {
+        let request = provenance_request("unserved query", 5, true);
+        let ledger = closed(LedgerReads {
+            expected: 0,
+            done: 0,
+            deleted: 0,
+            skipped: 0,
+            open_gaps: 0,
+            pending: 0,
+        });
+        let before =
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::CompletenessUnknown);
+        let envelope = no_serving_projection_envelope::<(), _>(
+            &request,
+            "build-sha",
+            vec!["dense".to_owned()],
+            &ledger,
+            EvidenceBlock::no_batch(None, CountScope::AuthorizedView),
+            KnowledgeBlock {
+                eligible: None,
+                processed: None,
+                waiting_key: None,
+                failed: None,
+                count_scope: CountScope::AuthorizedView,
+            },
+            Ok,
+        )
+        .expect("unserved projection envelope")
+        .finish(|_, _, _| {});
+        assert_eq!(
+            envelope.completeness.class,
+            CompletenessClassWire::CannotEstablish
+        );
+        assert_eq!(
+            envelope.completeness.reason,
+            Some(CannotEstablishReasonWire::NoServingProjection)
+        );
+        assert_eq!(
+            envelope.completeness.degradations,
+            vec!["COMPLETENESS_UNKNOWN".to_owned()]
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::CompletenessUnknown),
+            before + 1
+        );
+    }
+
+    #[test]
+    fn completeness_unknown_degradation_respects_section_52_2_pair_and_unserved_envelope() {
+        assert_completeness_unknown_degradation_pair();
+        assert_no_serving_projection_envelope_emits_completeness_unknown();
     }
 
     #[test]
