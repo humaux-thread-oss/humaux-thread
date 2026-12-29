@@ -5,7 +5,8 @@
 //!   turns it red.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, serde_json, sqlx, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
 //!   PostgreSQL(role_maintenance) w=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures],
-//!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
+//!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]
+//!   w=[ops.backup_receipts, ops.backup_sets]]; env=[
 //!   CARGO_BIN_EXE_humaux-maintenance, HOME,
 //!   HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_PG_PORT, PATH];
 //!   modules=[adapters::maintenance_repo, adapters::postgres, application::knowledge_backup, maintenance::migration_manifest, maintenance::tests::support::containers, maintenance::tests::support::throwaway, testkit::disposable]
@@ -970,6 +971,276 @@ fn knowledge_registration_blocks_physical_reuse_without_changing_physical_select
     db.sql("RESET ROLE");
     assert_eq!(count(&mut db, "ops.backup_sets"), 2);
     assert_eq!(count(&mut db, "ops.backup_receipts"), 3);
+}
+
+const RECOVERY_INVENTORY_LOCK: &str =
+    "LOCK TABLE ops.backup_sets, ops.backup_receipts IN SHARE MODE NOWAIT";
+const RECOVERY_KNOWLEDGE_COVERAGE: &str = "SELECT EXISTS (
+                SELECT FROM ops.backup_sets s
+                WHERE s.is_knowledge
+                  AND NOT EXISTS (
+                    SELECT FROM ops.backup_receipts r
+                    WHERE r.backup_label = s.backup_label
+                      AND r.outcome = 'VERIFIED'
+                      AND r.backup_type = 'knowledge'
+                      AND r.verified_is_knowledge IS TRUE
+                      AND r.manifest_sha256 = s.manifest_sha256
+                      AND r.verified_manifest_sha256 = s.manifest_sha256
+                  )
+             )";
+const RECOVERY_PHYSICAL_INVENTORY: &str = "SELECT current_setting('archive_mode') <> 'off' OR EXISTS (SELECT FROM ops.backup_sets WHERE NOT is_knowledge)";
+
+fn recovery_source() -> String {
+    std::fs::read_to_string(root().join("bins/maintenance/src/export/recovery.rs"))
+        .expect("recovery.rs")
+}
+
+fn assert_recovery_inventory_sql() {
+    let src = recovery_source();
+    for fragment in [
+        RECOVERY_INVENTORY_LOCK,
+        "WHERE s.is_knowledge",
+        "r.verified_is_knowledge IS TRUE",
+        "r.verified_manifest_sha256 = s.manifest_sha256",
+        "knowledge backup generation or manifest coverage unproved",
+        RECOVERY_PHYSICAL_INVENTORY,
+        "WAL and physical generation coverage unproved",
+    ] {
+        assert!(
+            src.contains(fragment),
+            "recovery.rs lost inventory check fragment: {fragment}"
+        );
+    }
+    assert!(
+        !src.contains("EXISTS (SELECT FROM ops.backup_sets)\""),
+        "recovery.rs still treats every backup_sets row as physical inventory"
+    );
+}
+
+fn reconcile_recovery_inventory(db: &mut throwaway::Db) -> Result<(), String> {
+    assert_recovery_inventory_sql();
+    let mut tx = db.client().transaction().expect("inventory transaction");
+    tx.batch_execute(RECOVERY_INVENTORY_LOCK)
+        .map_err(|_| "cannot fence physical backup registrations".to_owned())?;
+    let knowledge: bool = tx
+        .query_one(RECOVERY_KNOWLEDGE_COVERAGE, &[])
+        .expect("knowledge coverage")
+        .get(0);
+    if knowledge {
+        tx.rollback().ok();
+        return Err("knowledge backup generation or manifest coverage unproved".to_owned());
+    }
+    let physical: bool = tx
+        .query_one(RECOVERY_PHYSICAL_INVENTORY, &[])
+        .expect("physical inventory")
+        .get(0);
+    tx.rollback().ok();
+    if physical {
+        return Err("WAL and physical generation coverage unproved".to_owned());
+    }
+    Ok(())
+}
+
+fn require_pg19(db: &mut throwaway::Db) {
+    humaux_testkit::disposable::require_disposable(db.client())
+        .expect("synthetic receipt database");
+    let version: i32 = db
+        .client()
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version / 10000, 19);
+    let archive_mode: String = db
+        .client()
+        .query_one("SELECT current_setting('archive_mode')", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(archive_mode, "off");
+}
+
+fn register_set(db: &mut throwaway::Db, label: &str, digest: &[u8], knowledge: bool) {
+    // dep: PostgreSQL(role_maintenance) — register a synthetic backup set
+    db.sql("SET ROLE role_maintenance");
+    db.client()
+        .execute(
+            "INSERT INTO ops.backup_sets (backup_label, manifest_sha256, is_knowledge) \
+             VALUES ($1, $2, $3)",
+            &[&label, &digest, &knowledge],
+        )
+        .expect("register backup set");
+    db.sql("RESET ROLE");
+}
+
+fn insert_verified_knowledge(db: &mut throwaway::Db, label: &str, digest: &[u8]) {
+    // dep: PostgreSQL(role_maintenance) — append a VERIFIED knowledge receipt
+    db.sql("SET ROLE role_maintenance");
+    db.client()
+        .execute(
+            "INSERT INTO ops.backup_receipts (backup_label, backup_type, backup_started_at, \
+               backup_stopped_at, manifest_sha256, verify_exit, verified_manifest_sha256, outcome) \
+             VALUES ($1, 'knowledge', now(), now(), $2, 0, $2, 'VERIFIED')",
+            &[&label, &digest],
+        )
+        .expect("verified knowledge receipt");
+    db.sql("RESET ROLE");
+}
+
+fn clear_inventory(db: &mut throwaway::Db) {
+    db.sql("DELETE FROM ops.backup_receipts; DELETE FROM ops.backup_sets;");
+}
+
+fn first_manifest(db: &mut throwaway::Db, label: &str, knowledge: bool) -> Vec<u8> {
+    db.client()
+        .query_one(
+            "SELECT manifest_sha256 FROM ops.backup_sets \
+             WHERE backup_label = $1 AND is_knowledge = $2",
+            &[&label, &knowledge],
+        )
+        .expect("first manifest")
+        .get(0)
+}
+
+/// #324 item 2: a knowledge-only verified set is not physical inventory. Fault: keep
+/// `EXISTS (SELECT FROM ops.backup_sets)` → knowledge-only recovery is refused → red.
+#[test]
+fn knowledge_only_verified_set_passes_recovery_inventory() {
+    let Some(mut db) = throwaway::db(
+        "knowledge_only_verified_set_passes_recovery_inventory",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    require_pg19(&mut db);
+    reconcile_recovery_inventory(&mut db).expect("empty inventory");
+    let label = "20261229-120000K";
+    let digest = vec![7u8; 32];
+    register_set(&mut db, label, &digest, true);
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "knowledge backup generation or manifest coverage unproved"
+    );
+    insert_verified_knowledge(&mut db, label, &digest);
+    reconcile_recovery_inventory(&mut db).expect("verified knowledge-only inventory");
+    assert_eq!(
+        db.client()
+            .query_one(
+                "SELECT count(*) FROM ops.backup_sets WHERE NOT is_knowledge",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+}
+
+/// #324 item 2: missing VERIFIED coverage or a drifted knowledge manifest stays fail-closed.
+#[test]
+fn knowledge_set_without_verified_receipt_or_matching_manifest_is_refused() {
+    let Some(mut db) = throwaway::db(
+        "knowledge_set_without_verified_receipt_or_matching_manifest_is_refused",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    require_pg19(&mut db);
+    let label = "20261229-130000K";
+    let digest = vec![8u8; 32];
+    register_set(&mut db, label, &digest, true);
+    // dep: PostgreSQL(role_maintenance) — append a FAILED knowledge receipt
+    db.sql("SET ROLE role_maintenance");
+    db.client()
+        .execute(
+            "INSERT INTO ops.backup_receipts (backup_label, backup_type, outcome, failure) \
+             VALUES ($1, 'knowledge', 'FAILED', 'synthetic')",
+            &[&label],
+        )
+        .expect("failed knowledge receipt");
+    db.sql("RESET ROLE");
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "knowledge backup generation or manifest coverage unproved"
+    );
+
+    clear_inventory(&mut db);
+    register_set(&mut db, label, &digest, true);
+    insert_verified_knowledge(&mut db, label, &digest);
+    db.sql("SET session_replication_role = replica");
+    db.client()
+        .execute(
+            "UPDATE ops.backup_sets SET manifest_sha256 = $2 \
+             WHERE backup_label = $1 AND is_knowledge",
+            &[&label, &vec![9u8; 32]],
+        )
+        .expect("tamper knowledge manifest");
+    db.sql("SET session_replication_role = origin");
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "knowledge backup generation or manifest coverage unproved"
+    );
+}
+
+/// #324 item 2: mixed inventories keep physical sets in the fail-closed range in both
+/// registration orders, and a reused label cannot replace the first physical manifest.
+#[test]
+fn mixed_inventory_keeps_physical_block_in_both_registration_orders() {
+    let Some(mut db) = throwaway::db(
+        "mixed_inventory_keeps_physical_block_in_both_registration_orders",
+        "ci_m23_dr04",
+    ) else {
+        return;
+    };
+    require_pg19(&mut db);
+    let physical = "20261229-110000F";
+    let knowledge = "20261229-140000K";
+    let digest = vec![4u8; 32];
+    let other = vec![5u8; 32];
+
+    register_set(&mut db, physical, &digest, false);
+    register_set(&mut db, knowledge, &digest, true);
+    insert_verified_knowledge(&mut db, knowledge, &digest);
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "WAL and physical generation coverage unproved"
+    );
+    // dep: PostgreSQL(role_maintenance) — reuse of a physical label cannot replace the first manifest
+    db.sql("SET ROLE role_maintenance");
+    let reused = db
+        .client()
+        .execute(
+            "INSERT INTO ops.backup_sets (backup_label, manifest_sha256, is_knowledge) \
+             VALUES ($1, $2, true) ON CONFLICT (backup_label) DO NOTHING",
+            &[&physical, &other],
+        )
+        .expect("reuse physical label");
+    db.sql("RESET ROLE");
+    assert_eq!(reused, 0);
+    assert_eq!(first_manifest(&mut db, physical, false), digest);
+
+    clear_inventory(&mut db);
+    register_set(&mut db, knowledge, &digest, true);
+    insert_verified_knowledge(&mut db, knowledge, &digest);
+    register_set(&mut db, physical, &digest, false);
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "WAL and physical generation coverage unproved"
+    );
+    // dep: PostgreSQL(role_maintenance) — reuse of a knowledge label cannot replace the first manifest
+    db.sql("SET ROLE role_maintenance");
+    let reused = db
+        .client()
+        .execute(
+            "INSERT INTO ops.backup_sets (backup_label, manifest_sha256, is_knowledge) \
+             VALUES ($1, $2, false) ON CONFLICT (backup_label) DO NOTHING",
+            &[&knowledge, &other],
+        )
+        .expect("reuse knowledge label");
+    db.sql("RESET ROLE");
+    assert_eq!(reused, 0);
+    assert_eq!(first_manifest(&mut db, knowledge, true), digest);
+    assert_eq!(
+        reconcile_recovery_inventory(&mut db).unwrap_err(),
+        "WAL and physical generation coverage unproved"
+    );
 }
 
 /// T-J3: a byte flipped in a bundle of a verified set makes `backup verify` FAILED (exit 1). SP-1: pgBackRest's
