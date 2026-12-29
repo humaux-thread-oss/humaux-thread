@@ -87,6 +87,22 @@ pub const PHASE_6: &[DodVerifier] = &[
         verifier_ref: "test-lib::humaux-retrieval::broken_ledger_yields_cannot_establish_ledger_not_closed_ahead_of_everything_else",
     },
     DodVerifier {
+        id: "DOD-008",
+        phase: 6,
+        // Each completeness layer must stay measurable on its own wire fields (§1.8, §23.3, §69).
+        fault: "dod_008_fault_single_layer_collapse_breaks_orthogonality",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-retrieval::m13_dod::dod_008_four_layer_completeness_independently_measurable",
+    },
+    DodVerifier {
+        id: "DOD-009",
+        phase: 6,
+        // Freshness and completeness stay orthogonal: stale items keep EXACT, and cannot_establish keeps fresh (§21.5, §69).
+        fault: "dod_009_fault_freshness_coupled_to_completeness_rejected",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-retrieval::freshness::g_m13_6_exact_envelope_with_a_stale_item_stays_exact",
+    },
+    DodVerifier {
         id: "DOD-012",
         phase: 6,
         // The cross-transaction OFFSET negative control proves why consolidation needs a single snapshot (§11.7, §20.4).
@@ -110,6 +126,14 @@ pub const PHASE_6: &[DodVerifier] = &[
         kind: "test",
         verifier_ref: "test-bin::humaux-adapters::recall_envelope_g23::g23_4_remember_token_recall_returns_the_exact_memory_id",
     },
+    DodVerifier {
+        id: "DOD-014",
+        phase: 6,
+        // Processing gap, WAITING_KEY and projection lag must not emit a false-green EXACT (§22.4, §69, ADR-0057).
+        fault: "dod_014_fault_hiding_gap_waiting_key_or_lag_is_caught",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-retrieval::m13_dod::dod_014_gap_waiting_key_and_projection_lag_never_false_green",
+    },
 ];
 
 pub const PHASE_8: &[DodVerifier] = &[DodVerifier {
@@ -122,6 +146,14 @@ pub const PHASE_8: &[DodVerifier] = &[DodVerifier {
 }];
 
 pub const PHASE_7: &[DodVerifier] = &[
+    DodVerifier {
+        id: "DOD-019",
+        phase: 7,
+        // Degraded lane, excluded secret and truncation must remain caller-visible on the envelope JSON (§22.1, §23.3, §69).
+        fault: "dod_019_fault_dropping_wire_fields_fails_the_check",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-retrieval::m13_dod::dod_019_degraded_lane_excluded_secret_and_truncation_wire_visible",
+    },
     DodVerifier {
         id: "DOD-020",
         phase: 7,

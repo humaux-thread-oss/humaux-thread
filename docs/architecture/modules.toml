@@ -1269,6 +1269,7 @@ files = [
   "crates/retrieval/src/rerank.rs",
   "crates/retrieval/src/signals.rs",
   "crates/retrieval/tests/freshness.rs",
+  "crates/retrieval/tests/m13_dod.rs",
   "crates/retrieval/tests/planner_predicate_eval.rs",
   "crates/retrieval/tests/rerank_provenance_constructor.rs",
 ]

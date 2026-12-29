@@ -2,7 +2,7 @@
 //! Depends-on: crates=[humaux-contracts, humaux-domain, humaux-telemetry, serde_json]; services=[]; env=[];
 //!   modules=[contracts::freshness, domain::memory, domain::selection, retrieval::completeness, retrieval::envelope, retrieval::request, retrieval::signals, telemetry::metrics]
 //! Called-by: [cargo-test]
-//! Invariants: [freshness never changes completeness; domain MemoryType set exhaustively loads]
+//! Invariants: [freshness never changes completeness; completeness never changes freshness; domain MemoryType set exhaustively loads]
 //! Spec: Baseline §21.5; §23.3; §80.1; ADR-0111
 
 use humaux_domain::memory::MemoryType;
@@ -305,4 +305,128 @@ fn g_m13_6_exact_envelope_with_a_stale_item_stays_exact() {
     assert_eq!(json["completeness"]["exact"]["returned"], 1);
     assert_eq!(json["completeness"]["degradations"], serde_json::json!([]));
     println!("G-M13-6 pass: EXACT envelope with one stale item remains EXACT");
+}
+
+fn freshness_wire(class: FreshnessClass, completeness_fault: bool) -> serde_json::Value {
+    let pipeline = if completeness_fault {
+        PipelineBlock {
+            evidence: EvidenceBlock::no_batch(None, CountScope::StreamLedger),
+            ..pipeline()
+        }
+    } else {
+        pipeline()
+    };
+    let (request, provenance) = provenance();
+    let census = CensusResult::enumerated(
+        ExactEnumeration::new(
+            humaux_domain::selection::AUTHORIZED_MEMORY_ENUMERATION_V1,
+            1,
+            1,
+            0,
+        )
+        .unwrap(),
+    );
+    let ledger = ledger::close(
+        ledger::LedgerReads {
+            expected: 1,
+            done: 1,
+            deleted: 0,
+            skipped: 0,
+            open_gaps: 0,
+            pending: 0,
+        },
+        ledger::ProjectionReads {
+            points_expected: 1,
+            points_settled: 1,
+            ..Default::default()
+        },
+    );
+    let envelope = envelope_outcome_block(
+        &request,
+        CompletenessInputs {
+            lane_status: &LaneStatus::Ok,
+            census: &census,
+            ledger: &ledger,
+            pipeline: &pipeline,
+            provenance: &provenance,
+            visible: Some(1),
+            context: None,
+            mandatory_missing: 0,
+            lag_threshold: Duration::from_secs(60),
+        },
+        |outcome| {
+            Ok(Envelope {
+                items: vec![class],
+                pipeline: pipeline.clone(),
+                provenance: provenance.clone(),
+                completeness: CompletenessBlock {
+                    class: outcome.class,
+                    reason: outcome.reason,
+                    exact: outcome.exact,
+                    known_lower_bound: outcome.known_lower_bound,
+                    lanes: BTreeMap::new(),
+                    candidate_count: 1,
+                    reranked_count: 1,
+                    returned: 1,
+                    truncated: false,
+                    degradations: vec![],
+                },
+                freshness: FreshnessBlock {
+                    class,
+                    latest_evidence_at: None,
+                    state_age_seconds: Some(31 * 86400),
+                },
+                grounding: GroundingBlock::tally([]),
+                mandatory: MandatoryReport::NotRun,
+                pinned: PinnedReport::NotRun,
+            })
+        },
+    )
+    .expect("final envelope outcome")
+    .finish(humaux_telemetry::metrics::record_final_classification);
+    serde_json::to_value(&envelope).expect("Envelope serialization")
+}
+
+fn freshness_independent(json: &serde_json::Value, freshness: &str, completeness: &str) -> bool {
+    json["freshness"]["class"] == freshness && json["completeness"]["class"] == completeness
+}
+
+#[test]
+fn dod_009_fault_freshness_coupled_to_completeness_rejected() {
+    for class in [
+        FreshnessClass::Stale,
+        FreshnessClass::Aging,
+        FreshnessClass::Unknown,
+    ] {
+        let json = freshness_wire(class, false);
+        let wire = match class {
+            FreshnessClass::Stale => "stale",
+            FreshnessClass::Aging => "aging",
+            FreshnessClass::Unknown => "unknown",
+            FreshnessClass::Fresh => "fresh",
+        };
+        assert!(
+            freshness_independent(&json, wire, "exact"),
+            "{class:?} must not downgrade exact: {json}"
+        );
+    }
+
+    let incomplete = freshness_wire(FreshnessClass::Fresh, true);
+    assert!(
+        freshness_independent(&incomplete, "fresh", "cannot_establish"),
+        "cannot_establish must not rewrite freshness: {incomplete}"
+    );
+
+    let mut coupled = freshness_wire(FreshnessClass::Stale, false);
+    coupled["completeness"]["class"] = serde_json::json!("cannot_establish");
+    assert!(
+        !freshness_independent(&coupled, "stale", "exact"),
+        "coupling stale freshness into completeness must fail the independence check"
+    );
+    let mut rewritten = freshness_wire(FreshnessClass::Fresh, true);
+    rewritten["freshness"]["class"] = serde_json::json!("stale");
+    assert!(
+        !freshness_independent(&rewritten, "fresh", "cannot_establish"),
+        "rewriting freshness from a completeness fault must fail the independence check"
+    );
 }

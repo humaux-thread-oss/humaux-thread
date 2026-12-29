@@ -20709,6 +20709,7 @@ modules naming it:
 - `retrieval::envelope`
 - `retrieval::rerank`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `humaux-domain` (normal)
@@ -20724,6 +20725,7 @@ modules naming it:
 - `retrieval::request`
 - `retrieval::signals`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `humaux-contracts` (normal)
@@ -20745,6 +20747,7 @@ modules naming it:
 - `retrieval::handoff`
 - `retrieval::signals`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `sha2` (normal)
@@ -25797,6 +25800,13 @@ services (computed):
 
 default run:
 
+### `crates/retrieval/tests/m13_dod.rs`
+db-bound (default run): no
+
+services (computed):
+
+default run:
+
 ### `crates/retrieval/tests/planner_predicate_eval.rs`
 db-bound (default run): no
 
@@ -25911,8 +25921,8 @@ default run:
 - `crates/application/src/continuity.rs:1453` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:42` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
 - `crates/public-pool/src/completeness.rs:379` [table-undeclared] (line) — §57.1 names the missing relation; no SQL reads it in this module
-- `crates/retrieval/src/envelope.rs:2226` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
-- `crates/retrieval/src/envelope.rs:3045` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:2238` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:3057` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
 - `crates/retrieval/src/planner.rs:314` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_eval.rs:108` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_registry.rs:173` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
