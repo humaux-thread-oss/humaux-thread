@@ -1,0 +1,62 @@
+{
+  "type": "object",
+  "x-humaux-operation": {
+    "operation_key": "coordinate.record_acceptance",
+    "required_scope": "coordination:manage",
+    "feature_key": "mcp.billable_operations.per_period",
+    "meter_kind": "ordinary1"
+  },
+  "properties": {
+    "action": { "const": "record_acceptance" },
+    "workspace_id": { "type": "string", "format": "uuid" },
+    "task_id": { "type": "string", "format": "uuid" },
+    "candidate_id": { "type": "string", "format": "uuid" },
+    "task_run_id": { "type": "string", "format": "uuid" },
+    "gate_kind": {
+      "type": "string",
+      "enum": ["STRUCTURE", "USABILITY", "AUTOMATED_TEST", "INDEPENDENT_REVIEW", "ACCEPTANCE"]
+    },
+    "evidence_id": { "type": "string", "format": "uuid" },
+    "receipt_head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "receipt_environment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[ -~]+$"
+    },
+    "receipt_attempt": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "criterion_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[ -~]+$"
+    },
+    "criterion_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[ -~]+$"
+    },
+    "result": { "type": "string", "enum": ["PASS", "FAIL", "PENDING", "UNKNOWN"] },
+    "reviewer_instance_id": { "type": "string", "format": "uuid" }
+  },
+  "required": [
+    "action",
+    "task_id",
+    "candidate_id",
+    "task_run_id",
+    "gate_kind",
+    "evidence_id",
+    "receipt_head_sha",
+    "receipt_environment",
+    "receipt_attempt",
+    "criterion_id",
+    "criterion_version"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": { "gate_kind": { "const": "INDEPENDENT_REVIEW" } },
+    "required": ["gate_kind"]
+  },
+  "then": { "required": ["reviewer_instance_id"] }
+}

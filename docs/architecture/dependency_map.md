@@ -20418,6 +20418,7 @@ modules naming it:
 - `protocol::mcp_profile`
 - `protocol::page`
 - `protocol::tests::error_degrade_exclusive`
+- `protocol::tests::launch_candidate_schemas`
 - `protocol::tests::mcp_http`
 - `protocol::tests::mcp_profile`
 - `protocol::tests::note_kind_contract`
@@ -20431,6 +20432,7 @@ why: validates the embedded contracts/mcp catalog documents at load time
 modules naming it:
 - `protocol::mcp_catalog`
 - `protocol::mcp_profile`
+- `protocol::tests::launch_candidate_schemas`
 - `protocol::tests::mcp_http`
 - `protocol::tests::mcp_profile`
 - `tests`
@@ -25622,6 +25624,13 @@ services (computed):
 default run:
 
 ### `crates/protocol/tests/error_degrade_exclusive.rs`
+db-bound (default run): no
+
+services (computed):
+
+default run:
+
+### `crates/protocol/tests/launch_candidate_schemas.rs`
 db-bound (default run): no
 
 services (computed):
