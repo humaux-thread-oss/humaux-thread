@@ -476,6 +476,39 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION private.check_relation_evidence_dependency_count() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, private
+AS $$
+DECLARE
+  v_parent text := CASE TG_TABLE_NAME
+    WHEN 'project_task_relation_evidence' THEN 'project_task_relations'
+    WHEN 'project_subject_relation_evidence' THEN 'project_subject_relations'
+    WHEN 'subject_relation_evidence' THEN 'subject_relations'
+  END;
+  v_expected integer;
+  v_count integer;
+  v_prev text := current_setting('humaux.tenant_id', true);
+BEGIN
+  PERFORM set_config('humaux.tenant_id', NEW.tenant_id::text, true);
+  EXECUTE format(
+    'SELECT dependency_count FROM private.%I WHERE tenant_id = $1 AND relation_id = $2 AND revision = $3',
+    v_parent
+  ) INTO v_expected USING NEW.tenant_id, NEW.relation_id, NEW.revision;
+  EXECUTE format(
+    'SELECT count(*) FROM private.%I WHERE tenant_id = $1 AND relation_id = $2 AND revision = $3',
+    TG_TABLE_NAME
+  ) INTO v_count USING NEW.tenant_id, NEW.relation_id, NEW.revision;
+  IF v_expected IS NULL OR v_count IS DISTINCT FROM v_expected THEN
+    PERFORM set_config('humaux.tenant_id', coalesce(v_prev, ''), true);
+    RAISE EXCEPTION '%: evidence count % disagrees with parent dependency_count %',
+      TG_TABLE_NAME, v_count, v_expected
+      USING ERRCODE = '23514';
+  END IF;
+  PERFORM set_config('humaux.tenant_id', coalesce(v_prev, ''), true);
+  RETURN NEW;
+END;
+$$;
+
 CREATE TABLE private.project_task_relation_evidence (
   tenant_id uuid NOT NULL,
   relation_id uuid NOT NULL,
@@ -588,6 +621,19 @@ CREATE CONSTRAINT TRIGGER subject_relations_dependency_count
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION private.check_relation_dependency_count();
 
+CREATE CONSTRAINT TRIGGER project_task_relation_evidence_dependency_count
+  AFTER INSERT ON private.project_task_relation_evidence
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION private.check_relation_evidence_dependency_count();
+CREATE CONSTRAINT TRIGGER project_subject_relation_evidence_dependency_count
+  AFTER INSERT ON private.project_subject_relation_evidence
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION private.check_relation_evidence_dependency_count();
+CREATE CONSTRAINT TRIGGER subject_relation_evidence_dependency_count
+  AFTER INSERT ON private.subject_relation_evidence
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION private.check_relation_evidence_dependency_count();
+
 CREATE TABLE private.assertion_conflict_events (
   conflict_event_id uuid PRIMARY KEY DEFAULT uuidv7(),
   tenant_id uuid NOT NULL,
@@ -660,11 +706,13 @@ ALTER FUNCTION private.relation_revision_guard() OWNER TO role_migration_owner;
 ALTER FUNCTION private.relation_evidence_child_table(text) OWNER TO role_migration_owner;
 ALTER FUNCTION private.fill_legacy_relation_evidence() OWNER TO role_migration_owner;
 ALTER FUNCTION private.check_relation_dependency_count() OWNER TO role_migration_owner;
+ALTER FUNCTION private.check_relation_evidence_dependency_count() OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION private.relation_evidence_child_table(text) FROM PUBLIC;
 -- The invoker-rights legacy fill calls this helper as the inserting role.
 GRANT EXECUTE ON FUNCTION private.relation_evidence_child_table(text) TO role_gateway;
 REVOKE ALL ON FUNCTION private.fill_legacy_relation_evidence() FROM PUBLIC;
 REVOKE ALL ON FUNCTION private.check_relation_dependency_count() FROM PUBLIC;
+REVOKE ALL ON FUNCTION private.check_relation_evidence_dependency_count() FROM PUBLIC;
 
 GRANT UPDATE (known_to) ON private.project_task_relations TO role_gateway;
 GRANT UPDATE (known_to) ON private.project_subject_relations TO role_gateway;

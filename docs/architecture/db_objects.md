@@ -12475,6 +12475,22 @@ written by:
 
 executed by:
 
+### `private.check_relation_evidence_dependency_count`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.check_task_grant_revoke_only`
 - kind: function
 - owner: role_migration_owner

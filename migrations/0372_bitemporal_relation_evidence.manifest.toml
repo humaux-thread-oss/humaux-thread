@@ -47,6 +47,14 @@ SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'btree_gist')
          ))
    AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'project_task_relations_known_during_excl' AND contype = 'x')
    AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'subject_relations_owned_by_excl' AND contype = 'x')
+   AND to_regprocedure('private.check_relation_evidence_dependency_count()') IS NOT NULL
+   AND (SELECT count(*) FROM pg_trigger
+         WHERE tgdeferrable AND tginitdeferred AND NOT tgisinternal
+           AND tgname IN (
+             'project_task_relation_evidence_dependency_count',
+             'project_subject_relation_evidence_dependency_count',
+             'subject_relation_evidence_dependency_count'
+           )) = 3
    AND has_table_privilege('role_gateway', 'private.relation_predicates', 'SELECT')
    AND NOT has_table_privilege('role_gateway', 'private.relation_predicates', 'INSERT')
    AND has_table_privilege('role_gateway', 'private.assertion_contexts', 'INSERT')

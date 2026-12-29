@@ -591,6 +591,104 @@ fn evidence_children_commit_count_and_immutability() {
     assert_eq!(sqlstate(&delete), Some(&SqlState::CHECK_VIOLATION));
 }
 
+fn insert_project_task_ref_with_count(
+    txn: &mut postgres::Transaction<'_>,
+    world: &World,
+    relation_id: Uuid,
+    dependency_count: i32,
+) {
+    txn.execute(
+        "INSERT INTO private.project_task_relations(\
+           tenant_id,relation_id,revision,src_id,dst_id,relation_kind,valid,decided_by,\
+           factual_evidence_ids,authorization_evidence_id,dependency_count) \
+         VALUES ($1,$2,1,$3,$4,'REFERENCES',tstzmultirange(tstzrange(now(), NULL, '[)')),\
+                 'rule:m28_a2a@1',ARRAY[$5]::uuid[],$6,$7)",
+        &[
+            &world.tenant,
+            &relation_id,
+            &world.project,
+            &world.task,
+            &world.evidence,
+            &world.auth,
+            &dependency_count,
+        ],
+    )
+    .expect("parent insert");
+}
+
+#[test]
+fn extra_evidence_child_inserts_after_immediate_or_commit_are_rejected() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let trigger_count: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM pg_trigger \
+             WHERE tgdeferrable AND tginitdeferred AND NOT tgisinternal \
+               AND tgname IN ( \
+                 'project_task_relation_evidence_dependency_count', \
+                 'project_subject_relation_evidence_dependency_count', \
+                 'subject_relation_evidence_dependency_count' \
+               )",
+            &[],
+        )
+        .expect("child constraint triggers")
+        .get(0);
+    assert_eq!(trigger_count, 3);
+
+    as_gateway(&mut admin, world.tenant);
+
+    // 1. Extra child INSERT after SET CONSTRAINTS ALL IMMEDIATE in the same txn must fail 23514.
+    let immediate_rel = Uuid::now_v7();
+    let mut txn = admin.transaction().expect("immediate txn");
+    insert_project_task_ref_with_count(&mut txn, &world, immediate_rel, 1);
+    txn.execute(
+        "INSERT INTO private.project_task_relation_evidence(tenant_id,relation_id,revision,evidence_id) \
+         VALUES ($1,$2,1,$3)",
+        &[&world.tenant, &immediate_rel, &world.evidence],
+    )
+    .expect("matching child");
+    txn.batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+        .expect("immediate check passes while count matches");
+    let extra_immediate = txn
+        .execute(
+            "INSERT INTO private.project_task_relation_evidence(tenant_id,relation_id,revision,evidence_id) \
+             VALUES ($1,$2,1,$3)",
+            &[&world.tenant, &immediate_rel, &world.evidence_b],
+        )
+        .expect_err("extra child after SET CONSTRAINTS ALL IMMEDIATE must fail");
+    assert_eq!(sqlstate(&extra_immediate), Some(&SqlState::CHECK_VIOLATION));
+    txn.rollback().expect("rollback immediate txn");
+
+    // 2. Extra child INSERT in a new transaction after parent COMMIT must fail 23514.
+    let committed_rel = Uuid::now_v7();
+    let mut first = admin.transaction().expect("commit txn");
+    insert_project_task_ref_with_count(&mut first, &world, committed_rel, 1);
+    first
+        .execute(
+            "INSERT INTO private.project_task_relation_evidence(tenant_id,relation_id,revision,evidence_id) \
+             VALUES ($1,$2,1,$3)",
+            &[&world.tenant, &committed_rel, &world.evidence],
+        )
+        .expect("committed child");
+    first.commit().expect("commit valid parent and child");
+
+    let mut later = admin.transaction().expect("later txn");
+    later
+        .execute(
+            "INSERT INTO private.project_task_relation_evidence(tenant_id,relation_id,revision,evidence_id) \
+             VALUES ($1,$2,1,$3)",
+            &[&world.tenant, &committed_rel, &world.evidence_b],
+        )
+        .expect("deferred insert queued");
+    let extra_commit = later
+        .commit()
+        .expect_err("extra child in new txn after parent COMMIT must fail");
+    assert_eq!(sqlstate(&extra_commit), Some(&SqlState::CHECK_VIOLATION));
+    reset_role(&mut admin);
+}
+
 #[test]
 fn conflict_events_are_idempotent_immutable_and_tenant_isolated() {
     let Some(mut admin) = connect() else {
