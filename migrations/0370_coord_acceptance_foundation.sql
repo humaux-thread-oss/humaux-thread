@@ -85,8 +85,8 @@ CREATE TABLE coord.outputs (
   CONSTRAINT outputs_head_sha_shape CHECK (head_sha ~ '^[0-9a-f]{40}$'),
   CONSTRAINT outputs_task_fkey FOREIGN KEY (tenant_id, task_id)
     REFERENCES coord.tasks (tenant_id, task_id),
-  CONSTRAINT outputs_candidate_fkey FOREIGN KEY (tenant_id, candidate_id)
-    REFERENCES coord.candidates (tenant_id, candidate_id)
+  CONSTRAINT outputs_candidate_fkey FOREIGN KEY (tenant_id, candidate_id, task_id)
+    REFERENCES coord.candidates (tenant_id, candidate_id, task_id)
 );
 
 CREATE TABLE coord.run_inputs (

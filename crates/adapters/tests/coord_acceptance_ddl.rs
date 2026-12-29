@@ -1,7 +1,7 @@
 //! `adapters::tests::coord_acceptance_ddl` — M18-ACCEPT-0 checks migration 0370 sealed candidates, closed acceptance sets, tenant RLS, and immutable acceptance rows.
 //! Depends-on: crates=[postgres, uuid]; services=[PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, coord.candidate_members, coord.candidates, coord.outputs, coord.run_inputs, coord.task_plan_revisions, coord.task_runs, coord.tasks, private.continuity_projects, private.evidence_objects, private.run_acceptances], PostgreSQL(role_gateway) r=[coord.candidates, private.run_acceptances] w=[coord.candidate_members, coord.candidates, coord.outputs, coord.run_inputs, coord.task_plan_revisions, private.run_acceptances]]; env=[HUMAUX_TEST_PG_DSN]; modules=[]
 //! Called-by: [cargo-test]
-//! Invariants: [the fixture refuses the shared humaux_thread_dev database; each case uses its own tenant; WAIVED is not an acceptance result]
+//! Invariants: [the fixture refuses the shared humaux_thread_dev database; each case uses its own tenant; an output candidate must belong to the same task; WAIVED is not an acceptance result]
 //! Spec: ADR-0106 D-A; ADR-0106 D-B; ADR-0106 D-D; ADR-0080 D-C; Baseline §6.2.2; §78.2
 
 use postgres::{Client, NoTls, error::SqlState};
@@ -609,6 +609,57 @@ fn duplicate_candidate_head_is_rejected() {
         )
         .expect_err("duplicate candidate");
     assert_eq!(sqlstate(&err), Some(&SqlState::UNIQUE_VIOLATION));
+}
+
+#[test]
+fn output_cannot_reference_another_tasks_candidate() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let project: Uuid = admin
+        .query_one(
+            "SELECT project_id FROM coord.tasks WHERE tenant_id = $1 AND task_id = $2",
+            &[&world.tenant, &world.task],
+        )
+        .expect("project")
+        .get(0);
+    let other_task = Uuid::now_v7();
+    admin
+        .execute(
+            "INSERT INTO coord.tasks(tenant_id,task_id,title,project_id) VALUES ($1,$2,'other',$3)",
+            &[&world.tenant, &other_task, &project],
+        )
+        .expect("other task");
+    let other = World {
+        tenant: world.tenant,
+        task: other_task,
+        run: Uuid::now_v7(),
+        evidence: world.evidence,
+    };
+    let revision = write_plan(&mut admin, &other);
+    let foreign_candidate = write_candidate(&mut admin, &other, revision);
+    let err = admin
+        .execute(
+            "INSERT INTO coord.outputs(tenant_id,task_id,candidate_id,task_run_id,head_sha) \
+             VALUES ($1,$2,$3,$4,$5)",
+            &[
+                &world.tenant,
+                &world.task,
+                &foreign_candidate,
+                &world.run,
+                &HEAD,
+            ],
+        )
+        .expect_err("cross-task candidate");
+    assert_eq!(sqlstate(&err), Some(&SqlState::FOREIGN_KEY_VIOLATION));
+    admin
+        .execute(
+            "INSERT INTO coord.outputs(tenant_id,task_id,candidate_id,task_run_id,head_sha) \
+             VALUES ($1,$2,NULL,$3,$4)",
+            &[&world.tenant, &world.task, &world.run, &HEAD],
+        )
+        .expect("null candidate output");
 }
 
 #[test]

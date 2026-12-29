@@ -8188,7 +8188,7 @@ grants (runtime roles):
 - role_migration_owner: UPDATE
 
 foreign keys (outgoing):
-- fk: tenant_id, candidate_id -> coord.candidates (NULL)
+- fk: tenant_id, candidate_id, task_id -> coord.candidates (NULL)
 - fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:

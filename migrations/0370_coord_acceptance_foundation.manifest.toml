@@ -61,6 +61,12 @@ SELECT to_regclass('coord.task_plan_revisions') IS NOT NULL
                AND pg_get_constraintdef(oid) NOT LIKE '%WAIVED%')
    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.run_acceptances'::regclass
                AND conname = 'run_acceptances_candidate_fkey' AND contype = 'f' AND convalidated)
+   AND EXISTS (SELECT FROM pg_constraint
+                WHERE conrelid = 'coord.outputs'::regclass
+                  AND conname = 'outputs_candidate_fkey'
+                  AND contype = 'f' AND convalidated
+                  AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (tenant_id, candidate_id, task_id)%'
+                  AND pg_get_constraintdef(oid) LIKE '%REFERENCES coord.candidates(tenant_id, candidate_id, task_id)%')
    AND NOT EXISTS (SELECT FROM pg_constraint
                     WHERE conrelid = 'private.run_acceptances'::regclass
                       AND confrelid = 'ops.jobs'::regclass)
