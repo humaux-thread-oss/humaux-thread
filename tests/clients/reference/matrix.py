@@ -189,7 +189,7 @@ def v2_inventory(manifest, lock, baseline):
             "gateway": "declared_only" if key in declared_only else "wired",
         }
     assert manifest["contract_version"] == "2" and len(tools) == 9 and len(inventory) == 55, "v2 9/55"
-    assert declared_only <= inventory.keys() and len(declared_only) == 23, "v2 wired 32 / declared-only 23"
+    assert declared_only <= inventory.keys() and len(declared_only) == 22, "v2 wired 33 / declared-only 22"
     return inventory
 
 

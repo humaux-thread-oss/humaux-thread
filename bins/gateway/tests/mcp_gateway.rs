@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal] w=[control.entitlement_grants, control.entitlement_snapshots, control.quota_leases, control.recovered_usage_keys, control.plans, control.plan_versions, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.tasks, private.artifacts, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.memory_applicability, private.observations, private.processing_runs, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -32500,5 +32500,461 @@ fn assert_dual_gateway_get_accounting(
     assert_eq!((holds, journal, legacy), (1, 1, 0));
     println!(
         "dual gateway ledger: winner={winner} window=({limit},{reserved_units},{consumed_units}) lease={lease:?} holds={holds} journal={journal} legacy={legacy} audits={audits:?}"
+    );
+}
+
+#[derive(Clone, Copy)]
+struct SearchDoc {
+    artifact: Uuid,
+    document: Uuid,
+    version: Uuid,
+    extraction: Uuid,
+}
+
+#[derive(Clone, Copy)]
+struct SearchActor {
+    tenant: Uuid,
+    user: Uuid,
+    workspace: Uuid,
+    domain: Uuid,
+}
+
+struct SearchSeed<'a> {
+    title: &'a str,
+    body: &'a str,
+    visibility: &'a str,
+    published: bool,
+}
+
+fn seed_search_document(
+    handle: &mut Handle,
+    actor: SearchActor,
+    seed: SearchSeed<'_>,
+) -> SearchDoc {
+    let document = Uuid::new_v4();
+    let hash = Sha256::digest(seed.body.as_bytes()).to_vec();
+    let (visibility_user, visibility_workspace) = match seed.visibility {
+        "USER_PRIVATE" => (Some(actor.user), None),
+        "WORKSPACE_SHARED" => (None, Some(actor.workspace)),
+        "TENANT_SHARED" => (None, None),
+        other => panic!("unknown visibility {other}"),
+    };
+    // dep: PostgreSQL(owner) — seed one published or unpublished document for artifact.search.
+    let mut txn = handle.admin.transaction().expect("search document seed");
+    txn.execute(
+        "INSERT INTO private.subjects (tenant_id, subject_id, kind, display_name)
+         VALUES ($1,$2,'DOCUMENT','DOCUMENT')",
+        &[&actor.tenant, &document],
+    )
+    .expect("document subject");
+    let artifact: Uuid = txn
+        .query_one(
+            "INSERT INTO private.evidence_objects
+                (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+                 visibility_class, visibility_user_id, visibility_workspace_id, reasoning_domain_id)
+             VALUES ($1,'ARTIFACT',$2,'PRIVATE','UploadedArtifact',$3,$4,$5,$6)
+             RETURNING evidence_id",
+            &[
+                &actor.tenant,
+                &hash,
+                &seed.visibility,
+                &visibility_user,
+                &visibility_workspace,
+                &actor.domain,
+            ],
+        )
+        .expect("artifact evidence")
+        .get(0);
+    txn.execute(
+        "INSERT INTO private.artifacts (artifact_id, artifact_kind) VALUES ($1,'TEXT')",
+        &[&artifact],
+    )
+    .expect("artifact row");
+    let version: Uuid = txn
+        .query_one(
+            "INSERT INTO private.document_versions (tenant_id, document_id, receipt_evidence_id, title)
+             VALUES ($1,$2,$3,$4) RETURNING version_id",
+            &[&actor.tenant, &document, &artifact, &seed.title],
+        )
+        .expect("document version")
+        .get(0);
+    txn.execute(
+        "INSERT INTO private.document_receipts
+            (tenant_id, evidence_id, ingest_channel, received_payload_kind,
+             original_bytes_verified, coverage, attribution_mode)
+         VALUES ($1,$2,'UPLOAD_API','ORIGINAL_BYTES',true,'FULL','WHOLE')",
+        &[&actor.tenant, &artifact],
+    )
+    .expect("document receipt");
+    let extraction: Uuid = txn
+        .query_one(
+            "WITH run AS (
+               INSERT INTO private.processing_runs
+                 (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                  model_revision, prompt_version, prompt_hash, parser_version, evidence_payload_sha256,
+                  source_hash, context_snapshot_seq)
+               VALUES ($1,$2,'parse','1','synthetic','fixture','1','1','fixture','1',ARRAY[$3::bytea],sha256($3),0)
+               RETURNING processing_run_id
+             ), observation AS (
+               INSERT INTO private.observations (tenant_id,evidence_id,processing_run_id,processor,model,content)
+               SELECT $1,$2,processing_run_id,'parse','fixture','{}' FROM run
+               RETURNING observation_id
+             )
+             INSERT INTO private.document_extractions
+               (tenant_id, receipt_evidence_id, observation_id, processor, processor_version, config_sha256, published)
+             SELECT $1,$2,observation_id,'parse','1',sha256(''::bytea),$4 FROM observation
+             RETURNING extraction_id",
+            &[&actor.tenant, &artifact, &hash, &seed.published],
+        )
+        .expect("document extraction")
+        .get(0);
+    txn.execute(
+        "INSERT INTO private.document_nodes (tenant_id, extraction_id, ordinal, body)
+         VALUES ($1,$2,0,$3)",
+        &[&actor.tenant, &extraction, &seed.body],
+    )
+    .expect("document node");
+    txn.commit().expect("search document commit");
+    SearchDoc {
+        artifact,
+        document,
+        version,
+        extraction,
+    }
+}
+
+fn seed_foreign_search_tenant(handle: &mut Handle) -> (Uuid, Uuid, Uuid, Uuid) {
+    let tenant = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    // dep: PostgreSQL(owner) — seed a second tenant whose published document must stay hidden.
+    let mut txn = handle.admin.transaction().expect("foreign tenant seed");
+    txn.execute(
+        "INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1,$2,'ACTIVE')",
+        &[&tenant, &format!("search-foreign-{tenant}")],
+    )
+    .expect("foreign tenant");
+    txn.execute(
+        "INSERT INTO control.users (user_id, state) VALUES ($1,'ACTIVE')",
+        &[&user],
+    )
+    .expect("foreign user");
+    txn.execute(
+        "INSERT INTO control.memberships (tenant_id,user_id,role,state) VALUES ($1,$2,'OWNER','ACTIVE')",
+        &[&tenant, &user],
+    )
+    .expect("foreign membership");
+    txn.execute(
+        "INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'foreign')",
+        &[&tenant, &workspace],
+    )
+    .expect("foreign workspace");
+    txn.execute(
+        "INSERT INTO control.workspace_memberships (tenant_id,workspace_id,user_id,role,state)
+         VALUES ($1,$2,$3,'OWNER','ACTIVE')",
+        &[&tenant, &workspace, &user],
+    )
+    .expect("foreign workspace membership");
+    let domain: Uuid = txn
+        .query_one(
+            "INSERT INTO control.private_reasoning_domains (tenant_id, name)
+             VALUES ($1,'foreign') RETURNING reasoning_domain_id",
+            &[&tenant],
+        )
+        .expect("foreign reasoning domain")
+        .get(0);
+    txn.commit().expect("foreign tenant commit");
+    (tenant, user, workspace, domain)
+}
+
+fn artifact_search_credential(
+    handle: &mut Handle,
+    scopes: SyntheticCredentialScopes,
+) -> SyntheticServiceCredential {
+    let prefix = format!("src{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", "s".repeat(32));
+    let credential = handle.seed_synthetic_service_credential_and_window(
+        scopes,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        32,
+    );
+    handle
+        .admin
+        .execute(
+            "UPDATE control.api_keys SET scopes=ARRAY['artifact:manage'] WHERE api_key_id=$1",
+            &[&credential.api_key_id],
+        )
+        .expect("artifact manage scope");
+    credential
+}
+
+fn assert_search_error(status: u16, response: &Value, codes: &[&str]) {
+    let code = response["error"]["data"]["code"]
+        .as_str()
+        .or_else(|| response["result"]["structuredContent"]["code"].as_str())
+        .unwrap_or("");
+    assert!(
+        codes.contains(&code),
+        "expected one of {codes:?} at HTTP {status}: {response}"
+    );
+    assert!(
+        response["result"]["structuredContent"]["hits"].is_null(),
+        "rejected search must not return hits: {response}"
+    );
+}
+
+fn cleanup_search_tenant(handle: &mut Handle, tenant: Uuid) {
+    // dep: PostgreSQL(owner) — drop search seed rows before the shared fixture deletes evidence.
+    for sql in [
+        "DELETE FROM private.document_nodes WHERE tenant_id=$1",
+        "DELETE FROM private.document_extractions WHERE tenant_id=$1",
+        "DELETE FROM private.document_receipts WHERE tenant_id=$1",
+        "DELETE FROM private.document_versions WHERE tenant_id=$1",
+        "DELETE FROM private.artifacts WHERE artifact_id IN
+         (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
+        "DELETE FROM private.observations WHERE tenant_id=$1",
+        "DELETE FROM private.processing_runs WHERE tenant_id=$1",
+        "DELETE FROM private.upload_sessions WHERE tenant_id=$1",
+        "DELETE FROM private.evidence_objects WHERE tenant_id=$1",
+        "DELETE FROM private.subjects WHERE tenant_id=$1 AND kind='DOCUMENT'",
+    ] {
+        handle
+            .admin
+            .execute(sql, &[&tenant])
+            .expect("search tenant cleanup");
+    }
+}
+
+fn cleanup_foreign_search_tenant(handle: &mut Handle, tenant: Uuid, user: Uuid) {
+    cleanup_search_tenant(handle, tenant);
+    for sql in [
+        "DELETE FROM control.workspace_memberships WHERE tenant_id=$1",
+        "DELETE FROM control.workspaces WHERE tenant_id=$1",
+        "DELETE FROM control.memberships WHERE tenant_id=$1",
+        "DELETE FROM control.private_reasoning_domains WHERE tenant_id=$1",
+        "DELETE FROM control.tenants WHERE tenant_id=$1",
+    ] {
+        handle
+            .admin
+            .execute(sql, &[&tenant])
+            .expect("foreign tenant cleanup");
+    }
+    handle
+        .admin
+        .execute("DELETE FROM control.users WHERE user_id=$1", &[&user])
+        .expect("foreign user cleanup");
+}
+
+fn seed_search_fixture(handle: &mut Handle) -> (SearchDoc, SearchDoc, Uuid, Uuid, Uuid) {
+    let actor = SearchActor {
+        tenant: handle.tenant_id,
+        user: handle.user_id,
+        workspace: handle.workspace_id,
+        domain: handle.reasoning_domain_id,
+    };
+    let visible = seed_search_document(
+        handle,
+        actor,
+        SearchSeed {
+            title: "visible title",
+            body: "shared-token published body",
+            visibility: "WORKSPACE_SHARED",
+            published: true,
+        },
+    );
+    seed_search_document(
+        handle,
+        actor,
+        SearchSeed {
+            title: "draft title",
+            body: "shared-token unpublished-receipt",
+            visibility: "WORKSPACE_SHARED",
+            published: false,
+        },
+    );
+    let (tenant, user, workspace, domain) = seed_foreign_search_tenant(handle);
+    let foreign = seed_search_document(
+        handle,
+        SearchActor {
+            tenant,
+            user,
+            workspace,
+            domain,
+        },
+        SearchSeed {
+            title: "foreign title",
+            body: "shared-token other-tenant",
+            visibility: "TENANT_SHARED",
+            published: true,
+        },
+    );
+    let session: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO private.upload_sessions
+                (tenant_id, owner_user_id, received_at, deadline_at, review_window, nonce,
+                 visibility_class, visibility_workspace_id)
+             VALUES ($1,$2,statement_timestamp(), statement_timestamp() + interval '24 hours',
+                     false, gen_random_uuid(), 'USER_PRIVATE', NULL)
+             RETURNING session_id",
+            &[&actor.tenant, &actor.user],
+        )
+        .expect("quarantine session")
+        .get(0);
+    (visible, foreign, session, tenant, user)
+}
+
+async fn assert_authorized_search_hit(
+    address: SocketAddr,
+    bearer: &str,
+    visible: SearchDoc,
+    foreign: SearchDoc,
+    session: Uuid,
+) {
+    let (status, hit) = tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({"action":"search","query":"shared-token","limit":10}),
+    )
+    .await;
+    assert_eq!(status, 200, "{hit}");
+    let value = assert_tool_response(&hit, ToolName::Artifact);
+    let hits = value["hits"].as_array().expect("hits");
+    assert_eq!(hits.len(), 1, "{value}");
+    assert_eq!(hits[0]["artifact_id"], json!(visible.artifact));
+    assert_eq!(hits[0]["document_id"], json!(visible.document));
+    assert_eq!(hits[0]["version_id"], json!(visible.version));
+    assert_eq!(hits[0]["extraction_id"], json!(visible.extraction));
+    assert_eq!(hits[0]["title"], "visible title");
+    let keys: BTreeSet<_> = hits[0]
+        .as_object()
+        .expect("hit object")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "artifact_id".to_owned(),
+            "document_id".to_owned(),
+            "extraction_id".to_owned(),
+            "title".to_owned(),
+            "version_id".to_owned(),
+        ])
+    );
+    assert_ne!(hits[0]["artifact_id"], json!(foreign.artifact));
+    assert_ne!(hits[0]["artifact_id"], json!(session));
+
+    let (status, empty) = tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({"action":"search","query":"no-such-token"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{empty}");
+    assert_eq!(
+        assert_tool_response(&empty, ToolName::Artifact),
+        &json!({"hits":[]})
+    );
+}
+
+async fn assert_search_refusals(address: SocketAddr, bearer: &str, denied_bearer: &str) {
+    let (status, unauth) = raw_request(
+        address,
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "artifact"),
+        ],
+        &rpc(
+            2,
+            "tools/call",
+            call_params(
+                "artifact",
+                json!({"action":"search","query":"shared-token"}),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 401, "{unauth}");
+    assert_search_error(status, &unauth, &["UNAUTHORIZED"]);
+
+    let (status, scoped) = tool_call(
+        address,
+        "artifact",
+        denied_bearer,
+        json!({"action":"search","query":"shared-token"}),
+    )
+    .await;
+    assert_search_error(status, &scoped, &["FORBIDDEN"]);
+
+    let (status, foreign_ws) = tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({
+            "action":"search",
+            "query":"shared-token",
+            "workspace_id": Uuid::now_v7()
+        }),
+    )
+    .await;
+    assert_search_error(status, &foreign_ws, &["FORBIDDEN"]);
+
+    for arguments in [
+        json!({"action":"search","query":""}),
+        json!({"action":"search","query":"shared-token","limit":0}),
+        json!({"action":"search","query":"shared-token","limit":101}),
+    ] {
+        let (status, refused) = tool_call(address, "artifact", bearer, arguments).await;
+        assert_search_error(status, &refused, &["INVALID_INPUT"]);
+    }
+}
+
+#[test]
+fn native_mcp_artifact_search_returns_only_authorized_published_hits() {
+    run_db_fixture::<Fixture, _>(
+        "native_mcp_artifact_search_returns_only_authorized_published_hits",
+        |mut handle| {
+            let (visible, foreign, session, foreign_tenant, foreign_user) =
+                seed_search_fixture(&mut handle);
+            let credential =
+                artifact_search_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+            let denied_prefix = format!("ns{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let denied_wire = format!("{denied_prefix}.{}", "n".repeat(32));
+            let denied = handle.seed_synthetic_service_credential(
+                SyntheticCredentialScopes::ContextRead,
+                &denied_prefix,
+                &denied_wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &denied_wire),
+            );
+            let runtime = handle
+                .rt
+                .handle()
+                .clone()
+                .block_on(handle.fresh_runtime())
+                .expect("fresh checked gateway pool");
+            let app = application(&handle, runtime);
+            let tenant_id = handle.tenant_id;
+            handle.rt.block_on(async {
+                let (address, server) = start(app).await;
+                assert_authorized_search_hit(
+                    address,
+                    &credential.bearer,
+                    visible,
+                    foreign,
+                    session,
+                )
+                .await;
+                assert_search_refusals(address, &credential.bearer, &denied.bearer).await;
+                server.abort();
+            });
+            cleanup_search_tenant(&mut handle, tenant_id);
+            cleanup_foreign_search_tenant(&mut handle, foreign_tenant, foreign_user);
+        },
     );
 }
