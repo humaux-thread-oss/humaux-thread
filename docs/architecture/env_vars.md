@@ -6701,6 +6701,7 @@ processes:
 modules:
 - `adapters::consolidate_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::postgres`
 - `adapters::stream_repo`
 - `adapters::tests::artifact_intake`
