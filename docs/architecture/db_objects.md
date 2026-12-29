@@ -4329,6 +4329,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::remember`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_authorization`
@@ -4337,6 +4338,7 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -7088,6 +7090,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -7500,6 +7503,7 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::email_outbox`
 - (no process): `adapters::tests::evidence_sources`
@@ -7714,6 +7718,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -7813,6 +7818,73 @@ executed by:
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
+
+### `coord.candidate_members`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, candidate_id -> coord.candidates (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
+
+### `coord.candidates`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE(members_digest,sealed_at)
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, plan_revision_id, task_id -> coord.task_plan_revisions (NOT NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
 
 ### `coord.canvas_elements`
 - kind: table
@@ -7989,6 +8061,38 @@ written by:
 
 executed by:
 
+### `coord.guard_candidate_member_write`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `coord.guard_candidate_write`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `coord.handoffs`
 - kind: table
 - owner: role_migration_owner
@@ -8110,6 +8214,55 @@ written by:
 
 executed by:
 
+### `coord.outputs`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, candidate_id, task_id -> coord.candidates (NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
+
+### `coord.reject_acceptance_mutation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `coord.revoke_moved_task_customer_binding`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -8132,6 +8285,38 @@ executed by:
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
+
+### `coord.run_inputs`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
 
 ### `coord.startup_read_slots`
 - kind: table
@@ -8211,6 +8396,38 @@ written by:
 
 executed by:
 
+### `coord.task_plan_revisions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
+
 ### `coord.task_runs`
 - kind: table
 - owner: role_migration_owner
@@ -8263,6 +8480,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
@@ -8345,6 +8563,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
@@ -12037,6 +12256,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
@@ -12717,6 +12937,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
@@ -13373,6 +13594,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13412,6 +13634,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13443,6 +13666,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -13527,6 +13751,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -14194,6 +14419,7 @@ read by:
 written by:
 - (no process): `adapters::tests::a2_point_identity`
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::auth_scope_rls`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::continuity_publish`
@@ -14202,6 +14428,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
@@ -14572,6 +14799,22 @@ written by:
 executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.guard_run_acceptance_insert`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `private.identity_note_body_sha256`
 - kind: function
@@ -16329,6 +16572,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `gateway::tests::recall_provenance`
@@ -16380,6 +16624,7 @@ read by:
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 
 written by:
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
@@ -17321,6 +17566,41 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.run_acceptances`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, candidate_id, task_id -> coord.candidates (NOT NULL)
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_acceptance_ddl`
+
+executed by:
+
 ### `private.set_cross_business_pair_policy`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -17604,6 +17884,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -17786,6 +18067,7 @@ executed by:
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::subject_registry_rls`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::document_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.worktree_overlays`
