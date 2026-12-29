@@ -1,0 +1,94 @@
+migration_id = "0370_coord_acceptance_foundation"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('coord.tasks') IS NOT NULL
+   AND to_regclass('coord.task_runs') IS NOT NULL
+   AND to_regclass('ops.jobs') IS NOT NULL
+   AND to_regclass('private.evidence_objects') IS NOT NULL
+   AND to_regclass('coord.task_plan_revisions') IS NULL
+   AND to_regclass('coord.candidates') IS NULL
+   AND to_regclass('coord.candidate_members') IS NULL
+   AND to_regclass('coord.outputs') IS NULL
+   AND to_regclass('coord.run_inputs') IS NULL
+   AND to_regclass('private.run_acceptances') IS NULL
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'coord.tasks'::regclass
+               AND conname = 'tasks_tenant_task_key' AND contype = 'u')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.evidence_objects'::regclass
+               AND conname = 'evidence_objects_tenant_id_unique' AND contype = 'u')
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT to_regclass('coord.task_plan_revisions') IS NOT NULL
+   AND to_regclass('coord.candidates') IS NOT NULL
+   AND to_regclass('coord.candidate_members') IS NOT NULL
+   AND to_regclass('coord.outputs') IS NOT NULL
+   AND to_regclass('coord.run_inputs') IS NOT NULL
+   AND to_regclass('private.run_acceptances') IS NOT NULL
+   AND NOT EXISTS (SELECT FROM coord.task_plan_revisions)
+   AND NOT EXISTS (SELECT FROM coord.candidates)
+   AND NOT EXISTS (SELECT FROM coord.candidate_members)
+   AND NOT EXISTS (SELECT FROM coord.outputs)
+   AND NOT EXISTS (SELECT FROM coord.run_inputs)
+   AND NOT EXISTS (SELECT FROM private.run_acceptances)
+   AND (SELECT bool_and(relrowsecurity AND relforcerowsecurity AND relowner = 'role_migration_owner'::regrole)
+          FROM pg_class
+         WHERE oid IN (
+           'coord.task_plan_revisions'::regclass,
+           'coord.candidates'::regclass,
+           'coord.candidate_members'::regclass,
+           'coord.outputs'::regclass,
+           'coord.run_inputs'::regclass,
+           'private.run_acceptances'::regclass
+         ))
+   AND (SELECT count(*) FROM pg_policy
+         WHERE polname = 'tenant_isolation'
+           AND polrelid IN (
+             'coord.task_plan_revisions'::regclass,
+             'coord.candidates'::regclass,
+             'coord.candidate_members'::regclass,
+             'coord.outputs'::regclass,
+             'coord.run_inputs'::regclass,
+             'private.run_acceptances'::regclass
+           )) = 6
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'coord.candidate_members'::regclass
+               AND conname = 'candidate_members_role_check' AND contype = 'c' AND convalidated)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.run_acceptances'::regclass
+               AND conname = 'run_acceptances_gate_kind_check' AND contype = 'c' AND convalidated)
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.run_acceptances'::regclass
+               AND conname = 'run_acceptances_result_check' AND contype = 'c' AND convalidated
+               AND pg_get_constraintdef(oid) NOT LIKE '%WAIVED%')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.run_acceptances'::regclass
+               AND conname = 'run_acceptances_candidate_fkey' AND contype = 'f' AND convalidated)
+   AND NOT EXISTS (SELECT FROM pg_constraint
+                    WHERE conrelid = 'private.run_acceptances'::regclass
+                      AND confrelid = 'ops.jobs'::regclass)
+   AND NOT EXISTS (SELECT FROM pg_constraint
+                    WHERE conrelid IN (
+                      'coord.candidate_members'::regclass,
+                      'coord.outputs'::regclass,
+                      'coord.run_inputs'::regclass,
+                      'private.run_acceptances'::regclass
+                    ) AND confrelid = 'coord.task_runs'::regclass)
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'coord.candidate_members'::regclass
+               AND tgname = 'candidate_members_guard' AND NOT tgisinternal)
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'private.run_acceptances'::regclass
+               AND tgname = 'run_acceptances_immutable' AND NOT tgisinternal)
+   AND has_table_privilege('role_gateway', 'coord.task_plan_revisions', 'SELECT')
+   AND has_table_privilege('role_gateway', 'coord.task_plan_revisions', 'INSERT')
+   AND NOT has_table_privilege('role_gateway', 'coord.task_plan_revisions', 'UPDATE')
+   AND NOT has_table_privilege('role_gateway', 'private.run_acceptances', 'UPDATE')
+   AND NOT has_table_privilege('role_gateway', 'private.run_acceptances', 'DELETE')
+   AND NOT has_table_privilege('role_gateway', 'coord.candidate_members', 'UPDATE')
+   AND NOT has_table_privilege('role_gateway', 'coord.candidate_members', 'DELETE')
+   AND has_table_privilege('role_gateway', 'coord.candidates', 'SELECT')
+   AND has_table_privilege('role_gateway', 'coord.candidates', 'INSERT')
+   AND has_column_privilege('role_gateway', 'coord.candidates', 'sealed_at', 'UPDATE')
+   AND has_column_privilege('role_gateway', 'coord.candidates', 'members_digest', 'UPDATE')
+   AND NOT has_column_privilege('role_gateway', 'coord.candidates', 'head_sha', 'UPDATE')
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Apply before the acceptance writer. Keep the new tables on binary rollback. Correct a constraint, grant or trigger in a forward migration. Do not restore gateway UPDATE or DELETE on sealed members or private.run_acceptances."
+backup_restore_requirement = "Use the §46.1 pre-migration restore point. The new tables start empty. Acceptance rows are KNOWLEDGE proof and must survive restore with their candidate and plan revision."
