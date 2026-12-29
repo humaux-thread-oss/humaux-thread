@@ -19,7 +19,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
-STABLE = "+1.100.0"
+STABLE = "+1.101.0"
 BASELINE = {
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],

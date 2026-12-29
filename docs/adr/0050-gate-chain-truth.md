@@ -405,6 +405,23 @@ The release builder still selects the original digest for commits pinned to 1.99
 Compatibility probe: [CI run 44758577035](https://github.com/humaux-Thread/humaux-thread/actions/runs/44758577035)
 on `bf703d86fdac27bdfde31bb0d14daf9f39e64ffa`, based on `805d0f6268a70798a850af6bb379efcd49f40d78`.
 
+## Amendment (owner decision, 2026-12-28) — D-G pin moves to 1.101.0
+
+The owner directed the repository to update its Rust version to the latest stable release. The Rust
+release team published 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`) on 2026-12-24, adding
+configurable default compilation profiles in Cargo (`build.profile` / `install.profile`),
+per-function optimization attributes (`#[optimize(size|speed|none)]`), and Cargo `trim-paths`
+(RFC 3127). Sources verified 2026-12-28:
+[Rust 1.101.0 announcement](https://blog.rust-lang.org/2026/12/24/Rust-1.101.0/) and
+[stable release manifest](https://static.rust-lang.org/dist/channel-rust-stable.toml).
+
+The workspace declares Rust 1.101 with Edition 2024. The exact toolchain, CI workflows, host-e2e
+artifact builder, and H2 stable observer pin 1.101.0, and the Debian 13 Rust image uses the
+multi-architecture index digest
+`rust:1.101.0-slim-trixie@sha256:dd77d35fe86fff5409f650e7af7a216f5d9aa7b13ce1f28d2c964335b6aacb4c`.
+The release matrix and builder retain the original 1.99.0 and 1.100.0 digests for historical
+commits.
+
 ## Consequences and limits
 
 - gate-truth sees **whole-binary** skips only. A binary where some tests skip and others do real

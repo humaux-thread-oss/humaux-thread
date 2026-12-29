@@ -972,7 +972,7 @@ jobs:
       - name: Install the shadow compiler and stable observer toolchain
         run: |
           rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev
-          rustup toolchain install 1.100.0 --profile minimal -c clippy -c rustfmt
+          rustup toolchain install 1.101.0 --profile minimal -c clippy -c rustfmt
           if ! command -v ld.lld >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq lld
