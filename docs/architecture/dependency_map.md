@@ -397,6 +397,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -1743,6 +1744,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -1890,6 +1892,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -2425,6 +2428,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -3538,6 +3542,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -5018,6 +5023,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -5525,6 +5531,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -6013,6 +6020,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -8268,9 +8276,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
+- process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
 - process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
 - (no process): `adapters::tests::operation_receipts`
@@ -8364,6 +8380,7 @@ executed by:
 
 ### `control.partition_registry`
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -8825,6 +8842,14 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.reasoning_capability_probes`
+read by:
+- (no process): `adapters::tests::artifact_intake`
+
+written by:
+
+executed by:
 
 ### `control.reasoning_credential_accounts`
 read by:

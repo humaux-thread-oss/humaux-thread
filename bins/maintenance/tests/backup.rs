@@ -1204,11 +1204,12 @@ fn filler_bytes(now: i64, free: i64) -> i64 {
 
 /// Fills the repository filesystem with a test-owned file outside `repo/` down to `free` bytes plus
 /// [`FILLER_HEADROOM`] that a concurrent repository write may take before the allocation lands.
-fn fill_to(source: &Source, free: i64) {
+fn fill_to(source: &Source, free: i64, after_df: impl FnOnce(i64)) {
     let now = kib(
         source,
         "df -Pk /var/lib/pgbackrest | tail -1 | awk '{print $4}'",
     );
+    after_df(now);
     let filler = filler_bytes(now, free);
     assert!(
         filler > 0,
@@ -1225,6 +1226,46 @@ fn flake_273_filler_keeps_headroom_for_a_concurrent_repository_write() {
     assert_eq!(filler_bytes(96 << 20, 4 << 20), (96 - 4 - 8) << 20);
     // The T-J8 256 MiB tmpfs: still exactly the observed difference minus the fixed headroom.
     assert_eq!(filler_bytes(256 << 20, 32 << 20), (256 - 32 - 8) << 20);
+}
+
+/// #7 F5: bypassing the headroom at the call site makes the actual filler 8 MiB too large.
+#[test]
+fn flake_273_fill_to_reserves_headroom_after_df() {
+    let Some(source) = Source::start(
+        "flake_273_fill_to_reserves_headroom_after_df",
+        "f5",
+        &tmpfs_layout(
+            32 << 20,
+            "      PGBACKREST_COMPRESS_TYPE: none\n",
+            false,
+            false,
+        ),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        source.sh("df -PkT /var/lib/pgbackrest | awk 'NR == 2 {print $2, $3, $7}'"),
+        "tmpfs 32768 /var/lib/pgbackrest"
+    );
+    source.own_repo_mount();
+    let free = 16 << 20;
+    let mut observed = 0;
+    fill_to(&source, free, |now| {
+        assert!((25 << 20..=32 << 20).contains(&now));
+        observed = now;
+        source.sh(
+            "cd /var/lib/pgbackrest && test ! -e filler && dd if=/dev/zero of=growth bs=1M count=1",
+        );
+        assert_eq!(
+            source.sh("stat -c %s /var/lib/pgbackrest/growth"),
+            "1048576"
+        );
+    });
+    let bytes = source.sh("stat -c %s /var/lib/pgbackrest/filler");
+    assert_eq!(
+        bytes.parse::<i64>().expect("filler bytes"),
+        observed - free - (8 << 20)
+    );
 }
 
 /// T-J8 (10.11 I): PGDATA on its volume, the repository on a 256 MiB tmpfs, a database of >= 64 MiB seeded with
@@ -1261,7 +1302,8 @@ fn a_backup_that_would_break_the_budget_is_refused_before_writing() {
     assert!(estimate >= 64 << 20, "database >= 64 MiB: {estimate}");
     // `fill_to` leaves `FILLER_HEADROOM` unallocated, so ask that much below the 8 MiB safety margin this test
     // wants between the estimate and the floor.
-    fill_to(&source, estimate + MIN_FREE - (8 << 20) - FILLER_HEADROOM);
+    let free = estimate + MIN_FREE - (8 << 20) - FILLER_HEADROOM;
+    fill_to(&source, free, |_| {});
     let repo_before = source.sh("du -sk /var/lib/pgbackrest/repo | cut -f1");
     let started = source.psql("select pg_postmaster_start_time()");
 
@@ -1368,7 +1410,7 @@ fn a_full_repo_filesystem_stops_archiving_not_postgres() {
         source.env_value("HUMAUX_PG_PORT")
     );
     source.stanza_create();
-    fill_to(&source, 4 << 20);
+    fill_to(&source, 4 << 20, |_| {});
     let started = source.psql("select pg_postmaster_start_time()");
     let mut max_wal = 0_i64;
     let mut round = |n: u32| {

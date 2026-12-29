@@ -1,18 +1,18 @@
 //! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe, upgrade and authorized search contracts.
 //! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
-//!   services=[PostgreSQL(owner) r=[ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
+//!   services=[PostgreSQL(owner) r=[control.reasoning_capability_probes, ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
 //!   w=[control.api_keys, control.memberships, control.private_reasoning_domains,
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.artifacts,
 //!   private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions,
 //!   private.evidence_objects, private.observations, private.processing_runs, private.subjects, private.upload_sessions],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_read, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_read, application::document_upload, domain::error, domain::identity, domain::ids, domain::lifecycle_types, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [session contracts use disposable PostgreSQL fixtures; search returns only authorized published hits]
 //! Spec: C-6, G-M17-7; ADR-0115, ADR-0116, ADR-0120; M17-4b, M17-6, M17-SEARCH-1, #312
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
 use humaux_application::{
@@ -20,6 +20,8 @@ use humaux_application::{
     document_upload::{CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia},
 };
 use humaux_domain::{
+    ReasoningProbeLevel, ReasoningProbeModality, ReasoningProbeResult, UploadSessionMediaKind,
+    UploadSessionState, UploadSessionVisibilityClass,
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
@@ -28,6 +30,94 @@ use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+fn deployed_closed_set(client: &mut Client, table: &str, column: &str, expected: &[&str]) {
+    let defs: Vec<String> = client
+        .query(
+            "SELECT pg_get_constraintdef(c.oid)
+             FROM pg_constraint c
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+             WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2",
+            &[&table, &column],
+        )
+        .unwrap_or_else(|error| panic!("CHECK {table}.{column}: {error}"))
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    let expected: BTreeSet<_> = expected.iter().copied().collect();
+    let matched = defs.iter().any(|def| {
+        let literals: BTreeSet<_> = def.split('\'').skip(1).step_by(2).collect();
+        literals == expected
+    });
+    assert!(
+        matched,
+        "{table}.{column} deployed CHECK literals must equal {expected:?}; saw {defs:?}"
+    );
+}
+
+#[test]
+fn upload_sessions_closed_sets_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "upload_sessions_closed_sets_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — read the deployed upload_sessions CHECK catalog.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "state",
+        &UploadSessionState::ALL.map(UploadSessionState::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "media_kind",
+        &UploadSessionMediaKind::ALL.map(UploadSessionMediaKind::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "visibility_class",
+        &UploadSessionVisibilityClass::ALL.map(UploadSessionVisibilityClass::as_str),
+    );
+}
+
+#[test]
+fn reasoning_capability_probe_closed_sets_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "reasoning_capability_probe_closed_sets_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — read the deployed reasoning_capability_probes CHECK catalog.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "modality",
+        &ReasoningProbeModality::ALL.map(ReasoningProbeModality::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "level",
+        &ReasoningProbeLevel::ALL.map(ReasoningProbeLevel::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "result",
+        &ReasoningProbeResult::ALL.map(ReasoningProbeResult::as_str),
+    );
+}
 
 #[test]
 fn g_m17_7_workspace_shared_screenshot_is_rejected() {
@@ -843,27 +933,26 @@ fn seed_search_quarantine(client: &mut Client, actor: &SearchActor) -> Uuid {
         .get(0)
 }
 
-fn search_gateway_pool(db: &throwaway_db::ThrowawayDb) -> RuntimeDbPool {
+fn search_gateway_pool(
+    runtime: &tokio::runtime::Runtime,
+    db: &throwaway_db::ThrowawayDb,
+) -> RuntimeDbPool {
     let owner = db.dsn();
     let gateway =
         humaux_testkit::role_login_dsn(&owner, "role_gateway", |name| std::env::var(name).ok())
             .unwrap_or_else(|missing| panic!("missing object: {missing}"));
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        // dep: PostgreSQL(role_gateway) — connect the production search adapter as role_gateway.
-        .block_on(RuntimeDbPool::connect(&gateway))
-        .unwrap()
+    // dep: PostgreSQL(role_gateway) — connect the production search adapter as role_gateway.
+    runtime.block_on(RuntimeDbPool::connect(&gateway)).unwrap()
 }
 
 fn search_documents(
+    runtime: &tokio::runtime::Runtime,
     pool: &RuntimeDbPool,
     scope: &AuthorizationScope,
     query: &str,
     limit: u32,
 ) -> Result<Vec<DocumentSearchHit>, ErrorCode> {
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(pool.search_documents(scope, query, limit))
+    runtime.block_on(pool.search_documents(scope, query, limit))
 }
 
 fn seed_hidden_neighbors(
@@ -977,16 +1066,17 @@ fn authorized_published_hits_are_bounded_and_stable() {
         "TENANT_SHARED",
         true,
     );
-    let pool = search_gateway_pool(&db);
-    let page = search_documents(&pool, &actor.scope, "alpha", 2).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let pool = search_gateway_pool(&runtime, &db);
+    let page = search_documents(&runtime, &pool, &actor.scope, "alpha", 2).unwrap();
     assert_eq!(page.len(), 2);
     assert_eq!(page[0].artifact_id, first.artifact);
     assert_eq!(page[0].document_id, first.document);
     assert_eq!(page[0].version_id, first.version);
     assert_eq!(page[0].extraction_id, first.extraction);
-    let again = search_documents(&pool, &actor.scope, "alpha", 2).unwrap();
+    let again = search_documents(&runtime, &pool, &actor.scope, "alpha", 2).unwrap();
     assert_eq!(page, again);
-    let all = search_documents(&pool, &actor.scope, "alpha", 100).unwrap();
+    let all = search_documents(&runtime, &pool, &actor.scope, "alpha", 100).unwrap();
     assert_eq!(all.len(), 3);
     assert_eq!(all[0].artifact_id, first.artifact);
     let rest: Vec<_> = all[1..].iter().map(|hit| hit.artifact_id).collect();
@@ -995,6 +1085,7 @@ fn authorized_published_hits_are_bounded_and_stable() {
         admit_document_search("alpha", Some(101)),
         Err(ErrorCode::InvalidInput)
     );
+    drop(pool);
 }
 
 #[test]
@@ -1015,19 +1106,20 @@ fn foreign_unpublished_and_quarantine_rows_stay_hidden() {
         true,
     );
     let (unpublished, other_tenant, session) = seed_hidden_neighbors(&mut client, &actor, &visible);
-    let pool = search_gateway_pool(&db);
-    let hits = search_documents(&pool, &actor.scope, "shared-token", 100).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let pool = search_gateway_pool(&runtime, &db);
+    let hits = search_documents(&runtime, &pool, &actor.scope, "shared-token", 100).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].artifact_id, visible.artifact);
     assert_ne!(hits[0].artifact_id, unpublished.artifact);
     assert_ne!(hits[0].artifact_id, session);
     assert!(
-        search_documents(&pool, &actor.scope, "unpublished-only", 10)
+        search_documents(&runtime, &pool, &actor.scope, "unpublished-only", 10)
             .unwrap()
             .is_empty()
     );
     assert!(
-        search_documents(&pool, &actor.scope, "unpublished-receipt", 10)
+        search_documents(&runtime, &pool, &actor.scope, "unpublished-receipt", 10)
             .unwrap()
             .is_empty()
     );
@@ -1038,17 +1130,18 @@ fn foreign_unpublished_and_quarantine_rows_stay_hidden() {
         BoundedSet::new([]).unwrap(),
     );
     assert_eq!(
-        search_documents(&pool, &empty, "shared-token", 10),
+        search_documents(&runtime, &pool, &empty, "shared-token", 10),
         Err(ErrorCode::Forbidden)
     );
     assert_eq!(
-        search_documents(&pool, &actor.scope, "", 10),
+        search_documents(&runtime, &pool, &actor.scope, "", 10),
         Err(ErrorCode::InvalidInput)
     );
     assert_eq!(
-        search_documents(&pool, &other_tenant.scope, "shared-token", 10)
+        search_documents(&runtime, &pool, &other_tenant.scope, "shared-token", 10)
             .unwrap()
             .len(),
         1
     );
+    drop(pool);
 }

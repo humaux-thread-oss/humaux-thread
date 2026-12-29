@@ -4,10 +4,10 @@
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]
 //!   x=[control.claim_quota_lease, control.finish_memory_get_slot, control.finish_memory_read_slot, control.hold_memory_get_slot, control.hold_memory_read_slot, control.lookup_memory_read_slot, control.read_memory_get_slot],
-//!   PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
+//!   PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.partition_registry, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
 //!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
-//!   domain::identity, domain::ids, domain::subject, humaux-testkit]
+//!   domain::identity, domain::ids, domain::lifecycle_types, domain::subject, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every runtime write uses a real role_gateway login; the owner connection only seeds and removes this
 //!   fixture's tenant rows; the request_guard witnesses are #[ignore] lane tests run by xtask serial-lane]
@@ -39,6 +39,7 @@ use humaux_adapters::{
     request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
 use humaux_application::read_quota::{ReadQuotaStore, ReadReservationRequest, ReservationLease};
+use humaux_domain::{PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState};
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     error::ErrorCode,
@@ -1251,6 +1252,74 @@ fn memory_get_deployed_state_check_matches_rust() {
             .collect();
         assert_eq!(database, rust, "{definition}");
     });
+}
+
+fn deployed_column_closed_set(client: &mut Client, table: &str, column: &str, expected: &[&str]) {
+    let defs: Vec<String> = client
+        .query(
+            "SELECT pg_get_constraintdef(c.oid)
+             FROM pg_constraint c
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+             WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2",
+            &[&table, &column],
+        )
+        .unwrap_or_else(|error| panic!("CHECK {table}.{column}: {error}"))
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    let expected: std::collections::BTreeSet<_> = expected.iter().copied().collect();
+    let matched = defs.iter().any(|def| {
+        let literals: std::collections::BTreeSet<_> = def.split('\'').skip(1).step_by(2).collect();
+        literals == expected
+    });
+    assert!(
+        matched,
+        "{table}.{column} deployed CHECK literals must equal {expected:?}; saw {defs:?}"
+    );
+}
+
+#[test]
+fn quota_lease_closed_sets_match_pg_catalog() {
+    run_db_fixture::<Fixture, _>("quota_lease_closed_sets_match_pg_catalog", |mut handle| {
+        deployed_column_closed_set(
+            &mut handle.admin,
+            "control.quota_leases",
+            "kind",
+            &QuotaLeaseKind::ALL.map(QuotaLeaseKind::as_str),
+        );
+        deployed_column_closed_set(
+            &mut handle.admin,
+            "control.quota_leases",
+            "state",
+            &QuotaLeaseState::ALL.map(QuotaLeaseState::as_str),
+        );
+    });
+}
+
+#[test]
+fn partition_registry_table_key_matches_pg_catalog() {
+    run_db_fixture::<Fixture, _>(
+        "partition_registry_table_key_matches_pg_catalog",
+        |mut handle| {
+            let definition: String = handle
+                .admin
+                .query_one(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                 WHERE conrelid = 'control.partition_registry'::regclass
+                   AND conname = 'partition_registry_table_key' AND convalidated",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            let database: std::collections::BTreeSet<_> =
+                definition.split('\'').skip(1).step_by(2).collect();
+            let rust = PartitionRegistryKey::ALL
+                .map(PartitionRegistryKey::as_str)
+                .into_iter()
+                .collect();
+            assert_eq!(database, rust, "{definition}");
+        },
+    );
 }
 
 #[test]

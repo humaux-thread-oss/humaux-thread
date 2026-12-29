@@ -3873,9 +3873,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
+- process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
 - process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
 - (no process): `adapters::tests::operation_receipts`
@@ -4053,6 +4061,7 @@ foreign keys (outgoing):
 - fk: drop_policy_id -> control.retention_policies (NULL)
 
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -5072,6 +5081,7 @@ foreign keys (outgoing):
 - fk: tenant_id, profile_id -> control.user_reasoning_profiles (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 
 written by:
 
