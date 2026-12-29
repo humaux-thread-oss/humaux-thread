@@ -1,13 +1,15 @@
 //! `gateway::tests::coordinate_task` — G-T04b-1..3 (M29 T04b): `coordinate.task_submit` / `task_claim` /
 //!   `task_heartbeat` / `task_complete` / `task_fail` through the real MCP surface against real PostgreSQL.
-//! Depends-on: crates=[axum, humaux-adapters, humaux-contracts, humaux-domain, humaux-protocol, humaux-testkit,
+//! Depends-on: crates=[axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-testkit,
 //!   serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.quota_windows, coord.canvas_elements, coord.canvases, coord.handoffs, coord.leases, coord.locks,
-//!   coord.task_runs, coord.tasks, coord.workspace_unfiled_projects]
-//!   w=[control.api_keys, control.workspace_memberships, coord.task_runs],
+//!   coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, private.continuity_facet_versions]
+//!   w=[control.api_keys, control.tenants, control.workspace_memberships,
+//!   control.workspaces, coord.handoffs, coord.task_runs, private.evidence_objects, private.memory_evidence, private.memory_records],
 //!   PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, gateway::limiter,
-//!   adapters::tests::support::operation_receipt_fixture, contracts::retrieval_config, domain::context,
-//!   domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application,
+//!   adapters::tests::support::operation_receipt_fixture, application::coordination, contracts::retrieval_config, domain::context,
+//!   domain::dataclass, domain::error, domain::identity, domain::ids, gateway::context, gateway::bootstrap,
+//!   gateway::coordinate, gateway::guard, gateway::mcp_application,
 //!   gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
 //! Invariants: [every call travels the in-process gateway over loopback MCP as a real service credential holding only
@@ -23,10 +25,18 @@ use humaux_gateway::limiter::RatePolicy;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use humaux_adapters::postgres::RuntimeDbPool;
-use humaux_domain::{context::ContextBudget, dataclass::DataClass, identity::VisibilityClass};
+use humaux_application::coordination::TaskCoordinationPort;
+use humaux_domain::{
+    context::ContextBudget,
+    dataclass::DataClass,
+    error::ErrorCode,
+    identity::{AuthorizationScope, BoundedSet, PrincipalId, VisibilityClass},
+    ids::{TenantId, WorkspaceId},
+};
 use humaux_gateway::{
     bootstrap::build_gateway_guard,
     context::ContextBootstrap,
+    coordinate::handoff_run,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings},
     mcp_application::GatewayMcpApplication,
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
@@ -806,4 +816,354 @@ fn g_t04b_3_run_that_is_not_of_the_named_task_is_not_found() {
             (true, Some("g3 broke".to_owned()))
         );
     });
+}
+
+// ----------------------------------------------------------------------------------------------
+// M18-HANDOFF-2: Gateway launch-prep `coordinate.handoff` against real PG19
+// ----------------------------------------------------------------------------------------------
+
+fn seed_handoff_memory(handle: &mut Handle) -> (Uuid, String) {
+    let memory = Uuid::now_v7();
+    let evidence = Uuid::now_v7();
+    let evidence_hash = vec![0x5a_u8; 32];
+    let content = json!({"continuity": "handoff source"});
+    handle
+        .admin
+        .batch_execute("BEGIN")
+        .expect("begin memory seed");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.evidence_objects( \
+              evidence_id,tenant_id,evidence_kind,payload_sha256,data_class,origin_class, \
+              visibility_class,reasoning_domain_id) \
+             VALUES($1,$2,'EVENT',$3,'PRIVATE','AuthenticatedAgent','TENANT_SHARED',$4)",
+            &[
+                &evidence,
+                &handle.tenant_id,
+                &evidence_hash,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .expect("seed evidence");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_records( \
+              memory_id,tenant_id,memory_type,content,visibility_class,authority_class, \
+              confidence,status,asserted_at) \
+             VALUES($1,$2,'DECISION',$3,'TENANT_SHARED','ProjectDecision',1,'active',now())",
+            &[&memory, &handle.tenant_id, &content],
+        )
+        .expect("seed memory");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode) \
+             VALUES($1,$2,'SUPPORTING','IMMUTABLE')",
+            &[&memory, &evidence],
+        )
+        .expect("seed memory evidence");
+    handle
+        .admin
+        .batch_execute("COMMIT")
+        .expect("commit memory seed");
+    let hash: Vec<u8> = handle
+        .admin
+        .query_one(
+            "SELECT sha256(convert_to(content::text,'UTF8')) FROM private.memory_records WHERE memory_id=$1",
+            &[&memory],
+        )
+        .expect("memory hash")
+        .get(0);
+    (memory, hex::encode(hash))
+}
+
+fn task_project(handle: &mut Handle, task: Uuid) -> Uuid {
+    handle
+        .admin
+        .query_one(
+            "SELECT project_id FROM coord.tasks WHERE task_id = $1",
+            &[&task],
+        )
+        .expect("project")
+        .get(0)
+}
+
+struct HandoffBody<'a> {
+    handle: &'a Handle,
+    task: Uuid,
+    run: Uuid,
+    token: i64,
+    project_id: Uuid,
+    memory_id: Uuid,
+    memory_hash: &'a str,
+    key: &'a str,
+    summary: &'a str,
+}
+
+fn handoff_body(input: HandoffBody<'_>) -> Value {
+    json!({
+        "action": "handoff",
+        "task_id": input.task,
+        "project_id": input.project_id,
+        "task_run_id": input.run,
+        "fencing_token": input.token,
+        "idempotency_key": input.key,
+        "summary": input.summary,
+        "remaining_items": [{"item": "remain"}],
+        "original_receipts": [{"receipt": "r1"}],
+        "artifact_pointers": [{"artifact": "a1"}],
+        "facet": {
+            "workspace_id": input.handle.workspace_id,
+            "project_id": input.project_id,
+            "facet_kind": "GOAL",
+            "body": {"goal": "handoff"},
+            "memories": [{"memory_id": input.memory_id, "content_sha256": input.memory_hash}],
+            "evidence": [],
+            "removals": [],
+            "list_merge_attempts": 3
+        }
+    })
+}
+
+fn handoff_count(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM coord.handoffs WHERE tenant_id = $1",
+            &[&handle.tenant_id],
+        )
+        .expect("handoff count")
+        .get(0)
+}
+
+fn facet_versions(handle: &mut Handle, project_id: Uuid) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM private.continuity_facet_versions WHERE project_id = $1",
+            &[&project_id],
+        )
+        .expect("facet versions")
+        .get(0)
+}
+
+fn run_finished_and_task_state(handle: &mut Handle, run: Uuid) -> (bool, String) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT r.finished_at IS NOT NULL AS finished, t.state \
+             FROM coord.task_runs r JOIN coord.tasks t ON t.task_id = r.task_id \
+             WHERE r.task_run_id = $1",
+            &[&run],
+        )
+        .expect("run state");
+    (row.get("finished"), row.get("state"))
+}
+
+/// 0369 makes `coord.handoffs` immutable, so the shared fixture cannot delete the parent task
+/// until the owner connection lifts the seal trigger for this throwaway tenant.
+fn purge_handoff_seals(handle: &mut Handle) {
+    let mut txn = handle.admin.transaction().expect("begin handoff purge");
+    txn.batch_execute("SET LOCAL session_replication_role = replica")
+        .expect("replica role for immutable handoff purge");
+    txn.execute(
+        "DELETE FROM coord.handoffs WHERE tenant_id = $1",
+        &[&handle.tenant_id],
+    )
+    .expect("delete fixture handoffs");
+    txn.commit().expect("commit handoff purge");
+}
+
+#[test]
+fn handoff_run_seals_publishes_and_yields_without_completing_the_task() {
+    run_db_fixture::<Fixture, _>(
+        "handoff_run_seals_publishes_and_yields_without_completing_the_task",
+        |mut handle| {
+            let (memory_id, memory_hash) = seed_handoff_memory(&mut handle);
+            let ttl = Duration::from_secs(300);
+            let task = handle
+                .rt
+                .block_on(handle.runtime.submit_task(
+                    &handle.auth,
+                    "handoff task",
+                    "handoff description",
+                ))
+                .expect("submit");
+            let claimed = handle
+                .rt
+                .block_on(handle.runtime.claim_task(&handle.auth, task, ttl))
+                .expect("claim");
+            let project_id = task_project(&mut handle, task.0);
+            let body = handoff_body(HandoffBody {
+                handle: &handle,
+                task: task.0,
+                run: claimed.task_run_id.0,
+                token: claimed.fencing_token.0,
+                project_id,
+                memory_id,
+                memory_hash: &memory_hash,
+                key: "handoff-green",
+                summary: "yield for successor",
+            });
+            let receipt = handle
+                .rt
+                .block_on(handoff_run(&handle.runtime, &handle.auth, &body))
+                .expect("handoff");
+            assert_eq!(receipt["task_id"], json!(task.0));
+            assert_eq!(receipt["task_run_id"], json!(claimed.task_run_id.0));
+            assert_eq!(receipt["fencing_token"], json!(claimed.fencing_token.0));
+            assert_eq!(receipt["idempotency_key"], json!("handoff-green"));
+            assert!(receipt["handoff_id"].as_str().is_some());
+            assert!(receipt["intent_sha256"].as_str().is_some());
+            assert!(receipt["created_at"].as_str().is_some());
+            assert_eq!(handoff_count(&mut handle), 1);
+            assert_eq!(facet_versions(&mut handle, project_id), 1);
+            let (finished, state) = run_finished_and_task_state(&mut handle, claimed.task_run_id.0);
+            assert!(finished);
+            assert!(state == "CLAIMED" || state == "WORKING");
+            assert_ne!(state, "COMPLETED");
+            assert_ne!(state, "FAILED");
+
+            let replay = handle
+                .rt
+                .block_on(handoff_run(&handle.runtime, &handle.auth, &body))
+                .expect("same-intent replay");
+            assert_eq!(replay["handoff_id"], receipt["handoff_id"]);
+            assert_eq!(replay["intent_sha256"], receipt["intent_sha256"]);
+            assert_eq!(handoff_count(&mut handle), 1);
+            assert_eq!(facet_versions(&mut handle, project_id), 1);
+
+            let mut conflict = body.clone();
+            conflict["summary"] = json!("different intent");
+            assert_eq!(
+                handle
+                    .rt
+                    .block_on(handoff_run(&handle.runtime, &handle.auth, &conflict)),
+                Err(ErrorCode::Conflict)
+            );
+            assert_eq!(handoff_count(&mut handle), 1);
+
+            assert_eq!(
+                handle.rt.block_on(handle.runtime.heartbeat(
+                    &handle.auth,
+                    claimed.task_run_id,
+                    claimed.fencing_token,
+                    ttl
+                )),
+                Err(ErrorCode::Conflict)
+            );
+            assert_eq!(
+                handle.rt.block_on(handle.runtime.complete(
+                    &handle.auth,
+                    claimed.task_run_id,
+                    claimed.fencing_token,
+                    "late complete"
+                )),
+                Err(ErrorCode::Conflict)
+            );
+            let mut stale = body.clone();
+            stale["idempotency_key"] = json!("handoff-stale");
+            assert_eq!(
+                handle
+                    .rt
+                    .block_on(handoff_run(&handle.runtime, &handle.auth, &stale)),
+                Err(ErrorCode::Conflict)
+            );
+
+            let next = handle
+                .rt
+                .block_on(handle.runtime.claim_task(&handle.auth, task, ttl))
+                .expect("successor claim");
+            assert_eq!(next.fencing_token.0, claimed.fencing_token.0 + 1);
+            assert_ne!(next.task_run_id, claimed.task_run_id);
+            purge_handoff_seals(&mut handle);
+        },
+    );
+}
+
+#[test]
+fn handoff_run_rejects_cross_tenant_and_unauthorized_workspace_with_zero_side_effects() {
+    run_db_fixture::<Fixture, _>(
+        "handoff_run_rejects_cross_tenant_and_unauthorized_workspace_with_zero_side_effects",
+        |mut handle| {
+            let (memory_id, memory_hash) = seed_handoff_memory(&mut handle);
+            let ttl = Duration::from_secs(300);
+            let task = handle
+                .rt
+                .block_on(handle.runtime.submit_task(
+                    &handle.auth,
+                    "handoff authz",
+                    "handoff authz description",
+                ))
+                .expect("submit");
+            let claimed = handle
+                .rt
+                .block_on(handle.runtime.claim_task(&handle.auth, task, ttl))
+                .expect("claim");
+            let project_id = task_project(&mut handle, task.0);
+            let body = handoff_body(HandoffBody {
+                handle: &handle,
+                task: task.0,
+                run: claimed.task_run_id.0,
+                token: claimed.fencing_token.0,
+                project_id,
+                memory_id,
+                memory_hash: &memory_hash,
+                key: "handoff-authz",
+                summary: "authz",
+            });
+
+            let other_tenant = Uuid::now_v7();
+            let other_workspace = Uuid::now_v7();
+            let other_user = Uuid::now_v7();
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO control.tenants(tenant_id,name,state) VALUES($1,$2,'ACTIVE')",
+                    &[&other_tenant, &"handoff other tenant"],
+                )
+                .expect("other tenant");
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO control.workspaces(workspace_id,tenant_id,name) VALUES($1,$2,'other')",
+                    &[&other_workspace, &other_tenant],
+                )
+                .expect("other workspace");
+            let other_scope = AuthorizationScope::new(
+                TenantId(other_tenant),
+                PrincipalId(other_user),
+                Some(humaux_domain::ids::UserId(other_user)),
+                BoundedSet::new([WorkspaceId(other_workspace)]).expect("one workspace"),
+            );
+            let mut other_body = body.clone();
+            other_body["facet"]["workspace_id"] = json!(other_workspace);
+            assert!(
+                handle
+                    .rt
+                    .block_on(handoff_run(&handle.runtime, &other_scope, &other_body))
+                    .is_err()
+            );
+
+            let foreign = AuthorizationScope::new(
+                TenantId(handle.tenant_id),
+                PrincipalId(handle.principal_id),
+                handle.auth.user_id(),
+                BoundedSet::new([WorkspaceId(Uuid::now_v7())]).expect("foreign workspace"),
+            );
+            assert_eq!(
+                handle
+                    .rt
+                    .block_on(handoff_run(&handle.runtime, &foreign, &body)),
+                Err(ErrorCode::Forbidden)
+            );
+            assert_eq!(handoff_count(&mut handle), 0);
+            assert_eq!(facet_versions(&mut handle, project_id), 0);
+            let (finished, _) = run_finished_and_task_state(&mut handle, claimed.task_run_id.0);
+            assert!(!finished);
+            purge_handoff_seals(&mut handle);
+        },
+    );
 }

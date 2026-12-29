@@ -1769,6 +1769,10 @@ path = "bins/gateway/src/continuity.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 
 [[shared_file]]
+path = "bins/gateway/src/coordinate.rs"
+contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
+
+[[shared_file]]
 path = "bins/gateway/src/guard.rs"
 contexts = ["commercial", "coordination", "data_rights", "document_acquisition", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 

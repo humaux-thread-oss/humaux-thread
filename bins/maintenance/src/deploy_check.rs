@@ -2427,7 +2427,7 @@ mod tests {
                     ("admin/src/probe.rs", 1),
                     ("consolidation-worker/src/bootstrap.rs", 4),
                     (consolidation_factory_site, 1),
-                    ("gateway/src/bootstrap.rs", 2),
+                    ("gateway/src/bootstrap.rs", 3),
                     ("gateway/src/mcp_application.rs", 3),
                     (maintenance_factory_site, 5),
                     ("maintenance/src/deploy_check.rs", 8),
@@ -2501,7 +2501,7 @@ mod tests {
         );
         assert_eq!(
             deployed_site_count + public_sites.values().sum::<usize>(),
-            53,
+            54,
             "total binary pool topology changed"
         );
     }

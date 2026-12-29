@@ -1,24 +1,27 @@
 //! `adapters::quota_repo` — §72.2.1: durable, tenant-bound quota reservations.
-//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.operation_receipts, control.recovered_usage_keys] w=[control.quota_windows,
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.operation_receipts, control.recovered_usage_keys] w=[control.quota_windows,
 //!   control.usage_reservations] x=[control.issue_quota_window,
 //!   control.reap_quota_reservations, control.reap_quota_leases, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
-//!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
+//!   modules=[adapters::postgres, application::read_quota, application::remember, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo, adapters::meter,
-//!   adapters::postgres,
+//!   adapters::postgres, gateway::bootstrap,
 //!   maintenance::bootstrap, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
 //!   exhaustion is QuotaExhausted and a PG error DependencyUnavailable, never an allow;
 //!   `quota_window_horizon_seconds` has one
 //!   `.set()` ([`record_quota_window_horizon`]) and its sample is computed at render time, never cached;
 //!   trusted usage-key redispatch authorizes the current tenant, principal, workspace and original operation
-//!   before any ledger or quota lookup, and HTTP cannot supply that stable key]
+//!   before any ledger or quota lookup, and HTTP cannot supply that stable key;
+//!   remember.begin_batch reserves declared_count BMO units on RuntimeDbPool only]
 //! Spec: Baseline §41.2; §72.2.1; ADR-0072; ADR-0092 D-C
 //!
 //! The gateway consumes existing windows; only maintenance can invoke their issuer.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use humaux_application::remember::{BATCH_DECLARED_COUNT_MAX, BatchQuotaClaim, BatchQuotaPort};
 use humaux_domain::{
     error::ErrorCode,
     identity::{AuthorizationScope, PrincipalId},
@@ -902,6 +905,362 @@ pub fn quota_window_horizon_seconds(now_unix: i64) -> Option<i64> {
         .values()
         .min()
         .map(|end| end.saturating_sub(now_unix))
+}
+
+/// Runtime-pool quota reservation for `remember.begin_batch`. The issuer pool never writes quota.
+pub struct PostgresBatchQuota {
+    pool: Arc<RuntimeDbPool>,
+}
+
+impl PostgresBatchQuota {
+    /// Bind the `role_gateway` pool that owns quota windows and usage reservations.
+    pub fn new(pool: RuntimeDbPool) -> Self {
+        Self {
+            pool: Arc::new(pool),
+        }
+    }
+
+    /// Share the gateway runtime pool. This type never opens the issuer pool.
+    pub fn from_shared(pool: Arc<RuntimeDbPool>) -> Self {
+        Self { pool }
+    }
+}
+
+fn batch_fingerprint_ok(fingerprint: &str) -> bool {
+    fingerprint.len() == 64
+        && fingerprint
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+async fn existing_batch_claim(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    fingerprint: &str,
+) -> Result<Option<BatchQuotaClaim>, ErrorCode> {
+    if let Some(row) = sqlx::query(
+        "SELECT reservation_id, request_fingerprint, status, expires_at \
+         FROM control.usage_reservations \
+         WHERE tenant_id = $1 AND request_id = $2 AND principal_id = $3 \
+           AND operation = 'remember.begin_batch' FOR UPDATE",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(request_id)
+    .bind(auth.principal().0)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?
+    {
+        let stored: String = row
+            .try_get("request_fingerprint")
+            .map_err(|_| ErrorCode::Internal)?;
+        if stored != fingerprint {
+            return Err(ErrorCode::Conflict);
+        }
+        let status: String = row.try_get("status").map_err(|_| ErrorCode::Internal)?;
+        let reservation_id: Uuid = row
+            .try_get("reservation_id")
+            .map_err(|_| ErrorCode::Internal)?;
+        return match status.as_str() {
+            "CONSUMED" => Ok(Some(BatchQuotaClaim::AlreadyCharged)),
+            "RESERVED" => {
+                let expires_at: OffsetDateTime =
+                    row.try_get("expires_at").map_err(|_| ErrorCode::Internal)?;
+                let alive: bool = sqlx::query_scalar("SELECT clock_timestamp() < $1")
+                    .bind(expires_at)
+                    .fetch_one(&mut **txn)
+                    .await
+                    .map_err(db_error)?;
+                if alive {
+                    Ok(Some(BatchQuotaClaim::Resume {
+                        reservation_id,
+                        request_id,
+                    }))
+                } else {
+                    Err(ErrorCode::Conflict)
+                }
+            }
+            _ => Err(ErrorCode::Conflict),
+        };
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM control.usage_reservations WHERE tenant_id = $1 AND request_id = $2)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(request_id)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?
+    {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(None)
+}
+
+async fn finish_batch_reservation(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    reservation_id: Uuid,
+    request_id: Uuid,
+    consume: bool,
+) -> Result<(), ErrorCode> {
+    validate_auth(auth)?;
+    // dep: PostgreSQL(role_gateway) — transaction entry for batch quota settlement
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
+    bind_tenant(&mut txn, auth.tenant_id(), auth.user_id().map(|id| id.0)).await?;
+    let row = sqlx::query(
+        "SELECT principal_id, request_id, window_start, units, status, expires_at \
+         FROM control.usage_reservations WHERE tenant_id = $1 AND reservation_id = $2 FOR UPDATE",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(reservation_id)
+    .fetch_one(&mut *txn)
+    .await
+    .map_err(db_error)?;
+    if row
+        .try_get::<Uuid, _>("principal_id")
+        .map_err(|_| ErrorCode::Internal)?
+        != auth.principal().0
+        || row
+            .try_get::<Uuid, _>("request_id")
+            .map_err(|_| ErrorCode::Internal)?
+            != request_id
+    {
+        return Err(ErrorCode::Forbidden);
+    }
+    let status: String = row.try_get("status").map_err(|_| ErrorCode::Internal)?;
+    let desired = if consume { "CONSUMED" } else { "RELEASED" };
+    if status != "RESERVED" {
+        if status != desired {
+            return Err(ErrorCode::Conflict);
+        }
+        txn.commit().await.map_err(db_error)?;
+        return Ok(());
+    }
+    let start: OffsetDateTime = row
+        .try_get("window_start")
+        .map_err(|_| ErrorCode::Internal)?;
+    let units: i64 = row.try_get("units").map_err(|_| ErrorCode::Internal)?;
+    sqlx::query(
+        "SELECT 1 FROM control.quota_windows WHERE tenant_id = $1 AND entitlement_key = $2 \
+         AND window_start = $3 FOR UPDATE",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(BMO_ENTITLEMENT)
+    .bind(start)
+    .fetch_one(&mut *txn)
+    .await
+    .map_err(db_error)?;
+    let expires_at: OffsetDateTime = row.try_get("expires_at").map_err(|_| ErrorCode::Internal)?;
+    let alive: bool = sqlx::query_scalar("SELECT clock_timestamp() < $1")
+        .bind(expires_at)
+        .fetch_one(&mut *txn)
+        .await
+        .map_err(db_error)?;
+    let charge = consume && alive;
+    sqlx::query(
+        "UPDATE control.quota_windows SET reserved = reserved - $4, consumed = consumed + $5 \
+         WHERE tenant_id = $1 AND entitlement_key = $2 AND window_start = $3",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(BMO_ENTITLEMENT)
+    .bind(start)
+    .bind(units)
+    .bind(if charge { units } else { 0 })
+    .execute(&mut *txn)
+    .await
+    .map_err(db_error)?;
+    let finalized = sqlx::query(
+        "UPDATE control.usage_reservations SET status = $3, finished_at = clock_timestamp() \
+         WHERE tenant_id = $1 AND reservation_id = $2 AND (NOT $4 OR expires_at > clock_timestamp())",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(reservation_id)
+    .bind(if charge { "CONSUMED" } else { "RELEASED" })
+    .bind(charge)
+    .execute(&mut *txn)
+    .await
+    .map_err(db_error)?;
+    if finalized.rows_affected() != 1 {
+        return Err(ErrorCode::Conflict);
+    }
+    txn.commit().await.map_err(db_error)?;
+    if consume && !charge {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(())
+}
+
+async fn insert_fresh_batch_reservation(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    request_id: Uuid,
+    fingerprint: &str,
+    units: i64,
+    ttl_micros: i64,
+) -> Result<BatchQuotaClaim, ErrorCode> {
+    let rows = sqlx::query(
+        "SELECT window_start FROM control.quota_windows WHERE tenant_id = $1 AND entitlement_key = $2 \
+         AND window_start <= clock_timestamp() AND window_end > clock_timestamp() \
+         ORDER BY window_start LIMIT 2 FOR UPDATE",
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(BMO_ENTITLEMENT)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let start: OffsetDateTime = match rows.as_slice() {
+        [row] => row
+            .try_get("window_start")
+            .map_err(|_| ErrorCode::Internal)?,
+        [] => return Err(ErrorCode::QuotaExhausted),
+        _ => return Err(ErrorCode::Conflict),
+    };
+    let row = sqlx::query(
+        "UPDATE control.quota_windows SET reserved = reserved + $4 \
+         WHERE tenant_id = $1 AND entitlement_key = $2 AND window_start = $3 \
+         AND window_end > clock_timestamp() \
+         AND hard_limit::numeric - reserved::numeric - consumed::numeric >= $4 \
+         RETURNING window_end, clock_timestamp() AS reserved_at",
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(BMO_ENTITLEMENT)
+    .bind(start)
+    .bind(units)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?
+    .ok_or(ErrorCode::QuotaExhausted)?;
+    let reserved_at: OffsetDateTime = row
+        .try_get("reserved_at")
+        .map_err(|_| ErrorCode::Internal)?;
+    let end: OffsetDateTime = row.try_get("window_end").map_err(|_| ErrorCode::Internal)?;
+    let expires_at = reserved_at
+        .checked_add(time::Duration::microseconds(ttl_micros))
+        .ok_or(ErrorCode::InvalidInput)?
+        .min(end);
+    let reservation_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO control.usage_reservations \
+         (reservation_id, request_id, tenant_id, principal_id, entitlement_key, window_start, \
+          operation, request_fingerprint, units, status, created_at, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'remember.begin_batch', $7, $8, 'RESERVED', $9, $10)",
+    )
+    .bind(reservation_id)
+    .bind(request_id)
+    .bind(authorization.tenant_id().0)
+    .bind(authorization.principal().0)
+    .bind(BMO_ENTITLEMENT)
+    .bind(start)
+    .bind(fingerprint)
+    .bind(units)
+    .bind(reserved_at)
+    .bind(expires_at)
+    .execute(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    if !sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() < $1")
+        .bind(expires_at)
+        .fetch_one(&mut **txn)
+        .await
+        .map_err(db_error)?
+    {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(BatchQuotaClaim::Fresh {
+        reservation_id,
+        request_id,
+    })
+}
+
+#[async_trait::async_trait]
+impl BatchQuotaPort for PostgresBatchQuota {
+    async fn reserve(
+        &self,
+        authorization: &AuthorizationScope,
+        request_id: Uuid,
+        declared_count: u32,
+        fingerprint: &str,
+        ttl: Duration,
+    ) -> Result<BatchQuotaClaim, ErrorCode> {
+        validate_auth(authorization)?;
+        let ttl_micros = i64::try_from(ttl.as_micros()).map_err(|_| ErrorCode::InvalidInput)?;
+        if request_id.is_nil()
+            || declared_count == 0
+            || declared_count > BATCH_DECLARED_COUNT_MAX
+            || ttl_micros <= 0
+            || !batch_fingerprint_ok(fingerprint)
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let units = i64::from(declared_count);
+        // dep: PostgreSQL(role_gateway) — transaction entry for batch quota reservation
+        let mut txn = self.pool.pool().begin().await.map_err(db_error)?;
+        bind_tenant(
+            &mut txn,
+            authorization.tenant_id(),
+            authorization.user_id().map(|id| id.0),
+        )
+        .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "quota-request:{}:{request_id}",
+                authorization.tenant_id().0
+            ))
+            .execute(&mut *txn)
+            .await
+            .map_err(db_error)?;
+        if let Some(claim) =
+            existing_batch_claim(&mut txn, authorization, request_id, fingerprint).await?
+        {
+            txn.commit().await.map_err(db_error)?;
+            return Ok(claim);
+        }
+        let claim = insert_fresh_batch_reservation(
+            &mut txn,
+            authorization,
+            request_id,
+            fingerprint,
+            units,
+            ttl_micros,
+        )
+        .await?;
+        txn.commit().await.map_err(db_error)?;
+        Ok(claim)
+    }
+
+    async fn consume(
+        &self,
+        authorization: &AuthorizationScope,
+        reservation_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<(), ErrorCode> {
+        finish_batch_reservation(
+            self.pool.as_ref(),
+            authorization,
+            reservation_id,
+            request_id,
+            true,
+        )
+        .await
+    }
+
+    async fn release(
+        &self,
+        authorization: &AuthorizationScope,
+        reservation_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<(), ErrorCode> {
+        finish_batch_reservation(
+            self.pool.as_ref(),
+            authorization,
+            reservation_id,
+            request_id,
+            false,
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

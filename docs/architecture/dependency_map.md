@@ -1832,21 +1832,59 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::knowledge_backup::drill_projection`
 
+#### `application::lifecycle_execution`
+
 #### `application::mechanism_observation`
 
 #### `application::read_quota`
+
+#### `application::remember`
 
 #### `contracts::mechanism_registry`
 - reads `public.consensus_ready`
 - service `PostgreSQL(any)`
 
+#### `domain::affect`
+
+#### `domain::affect_read`
+
+#### `domain::audit`
+
+#### `domain::audit::write_view`
+
+#### `domain::audit_types`
+
+#### `domain::authority`
+
 #### `domain::boundary`
 
+#### `domain::confirm`
+
+#### `domain::continuity`
+
+#### `domain::coordination`
+
+#### `domain::dataclass`
+
 #### `domain::error`
+
+#### `domain::evidence`
+
+#### `domain::evidence::fingerprint`
 
 #### `domain::identity`
 
 #### `domain::ids`
+
+#### `domain::memory`
+
+#### `domain::note`
+
+#### `domain::policy`
+
+#### `domain::source`
+
+#### `domain::subject`
 
 #### `domain::ticket_family`
 
@@ -1940,9 +1978,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::knowledge_backup::drill_projection`
 
+#### `application::lifecycle_execution`
+
 #### `application::private_inference`
 
 #### `application::read_quota`
+
+#### `application::remember`
 
 #### `application::scheduler`
 
@@ -1974,12 +2016,30 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `consolidation-worker::main`
 
+#### `domain::affect`
+
+#### `domain::affect_read`
+
+#### `domain::audit`
+
+#### `domain::audit::write_view`
+
+#### `domain::audit_types`
+
 #### `domain::authority`
+
+#### `domain::confirm`
 
 #### `domain::consolidate`
 - reads `private.memory_consolidation_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+
+#### `domain::continuity`
+
+#### `domain::coordination`
+
+#### `domain::dataclass`
 
 #### `domain::error`
 
@@ -1992,6 +2052,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `domain::ids`
 
 #### `domain::memory`
+
+#### `domain::note`
+
+#### `domain::policy`
+
+#### `domain::source`
+
+#### `domain::subject`
 
 #### `domain::ticket_family`
 
@@ -2058,6 +2126,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.hold_memory_read_slot`
 - executes `control.lookup_memory_read_slot`
 - service `PostgreSQL(role_gateway)`
+
+#### `adapters::batch`
 
 #### `adapters::billing_repo`
 - writes `control.billing_inbox`
@@ -2870,6 +2940,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_AUTH_SESSION_IDLE_TTL_SECONDS`
 - env `HUMAUX_GATEWAY_AUTH_SESSION_TTL_SECONDS`
 - env `HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED`
+- env `HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN`
 - env `HUMAUX_GATEWAY_BIND_ADDR`
 - env `HUMAUX_GATEWAY_CACHE_EMBED_QUERY_BYTES`
 - env `HUMAUX_GATEWAY_CACHE_EMBED_QUERY_ENABLED`
@@ -2971,6 +3042,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS`
 - env `HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS`
 - env `HUMAUX_GATEWAY_UNKNOWN`
+- service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
 
 #### `gateway::cached_embedding`
@@ -5627,13 +5699,35 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::knowledge_backup::drill_projection`
 
+#### `application::lifecycle_execution`
+
 #### `application::public_dispatch`
 
 #### `application::read_quota`
 
+#### `application::remember`
+
+#### `domain::affect`
+
+#### `domain::affect_read`
+
+#### `domain::audit`
+
+#### `domain::audit::write_view`
+
+#### `domain::audit_types`
+
 #### `domain::authority`
 
 #### `domain::boundary`
+
+#### `domain::confirm`
+
+#### `domain::continuity`
+
+#### `domain::coordination`
+
+#### `domain::dataclass`
 
 #### `domain::error`
 
@@ -5647,7 +5741,15 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `domain::memory`
 
+#### `domain::note`
+
+#### `domain::policy`
+
 #### `domain::public`
+
+#### `domain::source`
+
+#### `domain::subject`
 
 #### `domain::ticket_family`
 
@@ -9778,6 +9880,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -10119,6 +10222,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -10259,6 +10363,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
+- (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -12351,6 +12456,7 @@ read by:
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -13161,6 +13267,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13395,6 +13502,7 @@ executed by:
 ### `private.ingest_tickets`
 read by:
 - (no process): `adapters::tests::projection_worker`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::ingest_ticket_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -13418,6 +13526,7 @@ read by:
 written by:
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::outbox_batch_remember`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::ingest_ticket_repo`
@@ -13795,6 +13904,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
@@ -14106,6 +14216,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -16934,6 +17045,9 @@ executed by:
 - `adapters::postgres`
 - `adapters::tests::outbox_batch_remember`
 - `adapters::tests::projection_worker`
+- `gateway::bootstrap`
+- `gateway::tests::mcp_gateway`
+- `gateway::tests::ops_listener`
 
 ### `PostgreSQL(role_consolidation_worker)`
 - `adapters::postgres`
@@ -18465,6 +18579,7 @@ modules naming it:
 - `adapters::private_inference_rpc`
 - `adapters::projection_worker`
 - `adapters::provisioning`
+- `adapters::quota_repo`
 - `adapters::quota_reservation_port`
 - `adapters::read_materialize`
 - `adapters::reasoning_route_onboarding`
@@ -21453,6 +21568,7 @@ modules naming it:
 - `gateway::cached_embedding`
 - `gateway::context`
 - `gateway::continuity`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
@@ -21466,6 +21582,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::console_csrf`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -21521,6 +21638,7 @@ modules naming it:
 - `gateway::cached_embedding`
 - `gateway::context`
 - `gateway::continuity`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::limiter`
 - `gateway::mcp_application`
@@ -21672,6 +21790,7 @@ modules naming it:
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::cached_embedding`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::recall`
@@ -21731,6 +21850,7 @@ modules naming it:
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
@@ -21749,6 +21869,7 @@ modules naming it:
 - `gateway::bootstrap`
 - `gateway::context`
 - `gateway::continuity`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
@@ -21806,9 +21927,11 @@ why: hex encoding of digests and tokens
 modules naming it:
 - `gateway::artifact`
 - `gateway::bootstrap`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
+- `gateway::tests::coordinate_task`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::recall_provenance`
@@ -21822,6 +21945,7 @@ modules naming it:
 - `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
@@ -21846,6 +21970,7 @@ modules naming it:
 - `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::limiter`
 - `gateway::main`
@@ -21888,6 +22013,7 @@ modules naming it:
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::limiter`
 - `gateway::mcp_application`
@@ -21947,6 +22073,7 @@ modules naming it:
 - `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
+- `gateway::coordinate`
 - `gateway::guard`
 - `gateway::limiter`
 - `gateway::main`
@@ -25765,12 +25892,12 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4822` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4827` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4832` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/tests/mcp_gateway.rs:1207` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1213` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1365` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/src/bootstrap.rs:4873` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4878` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4883` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/tests/mcp_gateway.rs:1208` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1214` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/mcp_gateway.rs:1366` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

@@ -11,6 +11,8 @@
 //! Separate issuer credentials prevent one role from both minting tickets and writing Evidence (§34.2, §60.1).
 //! Issuance freezes the caller's denominator before any Evidence exists (§15.6.1, §60.1).
 
+use std::sync::Arc;
+
 use sqlx::Row;
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
@@ -190,12 +192,19 @@ pub(crate) async fn redeem_ticket(
 
 /// [`BatchIssuerPort`] bound to [`BatchIssuerDbPool`]. Construction takes the issuer pool only.
 pub struct PostgresBatchIssuer {
-    pool: BatchIssuerDbPool,
+    pool: Arc<BatchIssuerDbPool>,
 }
 
 impl PostgresBatchIssuer {
     /// Bind the dedicated `role_batch_issuer` pool. A runtime pool cannot be substituted (§6.2.3).
     pub fn new(pool: BatchIssuerDbPool) -> Self {
+        Self {
+            pool: Arc::new(pool),
+        }
+    }
+
+    /// Share a bootstrap-owned issuer pool. The runtime pool is not accepted here.
+    pub fn from_shared(pool: Arc<BatchIssuerDbPool>) -> Self {
         Self { pool }
     }
 }
@@ -204,7 +213,7 @@ impl PostgresBatchIssuer {
 impl BatchIssuerPort for PostgresBatchIssuer {
     async fn issue(&self, request: &BeginBatchRequest) -> Result<BeginBatchIssued, ErrorCode> {
         let issued = begin_batch(
-            &self.pool,
+            self.pool.as_ref(),
             BeginBatchCommand {
                 tenant_id: request.authorization.tenant_id().0,
                 scope_kind: request.scope_kind.clone(),
@@ -229,12 +238,19 @@ impl BatchIssuerPort for PostgresBatchIssuer {
 
 /// Read-only [`BatchStatusReadPort`] on [`RuntimeDbPool`]. `role_gateway` holds `SELECT` only for this query.
 pub struct PostgresBatchStatus {
-    pool: RuntimeDbPool,
+    pool: Arc<RuntimeDbPool>,
 }
 
 impl PostgresBatchStatus {
     /// Bind the runtime pool used for ticket reads. This type never inserts tickets.
     pub fn new(pool: RuntimeDbPool) -> Self {
+        Self {
+            pool: Arc::new(pool),
+        }
+    }
+
+    /// Share the gateway runtime pool used for read-only ticket aggregates.
+    pub fn from_shared(pool: Arc<RuntimeDbPool>) -> Self {
         Self { pool }
     }
 }
@@ -246,7 +262,7 @@ impl BatchStatusReadPort for PostgresBatchStatus {
         authorization: &AuthorizationScope,
         batch_id: Uuid,
     ) -> Result<BatchStatus, ErrorCode> {
-        batch_status(&self.pool, authorization, batch_id).await
+        batch_status(self.pool.as_ref(), authorization, batch_id).await
     }
 }
 

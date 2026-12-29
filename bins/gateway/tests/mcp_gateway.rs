@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.tasks, private.artifacts, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.memory_applicability, private.observations, private.processing_runs, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal, private.ingest_tickets] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.tasks, private.artifacts, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.ingest_tickets, private.memory_applicability, private.observations, private.processing_runs, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::batch, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -22,12 +22,13 @@ use std::{
 };
 
 use humaux_adapters::{
+    batch::PostgresBatchIssuer,
     coord_repo, forget_repo,
     membership_repo::{
         self, AdminAction, MembershipOutcome, MembershipRepoError, MembershipRequest,
     },
     operation_receipt::{self, AtomicRememberRequest},
-    postgres::RuntimeDbPool,
+    postgres::{BatchIssuerDbPool, RuntimeDbPool},
     qdrant::{
         Distance, PointId, QdrantOperation, QdrantPointPayload, ShardingMethod,
         create_collection_body, delete_points, ha_profile_for, subject_index_body,
@@ -2072,7 +2073,7 @@ async fn assert_authenticated_transport_negatives(
     let unsupported = call_params(
         "remember",
         json!({
-            "action":"begin_batch", "client_batch_id":Uuid::now_v7(), "declared_count":1
+            "action":"put_batch", "content":"batch put stays closed", "batch_id":Uuid::now_v7()
         }),
     );
     let no_bmo_before = blocking_counts(handle);
@@ -2218,6 +2219,614 @@ fn native_mcp_gateway_real_auth_atomic_replay_and_fail_closed_acceptance() {
             });
         },
     );
+}
+
+fn tool_error_code(response: &Value) -> &str {
+    response["result"]["structuredContent"]["code"]
+        .as_str()
+        .or_else(|| response["error"]["data"]["code"].as_str())
+        .unwrap_or("")
+}
+
+fn consumed_bmo(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT consumed FROM control.quota_windows WHERE tenant_id=$1 \
+             AND entitlement_key='mcp.billable_operations.per_period'",
+            &[&handle.tenant_id],
+        )
+        .expect("owner reads the fixture quota window")
+        .get(0)
+}
+
+fn purge_batch_tickets(handle: &mut Handle) {
+    handle
+        .admin
+        .execute(
+            "DELETE FROM private.ingest_tickets WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("owner deletes fixture batch tickets");
+}
+
+fn reservation_count(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("owner counts usage reservations")
+        .get(0)
+}
+
+async fn issuer_pool() -> BatchIssuerDbPool {
+    let admin = std::env::var("HUMAUX_TEST_PG_DSN").expect("isolated fixture admin DSN");
+    let dsn =
+        humaux_testkit::role_login_dsn(&admin, "role_batch_issuer", |key| std::env::var(key).ok())
+            .expect("role_batch_issuer login");
+    // dep: PostgreSQL(role_batch_issuer) — isolated issuer pool for begin_batch gateway tests
+    BatchIssuerDbPool::connect(&dsn)
+        .await
+        .expect("checked role_batch_issuer pool")
+}
+
+fn batch_writer(handle: &mut Handle, tag: &str, limit: i64) -> SyntheticServiceCredential {
+    let prefix = format!("{tag}{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", tag.repeat(32));
+    handle.seed_synthetic_service_credential_and_window(
+        SyntheticCredentialScopes::RememberWriteAndContextRead,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        limit,
+    )
+}
+
+async fn remember_tool(
+    address: SocketAddr,
+    bearer: &str,
+    id: u64,
+    arguments: Value,
+) -> (u16, Value) {
+    raw_request(
+        address,
+        &tool_call_headers("remember", bearer),
+        &rpc(id, "tools/call", call_params("remember", arguments)),
+    )
+    .await
+}
+
+fn assert_not_found_without_counts(response: &Value) {
+    assert_eq!(tool_error_code(response), "NOT_FOUND", "{response}");
+    assert!(
+        response["result"]["structuredContent"]
+            .get("expected")
+            .is_none(),
+        "unknown batch must not leak counts: {response}"
+    );
+}
+
+async fn assert_begin_batch_negatives(address: SocketAddr, bearer: &str, client_batch_id: Uuid) {
+    let unauth = remember_tool(
+        address,
+        "",
+        1,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": client_batch_id,
+            "declared_count": 2
+        }),
+    )
+    .await;
+    assert_eq!(unauth.0, 401, "{}", unauth.1);
+
+    let foreign = remember_tool(
+        address,
+        bearer,
+        2,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": client_batch_id,
+            "declared_count": 2,
+            "workspace_id": Uuid::now_v7()
+        }),
+    )
+    .await;
+    assert!(
+        matches!(tool_error_code(&foreign.1), "FORBIDDEN" | "TENANT_BOUNDARY"),
+        "over-scope workspace must be refused: {}",
+        foreign.1
+    );
+
+    for declared_count in [0, 1001] {
+        let bad = remember_tool(
+            address,
+            bearer,
+            3,
+            json!({
+                "action":"begin_batch",
+                "client_batch_id": Uuid::now_v7(),
+                "declared_count": declared_count
+            }),
+        )
+        .await;
+        assert_eq!(
+            tool_error_code(&bad.1),
+            "INVALID_INPUT",
+            "declared_count {declared_count} must be refused: {}",
+            bad.1
+        );
+    }
+}
+
+async fn issue_replay_and_conflict(
+    handle: &mut Handle,
+    address: SocketAddr,
+    bearer: &str,
+    client_batch_id: Uuid,
+) -> String {
+    let before = tokio::task::block_in_place(|| consumed_bmo(handle));
+    let first = remember_tool(
+        address,
+        bearer,
+        4,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": client_batch_id,
+            "declared_count": 2
+        }),
+    )
+    .await;
+    assert_eq!(first.0, 200, "{}", first.1);
+    let issued = &first.1["result"]["structuredContent"];
+    let batch_id = issued["batch_id"].as_str().expect("batch_id").to_owned();
+    assert_eq!(issued["expected"], 2, "{}", first.1);
+    let after_first = tokio::task::block_in_place(|| consumed_bmo(handle));
+    assert_eq!(
+        after_first,
+        before + 2,
+        "begin_batch charges declared_count"
+    );
+
+    let replay = remember_tool(
+        address,
+        bearer,
+        5,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": client_batch_id,
+            "declared_count": 2
+        }),
+    )
+    .await;
+    assert_eq!(
+        replay.1["result"]["structuredContent"]["batch_id"], batch_id,
+        "{}",
+        replay.1
+    );
+    assert_eq!(replay.1["result"]["structuredContent"]["expected"], 2);
+    let after_replay = tokio::task::block_in_place(|| consumed_bmo(handle));
+    assert_eq!(
+        after_replay, after_first,
+        "same key and count must not recharge"
+    );
+
+    let conflict = remember_tool(
+        address,
+        bearer,
+        6,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": client_batch_id,
+            "declared_count": 3
+        }),
+    )
+    .await;
+    assert_eq!(tool_error_code(&conflict.1), "CONFLICT", "{}", conflict.1);
+    batch_id
+}
+
+async fn assert_status_and_closed_put(
+    handle: &mut Handle,
+    address: SocketAddr,
+    bearer: &str,
+    batch_id: &str,
+) {
+    let reservations_before_status = tokio::task::block_in_place(|| reservation_count(handle));
+    let charged = tokio::task::block_in_place(|| consumed_bmo(handle));
+    let status = remember_tool(
+        address,
+        bearer,
+        7,
+        json!({"action":"batch_status", "batch_id": batch_id}),
+    )
+    .await;
+    let aggregate = &status.1["result"]["structuredContent"];
+    assert_eq!(aggregate["expected"], 2, "{}", status.1);
+    assert_eq!(aggregate["redeemed"], 0);
+    assert_eq!(aggregate["remaining"], 2);
+    assert_eq!(aggregate["expired"], 0);
+    assert_eq!(
+        tokio::task::block_in_place(|| consumed_bmo(handle)),
+        charged,
+        "batch_status charges no quota"
+    );
+    assert_eq!(
+        tokio::task::block_in_place(|| reservation_count(handle)),
+        reservations_before_status,
+        "batch_status writes no reservation"
+    );
+
+    let missing = remember_tool(
+        address,
+        bearer,
+        8,
+        json!({"action":"batch_status", "batch_id": Uuid::now_v7()}),
+    )
+    .await;
+    assert_not_found_without_counts(&missing.1);
+
+    let put_batch = remember_tool(
+        address,
+        bearer,
+        9,
+        json!({
+            "action":"put_batch",
+            "content":"still closed",
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    assert_eq!(
+        tool_error_code(&put_batch.1),
+        "DEPENDENCY_UNAVAILABLE",
+        "{}",
+        put_batch.1
+    );
+}
+
+/// M07-BATCH-2: begin_batch and batch_status wiring, metering, and fail-closed put_batch.
+#[test]
+fn remember_begin_batch_and_batch_status_gateway_wiring() {
+    run_db_fixture::<Fixture, _>("remember batch gateway wiring", |mut handle| {
+        let rt = handle.rt.handle().clone();
+        let credential = batch_writer(&mut handle, "a", 8);
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let issuer = rt.block_on(issuer_pool());
+        let app = application(&handle, runtime)
+            .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            let client_batch_id = Uuid::now_v7();
+            assert_begin_batch_negatives(address, &credential.bearer, client_batch_id).await;
+            let batch_id = issue_replay_and_conflict(
+                &mut handle,
+                address,
+                &credential.bearer,
+                client_batch_id,
+            )
+            .await;
+            assert_status_and_closed_put(&mut handle, address, &credential.bearer, &batch_id).await;
+            server.abort();
+        });
+        purge_batch_tickets(&mut handle);
+    });
+}
+
+fn ticket_count(handle: &mut Handle) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM private.ingest_tickets WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("owner counts tickets")
+        .get(0)
+}
+
+#[test]
+fn remember_begin_batch_without_issuer_pool_is_unavailable() {
+    run_db_fixture::<Fixture, _>("begin_batch missing issuer pool", |mut handle| {
+        let rt = handle.rt.handle().clone();
+        let credential = batch_writer(&mut handle, "b", 4);
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let app = application(&handle, runtime);
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            let before = tokio::task::block_in_place(|| consumed_bmo(&mut handle));
+            let denied = remember_tool(
+                address,
+                &credential.bearer,
+                1,
+                json!({
+                    "action":"begin_batch",
+                    "client_batch_id": Uuid::now_v7(),
+                    "declared_count": 1
+                }),
+            )
+            .await;
+            assert_eq!(
+                tool_error_code(&denied.1),
+                "DEPENDENCY_UNAVAILABLE",
+                "{}",
+                denied.1
+            );
+            assert_eq!(
+                tokio::task::block_in_place(|| ticket_count(&mut handle)),
+                0,
+                "missing issuer pool must not fall back to runtime"
+            );
+            assert_eq!(
+                tokio::task::block_in_place(|| consumed_bmo(&mut handle)),
+                before
+            );
+            server.abort();
+        });
+        purge_batch_tickets(&mut handle);
+    });
+}
+
+fn assert_begin_batch_quota_exhausted(handle: &mut Handle) {
+    let rt = handle.rt.handle().clone();
+    let credential = batch_writer(handle, "c", 1);
+    let runtime = rt
+        .block_on(handle.fresh_runtime())
+        .expect("fresh checked gateway pool");
+    let issuer = rt.block_on(issuer_pool());
+    let app = application(handle, runtime)
+        .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+    rt.block_on(async {
+        let (address, server) = start(app).await;
+        let exhausted = remember_tool(
+            address,
+            &credential.bearer,
+            1,
+            json!({
+                "action":"begin_batch",
+                "client_batch_id": Uuid::now_v7(),
+                "declared_count": 2
+            }),
+        )
+        .await;
+        assert_eq!(
+            tool_error_code(&exhausted.1),
+            "QUOTA_EXHAUSTED",
+            "{}",
+            exhausted.1
+        );
+        server.abort();
+    });
+}
+
+fn assert_begin_batch_rate_limited(handle: &mut Handle) {
+    let rt = handle.rt.handle().clone();
+    let prefix = format!("rte{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", "d".repeat(32));
+    let credential = handle.seed_synthetic_service_credential(
+        SyntheticCredentialScopes::RememberWriteAndContextRead,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+    );
+    let runtime = rt
+        .block_on(handle.fresh_runtime())
+        .expect("fresh checked gateway pool");
+    let pool = Arc::new(runtime);
+    let mut settings = guard_settings();
+    settings.rates.operation = RatePolicy::new(1, 1).expect("one operation token");
+    let request_guard =
+        Arc::new(build_gateway_guard(Arc::clone(&pool), settings).expect("rate-limited guard"));
+    let issuer = rt.block_on(issuer_pool());
+    let app = application_with_guard(
+        handle,
+        request_guard,
+        pool,
+        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+    )
+    .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+    rt.block_on(async {
+        let (address, server) = start(app).await;
+        let first = remember_tool(
+            address,
+            &credential.bearer,
+            1,
+            json!({
+                "action":"begin_batch",
+                "client_batch_id": Uuid::now_v7(),
+                "declared_count": 1
+            }),
+        )
+        .await;
+        assert_eq!(first.0, 200, "{}", first.1);
+        let limited = remember_tool(
+            address,
+            &credential.bearer,
+            2,
+            json!({
+                "action":"begin_batch",
+                "client_batch_id": Uuid::now_v7(),
+                "declared_count": 1
+            }),
+        )
+        .await;
+        assert_eq!(tool_error_code(&limited.1), "RATE_LIMITED", "{}", limited.1);
+        server.abort();
+    });
+}
+
+#[test]
+fn remember_begin_batch_quota_and_rate_are_independent() {
+    run_db_fixture::<Fixture, _>("begin_batch quota versus rate", |mut handle| {
+        assert_begin_batch_quota_exhausted(&mut handle);
+        assert_begin_batch_rate_limited(&mut handle);
+        purge_batch_tickets(&mut handle);
+    });
+}
+
+fn seed_foreign_workspace_writer(handle: &mut Handle) -> SyntheticServiceCredential {
+    let workspace = handle.seed_workspace();
+    handle
+        .admin
+        .execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state) \
+             VALUES($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&handle.tenant_id, &workspace, &handle.user_id],
+        )
+        .expect("owner seeds the foreign workspace membership");
+    with_workspace(handle, workspace, |handle| {
+        let prefix = format!("xws{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let wire = format!("{prefix}.{}", "e".repeat(32));
+        handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    })
+}
+
+fn empty_workspace_writer(handle: &mut Handle) -> SyntheticServiceCredential {
+    let prefix = format!("ews{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", "g".repeat(32));
+    let credential = handle.seed_synthetic_service_credential(
+        SyntheticCredentialScopes::RememberWriteAndContextRead,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+    );
+    handle
+        .admin
+        .execute(
+            "DELETE FROM control.workspace_memberships WHERE tenant_id=$1 AND user_id=$2",
+            &[&handle.tenant_id, &handle.user_id],
+        )
+        .expect("owner clears workspace memberships");
+    handle
+        .admin
+        .execute(
+            "UPDATE control.api_keys SET workspace_id=NULL WHERE api_key_id=$1",
+            &[&credential.api_key_id],
+        )
+        .expect("owner unbinds the empty-scope credential");
+    credential
+}
+
+#[test]
+fn remember_batch_status_hides_foreign_workspace_and_tenant_batches() {
+    run_db_fixture::<Fixture, _>("batch status foreign tenant", |mut other| {
+        let other_writer = batch_writer(&mut other, "h", 8);
+        run_db_fixture::<Fixture, _>("batch status foreign workspace", |mut handle| {
+            let rt = handle.rt.handle().clone();
+            let owner = batch_writer(&mut handle, "f", 8);
+            let foreign_ws = seed_foreign_workspace_writer(&mut handle);
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("fresh checked gateway pool");
+            let issuer = rt.block_on(issuer_pool());
+            let app = application(&handle, runtime)
+                .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+            rt.block_on(async {
+                let (address, server) = start(app).await;
+                let issued = remember_tool(
+                    address,
+                    &owner.bearer,
+                    1,
+                    json!({
+                        "action":"begin_batch",
+                        "client_batch_id": Uuid::now_v7(),
+                        "declared_count": 2
+                    }),
+                )
+                .await;
+                let batch_id = issued.1["result"]["structuredContent"]["batch_id"]
+                    .as_str()
+                    .expect("batch_id")
+                    .to_owned();
+                let hidden_ws = remember_tool(
+                    address,
+                    &foreign_ws.bearer,
+                    2,
+                    json!({"action":"batch_status", "batch_id": batch_id}),
+                )
+                .await;
+                assert_not_found_without_counts(&hidden_ws.1);
+
+                let foreign_issue = remember_tool(
+                    address,
+                    &other_writer.bearer,
+                    3,
+                    json!({
+                        "action":"begin_batch",
+                        "client_batch_id": Uuid::now_v7(),
+                        "declared_count": 1
+                    }),
+                )
+                .await;
+                let foreign_batch = foreign_issue.1["result"]["structuredContent"]["batch_id"]
+                    .as_str()
+                    .expect("foreign batch_id")
+                    .to_owned();
+                let hidden_tenant = remember_tool(
+                    address,
+                    &owner.bearer,
+                    4,
+                    json!({"action":"batch_status", "batch_id": foreign_batch}),
+                )
+                .await;
+                assert_not_found_without_counts(&hidden_tenant.1);
+                server.abort();
+            });
+            purge_batch_tickets(&mut handle);
+            purge_batch_tickets(&mut other);
+        });
+    });
+}
+
+#[test]
+fn remember_begin_batch_rejects_an_empty_workspace_set() {
+    run_db_fixture::<Fixture, _>("begin_batch empty workspace set", |mut handle| {
+        handle.seed_current_entitlement_and_window(4);
+        let credential = empty_workspace_writer(&mut handle);
+        let rt = handle.rt.handle().clone();
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let issuer = rt.block_on(issuer_pool());
+        let app = application(&handle, runtime)
+            .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            let denied = remember_tool(
+                address,
+                &credential.bearer,
+                1,
+                json!({
+                    "action":"begin_batch",
+                    "client_batch_id": Uuid::now_v7(),
+                    "declared_count": 1
+                }),
+            )
+            .await;
+            assert!(
+                matches!(
+                    tool_error_code(&denied.1),
+                    "FORBIDDEN" | "TENANT_BOUNDARY" | "UNAUTHORIZED"
+                ) || denied.0 == 401
+                    || denied.0 == 403,
+                "empty workspace set must be refused: {}",
+                denied.1
+            );
+            assert_eq!(tokio::task::block_in_place(|| ticket_count(&mut handle)), 0);
+            server.abort();
+        });
+        purge_batch_tickets(&mut handle);
+    });
 }
 
 /// ADR-0110 D-A: a `memory.get` envelope reports the stream frontier from one checkpoint lookup, so its
