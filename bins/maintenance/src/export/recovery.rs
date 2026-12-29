@@ -1,5 +1,5 @@
 //! `maintenance::export::recovery` — admit independent recovery evidence on the disposable DR-01b scratch path.
-//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_ledger, ops.backup_sets]]; env=[]; modules=[maintenance::export, maintenance::export::retirement, maintenance::main]
+//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_ledger, ops.backup_receipts, ops.backup_sets]]; env=[]; modules=[maintenance::export, maintenance::export::retirement, maintenance::main]
 //! Called-by: [maintenance::export]
 //! Invariants: [the inventory and fenced journal are signed by independently pinned issuers]
 //! Spec: ADR-0121 D-E.1 G1, G3
@@ -226,17 +226,7 @@ impl Recovery {
         {
             return Err(fail("registered recovery artifact is missing"));
         }
-        source
-            .batch_execute("LOCK TABLE ops.backup_sets IN SHARE MODE NOWAIT")
-            .map_err(|_| fail("cannot fence physical backup registrations"))?;
-        let physical = source.query_one(
-            "SELECT current_setting('archive_mode') <> 'off' OR EXISTS (SELECT FROM ops.backup_sets)",
-            &[],
-        ).map_err(|_| fail("cannot reconcile the physical backup inventory"))?;
-        if physical.get::<_, bool>(0) {
-            return Err(fail("WAL and physical generation coverage unproved"));
-        }
-        Ok(())
+        reconcile_backup_inventory(source)
     }
 
     pub(super) fn other_artifacts(&self, active: Uuid) -> Result<Vec<Uuid>> {
@@ -324,6 +314,43 @@ impl Recovery {
         }
         Ok(())
     }
+}
+
+fn reconcile_backup_inventory(source: &mut Transaction<'_>) -> Result<()> {
+    source
+        .batch_execute("LOCK TABLE ops.backup_sets, ops.backup_receipts IN SHARE MODE NOWAIT")
+        .map_err(|_| fail("cannot fence physical backup registrations"))?;
+    let knowledge = source
+        .query_one(
+            "SELECT EXISTS (
+                SELECT FROM ops.backup_sets s
+                WHERE s.is_knowledge
+                  AND NOT EXISTS (
+                    SELECT FROM ops.backup_receipts r
+                    WHERE r.backup_label = s.backup_label
+                      AND r.outcome = 'VERIFIED'
+                      AND r.backup_type = 'knowledge'
+                      AND r.verified_is_knowledge IS TRUE
+                      AND r.manifest_sha256 = s.manifest_sha256
+                      AND r.verified_manifest_sha256 = s.manifest_sha256
+                  )
+             )",
+            &[],
+        )
+        .map_err(|_| fail("cannot reconcile the knowledge backup inventory"))?;
+    if knowledge.get::<_, bool>(0) {
+        return Err(fail(
+            "knowledge backup generation or manifest coverage unproved",
+        ));
+    }
+    let physical = source.query_one(
+        "SELECT current_setting('archive_mode') <> 'off' OR EXISTS (SELECT FROM ops.backup_sets WHERE NOT is_knowledge)",
+        &[],
+    ).map_err(|_| fail("cannot reconcile the physical backup inventory"))?;
+    if physical.get::<_, bool>(0) {
+        return Err(fail("WAL and physical generation coverage unproved"));
+    }
+    Ok(())
 }
 
 fn read_archive(

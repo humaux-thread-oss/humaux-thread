@@ -4112,6 +4112,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `maintenance::export::recovery`
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_ledger`
+- reads `ops.backup_receipts`
 - reads `ops.backup_sets`
 - service `fs(recovery registry)`
 - service `PostgreSQL(owner)`
@@ -10584,6 +10585,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
