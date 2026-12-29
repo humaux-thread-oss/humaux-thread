@@ -1405,6 +1405,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::dod_check`
 - env `CARGO_MANIFEST_DIR`
+- env `HUMAUX_REQUIRE_DB`
 - service `subprocess(cargo)`
 
 #### `xtask::e2e_onboard`
