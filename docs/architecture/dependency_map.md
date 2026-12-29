@@ -6700,6 +6700,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 - service `UDS(serve)`
 
+#### `retrieval-worker::ort_runtime`
+
 #### `retrieval-worker::rerank`
 - env `HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH`
 - env `HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_PATH`
@@ -22984,6 +22986,7 @@ modules naming it:
 why: domain ids, errors and value types shared across layers
 
 modules naming it:
+- `retrieval-worker::local_embed`
 - `retrieval-worker::main`
 - `retrieval-worker::rpc`
 - `tests`
@@ -23001,6 +23004,7 @@ modules naming it:
 why: embedding provider router/adapters
 
 modules naming it:
+- `retrieval-worker::local_embed`
 - `retrieval-worker::main`
 - `retrieval-worker::tests::rpc_readyz`
 - `tests`
@@ -23100,12 +23104,15 @@ modules naming it:
 why: ONNX Runtime session that scores the rerank pairs
 
 modules naming it:
+- `retrieval-worker::local_embed`
+- `retrieval-worker::ort_runtime`
 - `retrieval-worker::rerank`
 
 ### humaux-retrieval-worker → `tokenizers` (normal)
 why: Hugging Face tokenizer that encodes the (query, document) pairs
 
 modules naming it:
+- `retrieval-worker::local_embed`
 - `retrieval-worker::rerank`
 
 ### humaux-retrieval-worker → `uuid` (normal)

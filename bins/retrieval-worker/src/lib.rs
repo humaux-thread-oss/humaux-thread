@@ -14,5 +14,7 @@
 //! process entry point stays `src/main.rs`; Cargo builds both targets from this one package
 //! automatically once both `src/lib.rs` and `src/main.rs` exist.
 
+pub mod local_embed;
+pub mod ort_runtime;
 pub mod rerank;
 pub mod rpc;

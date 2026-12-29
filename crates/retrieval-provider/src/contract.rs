@@ -2,7 +2,7 @@
 //!   Plane 测试 · Contract Tests".
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-local-secret-scan, uuid]; services=[];
 //!   env=[]; modules=[domain::egress, domain::error, domain::ids]
-//! Called-by: [retrieval-provider::adapters, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::router, retrieval-worker::main, tests]
+//! Called-by: [retrieval-provider::adapters, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::router, retrieval-worker::local_embed, retrieval-worker::main, tests]
 //! Invariants: []
 //! Spec: §19; §17.6; §1.2.3; §41.4
 //!
@@ -199,6 +199,11 @@ pub trait EmbeddingProvider: Send + Sync {
         let _ = memory_ids;
         self.embed_cards(tenant_id, dimension, cards).await
     }
+}
+
+/// Narrow object-safe local inference port. The worker owns `ort`; this crate stays free of that dependency.
+pub trait LocalEmbeddingEngine: Send + Sync {
+    fn embed_texts(&self, texts: &[&str], dimension: u32) -> Result<Vec<Vec<f32>>, ErrorCode>;
 }
 
 #[async_trait::async_trait]

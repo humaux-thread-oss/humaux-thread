@@ -61,9 +61,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::admission;
 use crate::contract::{
-    EmbeddingBatch, EmbeddingModelDescriptor, EmbeddingProvider, ProviderId, RegionId, RerankBatch,
-    RerankModelDescriptor, RerankProvider, RerankedItem, RetrievalQueryCallContext,
-    SealedRetrievalCard, SealedRetrievalQuery, validate_embedding_batch, validate_rerank_batch,
+    EmbeddingBatch, EmbeddingModelDescriptor, EmbeddingProvider, LocalEmbeddingEngine, ProviderId,
+    RegionId, RerankBatch, RerankModelDescriptor, RerankProvider, RerankedItem,
+    RetrievalQueryCallContext, SealedRetrievalCard, SealedRetrievalQuery, validate_embedding_batch,
+    validate_rerank_batch,
 };
 use crate::failover::{EmbeddingAdmission, EmbeddingCircuit};
 use crate::health::{HealthKey, HealthState, ProviderCallOutcome};
@@ -502,12 +503,129 @@ fn admission_gate(estimated_input_tokens: u64, health: HealthState) -> Result<()
 /// migration 0088) and worker configuration use for this adapter. §78.2: one spelling, here.
 pub const DASHSCOPE_PROVIDER_ID: &str = "dashscope";
 
-/// The registered bootstrap adapter/model pair (Baseline §19, migration 0095).
+/// Local ONNX embedding provider id. EMB-3 selects it from worker configuration.
+pub const LOCAL_ONNX_PROVIDER_ID: &str = "local_onnx";
+
+/// Local ONNX embedding model ids accepted by [`validate_embedding_provider_model`].
+pub const LOCAL_ONNX_EMBEDDING_MODELS: &[&str] = &[
+    "hotchpotch/bekko-embedding-v1-a8m",
+    "hindsight-ai/hs-embed-1",
+];
+
+/// The registered bootstrap adapter/model pair (Baseline §19, migration 0095), plus the local ONNX slot.
 pub fn validate_embedding_provider_model(provider: &str, model: &str) -> Result<(), ErrorCode> {
-    if provider == DASHSCOPE_PROVIDER_ID && DASHSCOPE_EMBEDDING_MODELS.contains(&model) {
+    let dashscope =
+        provider == DASHSCOPE_PROVIDER_ID && DASHSCOPE_EMBEDDING_MODELS.contains(&model);
+    let local = provider == LOCAL_ONNX_PROVIDER_ID && LOCAL_ONNX_EMBEDDING_MODELS.contains(&model);
+    if dashscope || local {
         Ok(())
     } else {
         Err(ErrorCode::InvalidInput)
+    }
+}
+
+fn validate_local_vectors(
+    dimension: u32,
+    expected: usize,
+    vectors: &[Vec<f32>],
+) -> Result<(), ErrorCode> {
+    if vectors.len() != expected {
+        return Err(ErrorCode::ProviderPermanent);
+    }
+    let width = dimension as usize;
+    for vector in vectors {
+        if vector.len() != width || vector.iter().any(|value| !value.is_finite()) {
+            return Err(ErrorCode::ProviderPermanent);
+        }
+        if vector.iter().all(|value| *value == 0.0) {
+            return Err(ErrorCode::ProviderPermanent);
+        }
+    }
+    Ok(())
+}
+
+/// Zero-egress local embedding adapter. Construction does not open a network or DashScope path.
+#[allow(dead_code, reason = "EMB-1: wired in EMB-3")]
+pub fn local_onnx_embedding_provider(
+    model: EmbeddingModelDescriptor,
+    engine: Arc<dyn LocalEmbeddingEngine>,
+) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode> {
+    validate_embedding_provider_model(LOCAL_ONNX_PROVIDER_ID, &model.model_id.0)?;
+    if !model
+        .dimension_options
+        .iter()
+        .any(|dimension| *dimension > 0)
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(Arc::new(LocalOnnxEmbeddingProvider { model, engine }))
+}
+
+/// [`EmbeddingProvider`] backed by a local [`LocalEmbeddingEngine`]. No HTTP, ledger, or disclosure call.
+pub struct LocalOnnxEmbeddingProvider {
+    model: EmbeddingModelDescriptor,
+    engine: Arc<dyn LocalEmbeddingEngine>,
+}
+
+impl LocalOnnxEmbeddingProvider {
+    async fn embed_local(
+        &self,
+        dimension: u32,
+        texts: &[&str],
+    ) -> Result<EmbeddingBatch, ErrorCode> {
+        validate_embedding_batch(&self.model, dimension, texts)?;
+        if texts.is_empty() {
+            return Ok(EmbeddingBatch {
+                dimension,
+                vectors: Vec::new(),
+                input_tokens: 0,
+            });
+        }
+        if texts.iter().any(|text| text.is_empty()) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let engine = Arc::clone(&self.engine);
+        let owned: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
+        let vectors = tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            engine.embed_texts(&refs, dimension)
+        })
+        .await
+        .map_err(|_| ErrorCode::Internal)??;
+        validate_local_vectors(dimension, texts.len(), &vectors)?;
+        let input_tokens = texts.iter().map(|text| text.chars().count() as u64).sum();
+        Ok(EmbeddingBatch {
+            dimension,
+            vectors,
+            input_tokens,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for LocalOnnxEmbeddingProvider {
+    fn model(&self) -> &EmbeddingModelDescriptor {
+        &self.model
+    }
+
+    async fn embed_queries(
+        &self,
+        _context: &RetrievalQueryCallContext<'_>,
+        dimension: u32,
+        queries: &[SealedRetrievalQuery],
+    ) -> Result<EmbeddingBatch, ErrorCode> {
+        let texts: Vec<&str> = queries.iter().map(SealedRetrievalQuery::as_str).collect();
+        self.embed_local(dimension, &texts).await
+    }
+
+    async fn embed_cards(
+        &self,
+        _tenant_id: TenantId,
+        dimension: u32,
+        cards: &[SealedRetrievalCard],
+    ) -> Result<EmbeddingBatch, ErrorCode> {
+        let texts: Vec<&str> = cards.iter().map(SealedRetrievalCard::as_str).collect();
+        self.embed_local(dimension, &texts).await
     }
 }
 
@@ -524,6 +642,9 @@ pub fn embedding_provider_for(
     source: DisclosureSource,
 ) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode> {
     validate_embedding_provider_model(provider_id, &model.model_id.0)?;
+    if provider_id != DASHSCOPE_PROVIDER_ID {
+        return Err(ErrorCode::InvalidInput);
+    }
     Ok(Arc::new(DashscopeEmbeddingProvider::new(
         pool, processor, model, region, source,
     )?))
@@ -3465,5 +3586,232 @@ mod tests {
         // this with `dimension = 0` must not panic on `i % dimension`.
         let v = TestDoubleProvider::deterministic_vector("x", 0);
         assert_eq!(v.len(), 1);
+    }
+
+    struct StubLocalEngine {
+        vectors: Vec<Vec<f32>>,
+    }
+
+    impl LocalEmbeddingEngine for StubLocalEngine {
+        fn embed_texts(&self, texts: &[&str], dimension: u32) -> Result<Vec<Vec<f32>>, ErrorCode> {
+            if texts.is_empty() || texts.iter().any(|text| text.is_empty()) {
+                return Err(ErrorCode::InvalidInput);
+            }
+            let _ = dimension;
+            Ok(self.vectors.clone())
+        }
+    }
+
+    fn local_model(model_id: &str, dimension: u32) -> EmbeddingModelDescriptor {
+        EmbeddingModelDescriptor {
+            model_id: crate::contract::ModelId(model_id.to_owned()),
+            model_revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            dimension_options: vec![dimension],
+            max_input_tokens: 8192,
+            max_batch_items: NonZeroU32::new(8).expect("non-zero cap"),
+            batch_supported: true,
+            dense_supported: true,
+            sparse_supported: false,
+        }
+    }
+
+    fn local_query_context() -> (AuthorizationScope, WorkspaceId) {
+        let workspace_id = WorkspaceId(uuid::Uuid::now_v7());
+        let authorization = AuthorizationScope::new(
+            TenantId(uuid::Uuid::now_v7()),
+            PrincipalId(uuid::Uuid::now_v7()),
+            Some(UserId(uuid::Uuid::now_v7())),
+            BoundedSet::new([workspace_id]).expect("bounded workspace"),
+        );
+        (authorization, workspace_id)
+    }
+
+    fn sealed_card_fixture(title: &str) -> SealedRetrievalCard {
+        let scanner = fixture_scanner();
+        let CardBuildOutcome::Card(card) = build_card(
+            CardInput {
+                memory_id: humaux_domain::authority::MemoryId::new(),
+                memory_type: humaux_domain::memory::MemoryType::Fact,
+                data_class: DataClass::Private,
+                egress_disposition: EgressDisposition::PolicyGated,
+                workspace_id: None,
+                topic: None,
+                effective_from: std::time::SystemTime::UNIX_EPOCH,
+                title: title.to_owned(),
+                key_claim: Some("fixture claim".to_owned()),
+                entities: vec![],
+                evidence_excerpt: Some("fixture evidence".to_owned()),
+            },
+            CardBudget { max_chars: 600 },
+        ) else {
+            panic!("private fixture builds a card")
+        };
+        scanner.seal_card(&card).expect("clean pinned scan")
+    }
+
+    #[test]
+    fn local_onnx_provider_model_validation_accepts_registered_ids_and_rejects_unknown() {
+        validate_embedding_provider_model(LOCAL_ONNX_PROVIDER_ID, LOCAL_ONNX_EMBEDDING_MODELS[0])
+            .expect("bekko is a registered local model");
+        validate_embedding_provider_model(LOCAL_ONNX_PROVIDER_ID, LOCAL_ONNX_EMBEDDING_MODELS[1])
+            .expect("hs-embed-1 is a registered local model");
+        validate_embedding_provider_model(DASHSCOPE_PROVIDER_ID, "text-embedding-v4")
+            .expect("existing dashscope pair stays accepted");
+        assert_eq!(
+            validate_embedding_provider_model(LOCAL_ONNX_PROVIDER_ID, "text-embedding-v4"),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            validate_embedding_provider_model(
+                DASHSCOPE_PROVIDER_ID,
+                LOCAL_ONNX_EMBEDDING_MODELS[0]
+            ),
+            Err(ErrorCode::InvalidInput)
+        );
+        let engine = Arc::new(StubLocalEngine {
+            vectors: vec![vec![1.0, 0.0]],
+        });
+        assert_eq!(
+            local_onnx_embedding_provider(local_model("unknown-local", 2), engine).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn local_onnx_provider_round_trips_query_and_card_without_egress() {
+        let vector = vec![0.6, 0.8];
+        let engine = Arc::new(StubLocalEngine {
+            vectors: vec![vector.clone()],
+        });
+        let provider =
+            local_onnx_embedding_provider(local_model(LOCAL_ONNX_EMBEDDING_MODELS[0], 2), engine)
+                .expect("registered local provider");
+        assert_eq!(provider.model().model_id.0, LOCAL_ONNX_EMBEDDING_MODELS[0]);
+        assert_eq!(provider.model().dimension_options, vec![2]);
+
+        let query = sealed_query_fixture("local query");
+        let (authorization, workspace_id) = local_query_context();
+        let context = RetrievalQueryCallContext::new(
+            &authorization,
+            workspace_id,
+            uuid::Uuid::now_v7(),
+            uuid::Uuid::now_v7(),
+            1,
+        )
+        .expect("trusted query call context");
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let query_batch = runtime
+            .block_on(provider.embed_queries(&context, 2, std::slice::from_ref(&query)))
+            .expect("query embedding");
+        assert_eq!(query_batch.dimension, 2);
+        assert_eq!(query_batch.vectors, vec![vector.clone()]);
+
+        let card = sealed_card_fixture("local card");
+        let card_batch = runtime
+            .block_on(provider.embed_cards(
+                TenantId(uuid::Uuid::now_v7()),
+                2,
+                std::slice::from_ref(&card),
+            ))
+            .expect("card embedding");
+        assert_eq!(card_batch.vectors, vec![vector]);
+    }
+
+    #[test]
+    fn local_onnx_provider_rejects_bad_engine_output() {
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let card = sealed_card_fixture("local card");
+        let tenant = TenantId(uuid::Uuid::now_v7());
+
+        let wrong_dim = local_onnx_embedding_provider(
+            local_model(LOCAL_ONNX_EMBEDDING_MODELS[0], 2),
+            Arc::new(StubLocalEngine {
+                vectors: vec![vec![1.0, 0.0, 0.0]],
+            }),
+        )
+        .expect("provider");
+        assert_eq!(
+            runtime
+                .block_on(wrong_dim.embed_cards(tenant, 2, std::slice::from_ref(&card)))
+                .unwrap_err(),
+            ErrorCode::ProviderPermanent
+        );
+
+        let wrong_count = local_onnx_embedding_provider(
+            local_model(LOCAL_ONNX_EMBEDDING_MODELS[0], 2),
+            Arc::new(StubLocalEngine {
+                vectors: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            }),
+        )
+        .expect("provider");
+        assert_eq!(
+            runtime
+                .block_on(wrong_count.embed_cards(tenant, 2, std::slice::from_ref(&card)))
+                .unwrap_err(),
+            ErrorCode::ProviderPermanent
+        );
+
+        let nan = local_onnx_embedding_provider(
+            local_model(LOCAL_ONNX_EMBEDDING_MODELS[0], 2),
+            Arc::new(StubLocalEngine {
+                vectors: vec![vec![f32::NAN, 0.0]],
+            }),
+        )
+        .expect("provider");
+        assert_eq!(
+            runtime
+                .block_on(nan.embed_cards(tenant, 2, std::slice::from_ref(&card)))
+                .unwrap_err(),
+            ErrorCode::ProviderPermanent
+        );
+    }
+
+    #[test]
+    fn local_onnx_provider_rejects_empty_batch_text_and_dimension() {
+        let engine = Arc::new(StubLocalEngine {
+            vectors: vec![vec![1.0, 0.0]],
+        });
+        let provider =
+            local_onnx_embedding_provider(local_model(LOCAL_ONNX_EMBEDDING_MODELS[0], 2), engine)
+                .expect("registered local provider");
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let tenant = TenantId(uuid::Uuid::now_v7());
+        assert_eq!(
+            runtime
+                .block_on(provider.embed_cards(tenant, 2, &[]))
+                .expect("empty card batch short-circuits")
+                .vectors,
+            Vec::<Vec<f32>>::new()
+        );
+        let card = sealed_card_fixture("local card");
+        assert_eq!(
+            runtime
+                .block_on(provider.embed_cards(tenant, 1024, std::slice::from_ref(&card)))
+                .unwrap_err(),
+            ErrorCode::InvalidInput
+        );
+        let query = sealed_query_fixture("local query");
+        let (authorization, workspace_id) = local_query_context();
+        let context = RetrievalQueryCallContext::new(
+            &authorization,
+            workspace_id,
+            uuid::Uuid::now_v7(),
+            uuid::Uuid::now_v7(),
+            1,
+        )
+        .expect("trusted query call context");
+        assert_eq!(
+            runtime
+                .block_on(provider.embed_queries(&context, 2, &[]))
+                .expect("empty query batch short-circuits")
+                .vectors,
+            Vec::<Vec<f32>>::new()
+        );
+        assert_eq!(
+            runtime
+                .block_on(provider.embed_queries(&context, 384, std::slice::from_ref(&query)))
+                .unwrap_err(),
+            ErrorCode::InvalidInput
+        );
     }
 }
