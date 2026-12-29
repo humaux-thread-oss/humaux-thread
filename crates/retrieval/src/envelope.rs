@@ -477,6 +477,18 @@ fn final_completeness_class(
     if let Some(reason) = pipeline.count_inconsistency_reason() {
         return CompletenessClass::CannotEstablish { reason };
     }
+    // DOD-014: WAITING_KEY is counted in the knowledge equation, so the pipeline can still
+    // chain while distillation is blocked. An EXACT claim would then be a false green.
+    if classified == CompletenessClass::Exact
+        && pipeline
+            .knowledge
+            .waiting_key
+            .is_some_and(|waiting_key| waiting_key > 0)
+    {
+        return CompletenessClass::CannotEstablish {
+            reason: CannotEstablishReason::PipelineCountMismatch,
+        };
+    }
     classified
 }
 

@@ -20,24 +20,9 @@
 # --- dod -------------------------------------------------------------------
 
 [[dod]]
-id = "DOD-008"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; completeness block exists in retrieval/src/envelope.rs"
-
-[[dod]]
-id = "DOD-009"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; FreshnessClass exists in retrieval/src/completeness.rs"
-
-[[dod]]
 id = "DOD-011"
 owner = "M19"
 reason = "no verifier registered in crates/testkit/src/dod.rs; tombstone/purge has no production caller yet (card 43)"
-
-[[dod]]
-id = "DOD-014"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; adapters/tests/projection_lag.rs exists (ADR-0057)"
 
 [[dod]]
 id = "DOD-015"
@@ -53,11 +38,6 @@ reason = "no verifier registered in crates/testkit/src/dod.rs; no rerank stage y
 id = "DOD-018"
 owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; ProfileFingerprint exists but no benchmark runner uses it"
-
-[[dod]]
-id = "DOD-019"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; envelope completeness block and excluded counts exist"
 
 [[dod]]
 id = "DOD-021"
