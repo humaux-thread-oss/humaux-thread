@@ -320,7 +320,7 @@ pub const BATCH_DECLARED_COUNT_MAX: u32 = 1000;
 pub struct BeginBatchRequest {
     /// Authenticated caller scope (§6.1.1).
     pub authorization: AuthorizationScope,
-    /// Ticket locator kind; `workspace` is narrowed against the caller's allowed set.
+    /// Ticket locator kind; batch accepts only `workspace`.
     pub scope_kind: String,
     /// Ticket locator id.
     pub scope_id: Uuid,
@@ -415,7 +415,7 @@ impl BatchStatusService {
     }
 }
 
-/// `1 ≤ declared_count ≤ 1000`, non-empty idempotency key, and workspace scope inside the caller grant.
+/// `1 ≤ declared_count ≤ 1000`, non-empty idempotency key, and `scope_kind == "workspace"` inside the caller grant.
 pub fn validate_begin_batch(request: &BeginBatchRequest) -> Result<(), ErrorCode> {
     if request.client_batch_id.is_empty()
         || request.scope_kind.is_empty()
@@ -431,16 +431,19 @@ pub fn validate_begin_batch(request: &BeginBatchRequest) -> Result<(), ErrorCode
     )
 }
 
-/// Workspace tickets are visible only inside the caller's allowed workspace set (§6.1.1).
+/// Batch locators are workspace-only. Any other `scope_kind` is `InvalidInput`; a workspace
+/// outside the caller's allowed set is `TenantBoundary` (§6.1.1).
 pub fn authorize_batch_scope(
     authorization: &AuthorizationScope,
     scope_kind: &str,
     scope_id: Uuid,
 ) -> Result<(), ErrorCode> {
-    if scope_kind == "workspace"
-        && !authorization
-            .allowed_workspace_ids()
-            .contains(&WorkspaceId(scope_id))
+    if scope_kind != "workspace" {
+        return Err(ErrorCode::InvalidInput);
+    }
+    if !authorization
+        .allowed_workspace_ids()
+        .contains(&WorkspaceId(scope_id))
     {
         return Err(ErrorCode::TenantBoundary);
     }
@@ -996,6 +999,53 @@ mod tests {
         let mut request = begin_request(test_scope(Uuid::now_v7()), 2);
         request.scope_id = Uuid::now_v7();
         assert_eq!(service.begin(request).await, Err(ErrorCode::TenantBoundary));
+        assert_eq!(*issuer.calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn authorize_batch_scope_rejects_non_workspace_kinds() {
+        let workspace = Uuid::now_v7();
+        let scope = test_scope(workspace);
+        for kind in ["tenant", "project", "user"] {
+            assert_eq!(
+                authorize_batch_scope(&scope, kind, workspace),
+                Err(ErrorCode::InvalidInput),
+                "{kind} must fail closed even when scope_id is an allowed workspace"
+            );
+            let mut request = begin_request(scope.clone(), 2);
+            request.scope_kind = kind.to_string();
+            assert_eq!(
+                validate_begin_batch(&request),
+                Err(ErrorCode::InvalidInput),
+                "{kind} must not pass validate_begin_batch"
+            );
+        }
+        assert_eq!(
+            authorize_batch_scope(&scope, "workspace", workspace),
+            Ok(())
+        );
+        assert_eq!(
+            authorize_batch_scope(&scope, "workspace", Uuid::now_v7()),
+            Err(ErrorCode::TenantBoundary)
+        );
+    }
+
+    #[tokio::test]
+    async fn begin_batch_service_rejects_non_workspace_scope_without_calling_issuer() {
+        let issuer = Arc::new(RecordingIssuer {
+            calls: std::sync::Mutex::new(0),
+        });
+        let service = BeginBatchService::new(issuer.clone());
+        let scope = test_scope(Uuid::now_v7());
+        for kind in ["tenant", "project", "user"] {
+            let mut request = begin_request(scope.clone(), 2);
+            request.scope_kind = kind.to_string();
+            assert_eq!(
+                service.begin(request).await,
+                Err(ErrorCode::InvalidInput),
+                "{kind}"
+            );
+        }
         assert_eq!(*issuer.calls.lock().unwrap(), 0);
     }
 

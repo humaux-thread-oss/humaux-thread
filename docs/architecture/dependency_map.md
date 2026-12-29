@@ -224,6 +224,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::ingest_ticket_repo`
 - reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
@@ -2288,6 +2289,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::ingest_ticket_repo`
 - reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
@@ -3313,6 +3315,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::ingest_ticket_repo`
 - reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
@@ -4880,6 +4883,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::ingest_ticket_repo`
 - reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
@@ -5868,6 +5872,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::ingest_ticket_repo`
 - reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_gateway)`
@@ -17349,6 +17354,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::meter`
 - `adapters::postgres`
 - `adapters::stream_repo`
@@ -19104,6 +19110,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::meter`
 - `adapters::postgres`
 - `adapters::stream_repo`

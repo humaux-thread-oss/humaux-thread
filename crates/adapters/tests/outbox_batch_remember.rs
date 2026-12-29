@@ -944,6 +944,15 @@ fn auth_for(handle: &Handle, workspace: Uuid) -> AuthorizationScope {
     )
 }
 
+fn empty_auth(handle: &Handle) -> AuthorizationScope {
+    AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        PrincipalId::new(),
+        None,
+        BoundedSet::new([]).expect("empty workspace set"),
+    )
+}
+
 /// `batch_status` is zeroControl: after a partial redeem the frozen `expected` stays at the
 /// issued count, and the read itself writes nothing (§15.6.1 / §34).
 #[test]
@@ -1051,6 +1060,90 @@ fn batch_status_hides_foreign_workspace_and_unknown_batch() {
                 Uuid::new_v4(),
             ));
             assert_eq!(missing, Err(ErrorCode::NotFound));
+
+            let visible = handle
+                .rt
+                .block_on(batch::batch_status(
+                    &handle.gateway,
+                    &auth_for(&handle, scope),
+                    issued.batch_id,
+                ))
+                .expect("authorized workspace still sees its own batch");
+            assert_eq!(visible.expected, 2);
+        },
+    );
+}
+
+#[test]
+fn batch_status_refuses_empty_allowlist_and_hides_non_workspace_rows() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>(
+        "batch_status_refuses_empty_allowlist_and_hides_non_workspace_rows",
+        |mut handle| {
+            let scope = scope_id();
+            let issued = handle
+                .rt
+                .block_on(batch::begin_batch(
+                    &handle.batch_issuer,
+                    BeginBatchCommand {
+                        tenant_id: handle.tenant_id,
+                        scope_kind: "workspace".to_string(),
+                        scope_id: scope,
+                        client_batch_id: "status-empty-allow".to_string(),
+                        declared_count: 2,
+                        expires_at: OffsetDateTime::now_utc()
+                            + std::time::Duration::from_secs(3600),
+                    },
+                ))
+                .expect("begin_batch must succeed");
+
+            let empty = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &empty_auth(&handle),
+                issued.batch_id,
+            ));
+            assert_eq!(empty, Err(ErrorCode::NotFound));
+
+            let tenant_batch = Uuid::new_v4();
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.ingest_tickets \
+                       (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
+                     VALUES ($1, 'tenant', $2, $3, 'status-tenant-kind', 1, now() + interval '1 hour')",
+                    &[&handle.tenant_id, &scope, &tenant_batch],
+                )
+                .expect("insert non-workspace ticket");
+
+            let non_workspace = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &auth_for(&handle, scope),
+                tenant_batch,
+            ));
+            assert_eq!(non_workspace, Err(ErrorCode::NotFound));
+
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.ingest_tickets \
+                       (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
+                     VALUES ($1, 'project', $2, $3, 'status-mixed-kind', 1, now() + interval '1 hour')",
+                    &[&handle.tenant_id, &scope, &issued.batch_id],
+                )
+                .expect("insert mixed non-workspace ticket");
+
+            let mixed = handle
+                .rt
+                .block_on(batch::batch_status(
+                    &handle.gateway,
+                    &auth_for(&handle, scope),
+                    issued.batch_id,
+                ))
+                .expect("workspace rows still aggregate");
+            assert_eq!(
+                mixed.expected, 2,
+                "non-workspace rows must not inflate expected"
+            );
         },
     );
 }
