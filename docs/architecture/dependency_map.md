@@ -8658,6 +8658,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
@@ -9776,6 +9777,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -9987,6 +9989,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `gateway::tests::auth_pages`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -10115,6 +10118,7 @@ written by:
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -10172,6 +10176,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -10185,6 +10190,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -10352,6 +10358,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 
 executed by:
 
@@ -10390,6 +10397,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_repo`
@@ -10453,6 +10461,7 @@ written by:
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
@@ -11129,6 +11138,7 @@ read by:
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
@@ -12382,6 +12392,7 @@ written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -13149,6 +13160,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14819,6 +14831,7 @@ read by:
 - (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::coord_acceptance_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -16843,6 +16856,7 @@ executed by:
 - `consolidation-worker::tests::exit_codes`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -17051,6 +17065,7 @@ executed by:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -21407,6 +21422,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -21428,6 +21444,7 @@ modules naming it:
 why: use-case layer (ports + orchestration) this package wires
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::artifact`
 - `gateway::auth`
 - `gateway::auth_pages`
@@ -21494,6 +21511,7 @@ modules naming it:
 why: domain ids, errors and value types shared across layers
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::admission`
 - `gateway::artifact`
 - `gateway::auth`
@@ -21515,6 +21533,7 @@ modules naming it:
 - `gateway::tests::admission`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::limiter`
@@ -21648,6 +21667,7 @@ modules naming it:
 why: object-safe async traits for ports and transports
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
@@ -21706,6 +21726,7 @@ modules naming it:
 why: derive (de)serialization for wire/DTO types
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
@@ -21722,6 +21743,7 @@ modules naming it:
 why: JSON payloads and envelopes
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::artifact`
 - `gateway::billing_webhook`
 - `gateway::bootstrap`
@@ -21739,6 +21761,7 @@ modules naming it:
 - `gateway::tests::as_metadata`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -21818,6 +21841,7 @@ modules naming it:
 why: async runtime
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::admission`
 - `gateway::artifact`
 - `gateway::auth`
@@ -21833,6 +21857,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::limiter`
@@ -21858,6 +21883,7 @@ modules naming it:
 why: UUID ids (v7) and parsing
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::artifact`
 - `gateway::auth_pages`
 - `gateway::bootstrap`
@@ -21876,6 +21902,7 @@ modules naming it:
 - `gateway::tests::billing_webhook`
 - `gateway::tests::console_csrf`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::limiter`
@@ -21915,6 +21942,7 @@ modules naming it:
 why: freeze the production limiter clock for exact hierarchy/restart assertions
 
 modules naming it:
+- `gateway::acceptance`
 - `gateway::admission`
 - `gateway::artifact`
 - `gateway::auth`
@@ -21930,6 +21958,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::limiter`
@@ -21959,6 +21988,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -21993,6 +22023,7 @@ modules naming it:
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
+- `gateway::tests::coord_acceptance_gateway`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
@@ -23457,6 +23488,15 @@ services (computed):
 default run:
 
 ### `bins/gateway/tests/continuity_get.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `bins/gateway/tests/coord_acceptance_gateway.rs`
 db-bound (default run): yes
 
 services (computed):

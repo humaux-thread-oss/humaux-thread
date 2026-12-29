@@ -1,6 +1,6 @@
 //! `application::coordination` — Task lifecycle and run ownership (§30.2; ADR-0078 Q10).
 //! Depends-on: crates=[async-trait, hex, humaux-domain, serde, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::session, domain::acceptance, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::coord_acceptance_repo, adapters::coord_repo, adapters::coord_task_repo, gateway::mcp_application, gateway::oauth_http, gateway::recall, tests]
+//! Called-by: [adapters::coord_acceptance_repo, adapters::coord_repo, adapters::coord_task_repo, gateway::acceptance, gateway::mcp_application, gateway::oauth_http, gateway::recall, tests]
 //! Invariants: [the adapter owns each transaction and uses the database clock and fencing sequence; a hand-off intent digest covers the sealed payload and facet input, never the idempotency key]
 //! Spec: §30.2; ADR-0106 D-D; ADR-0109; ADR-0130 D2/D7a; ADR-0143 §3
 

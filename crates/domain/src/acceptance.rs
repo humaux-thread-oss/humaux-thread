@@ -1,6 +1,6 @@
 //! `domain::acceptance` — ADR-0106 gate vector, server-derived verifier, and acceptance receipts.
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error, domain::evidence, domain::ids]
-//! Called-by: [application::coordination, adapters::coord_acceptance_repo, tests]
+//! Called-by: [adapters::coord_acceptance_repo, application::coordination, gateway::acceptance, tests]
 //! Invariants: [verifier_for_origin is the sole origin-to-verifier map; WAIVED is not an AcceptanceResult and never
 //!   renders as PASS; only AGENT_CHECK may take result and criterion from the caller; AUTOMATED_TEST stays PENDING
 //!   without a trusted CI read-back unless USER confirms a manifest; task_complete and handoff are not acceptance]
