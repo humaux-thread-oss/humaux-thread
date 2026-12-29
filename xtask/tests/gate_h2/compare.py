@@ -336,6 +336,26 @@ def registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report):
     return {"status": "pass", "added": [list(key) for key in sorted(added)], "removed": []}
 
 
+def assert_compilation_pin(old_pin, new_pin, head_toolchain):
+    if old_pin["compiler"] != new_pin["compiler"]:
+        raise AssertionError("H2 compilation pin changed")
+    old_matrix, new_matrix = old_pin["matrix"], new_pin["matrix"]
+    if old_matrix == new_matrix:
+        return
+    old_rest = {k: v for k, v in old_matrix.items() if k != "builder_images"}
+    new_rest = {k: v for k, v in new_matrix.items() if k != "builder_images"}
+    old_images = old_matrix.get("builder_images")
+    new_images = new_matrix.get("builder_images")
+    if (
+        old_rest != new_rest
+        or not isinstance(old_images, dict)
+        or not isinstance(new_images, dict)
+        or not all(new_images.get(k) == v for k, v in old_images.items())
+        or set(new_images) - set(old_images) != {head_toolchain}
+    ):
+        raise AssertionError("H2 compilation pin changed")
+
+
 def compare(base_zip, evidence, base, head):
     assert re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
     assert git("rev-parse", "HEAD").strip() == head, "H2 checkout is not the candidate"
@@ -347,7 +367,8 @@ def compare(base_zip, evidence, base, head):
     with ZipFile(base_zip) as artifact:
         old_pin, new_pin = (json.loads(read("pin.json")) for read in (artifact.read, read_head))
         assert old_pin["head"] == base and new_pin["head"] == head, "H2 artifact revision mismatch"
-        assert all(old_pin[key] == new_pin[key] for key in ("compiler", "matrix")), "H2 compilation pin changed"
+        head_toolchain = tomllib.loads(git("show", f"{head}:rust-toolchain.toml"))["toolchain"]["channel"]
+        assert_compilation_pin(old_pin, new_pin, head_toolchain)
         import upload
         member = "upload-u3.json"
         old_upload = json.loads(artifact.read(member)) if member in artifact.namelist() else None
@@ -465,6 +486,49 @@ new = { site = ["bins/demo/src/main.rs", "demo::main", "demo/bin []", "body.s0.c
     assert all(len(migration_files([path], lambda name: Path(name).read_text())) == 1 for path in files)
     print("RESTORED GREEN migration-cross-file-duplicate-endpoint EXIT=0", flush=True)
 
+    base_pin = {
+        "compiler": "rustc 1.94.0-nightly",
+        "matrix": {
+            "target": "aarch64-unknown-linux-gnu",
+            "builder_images": {"1.100.0": "rust:1.100.0-slim-trixie@sha256:aaa"},
+        },
+    }
+    appended_pin = {
+        "compiler": base_pin["compiler"],
+        "matrix": {
+            "target": "aarch64-unknown-linux-gnu",
+            "builder_images": {
+                "1.100.0": "rust:1.100.0-slim-trixie@sha256:aaa",
+                "1.101.0": "rust:1.101.0-slim-trixie@sha256:bbb",
+            },
+        },
+    }
+    clean_pin = {"old_pin": base_pin, "new_pin": appended_pin, "head_toolchain": "1.101.0"}
+    pin_faults = {
+        "pin-target-changed": {
+            **clean_pin,
+            "new_pin": {**appended_pin, "matrix": {**appended_pin["matrix"], "target": "x86_64-unknown-linux-gnu"}},
+        },
+        "pin-builder-image-modified": {
+            **clean_pin,
+            "new_pin": {
+                **appended_pin,
+                "matrix": {
+                    **appended_pin["matrix"],
+                    "builder_images": {
+                        "1.100.0": "rust:1.100.0-slim-trixie@sha256:tampered",
+                        "1.101.0": "rust:1.101.0-slim-trixie@sha256:bbb",
+                    },
+                },
+            },
+        },
+        "pin-builder-image-unmatched": {**clean_pin, "head_toolchain": "1.102.0"},
+    }
+    for name, fault in pin_faults.items():
+        first_red(evidence, name, "verify-pin", clean_pin, fault, "H2 compilation pin changed", __file__)
+        assert_compilation_pin(clean_pin["old_pin"], clean_pin["new_pin"], clean_pin["head_toolchain"])
+        print(f"RESTORED GREEN {name} EXIT=0", flush=True)
+
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
@@ -472,6 +536,9 @@ if __name__ == "__main__":
         verify_delta(json.load(sys.stdin))
     elif command == "verify-migration-files":
         migration_files(json.load(sys.stdin), lambda path: Path(path).read_text())
+    elif command == "verify-pin":
+        payload = json.load(sys.stdin)
+        assert_compilation_pin(payload["old_pin"], payload["new_pin"], payload["head_toolchain"])
     elif command == "controls":
         controls(Path(args[0]))
     else:

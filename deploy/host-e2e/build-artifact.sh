@@ -10,8 +10,8 @@ stage=$(mktemp -d "$RUNNER_TEMP/host-e2e-build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 sha=$(git rev-parse HEAD)
 time=$(git show -s --format=%cI HEAD)
-builder=$(sed -n 's/.*1\.100\.0) BUILDER=\([^ ]*\) .*/\1/p' deploy/release/build.sh)
-test "$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)" = 1.100.0
+builder=$(sed -n 's/.*1\.101\.0) BUILDER=\([^ ]*\) .*/\1/p' deploy/release/build.sh)
+test "$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)" = 1.101.0
 git archive --output="$stage/source.tar" "$sha" -- \
   Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates bins xtask migrations contracts config \
   docs/architecture docs/decisions/columns.md deploy/images deploy/env/example
@@ -19,7 +19,7 @@ mkdir "$stage/source" "$stage/bin" "$stage/target"
 tar -xf "$stage/source.tar" -C "$stage/source"
 
 docker run --rm --platform linux/arm64 --memory 12g --memory-swap 12g --cpus 4 \
-  --user "$(id -u):$(id -g)" -e RUSTUP_TOOLCHAIN=1.100.0 \
+  --user "$(id -u):$(id -g)" -e RUSTUP_TOOLCHAIN=1.101.0 \
   -e HUMAUX_BUILD_GIT_SHA="$sha" -e HUMAUX_BUILD_TIME="$time" -e CARGO_HOME=/tmp/cargo \
   -v "$stage/source:/src:ro" -v "$stage/target:/target" -v "$stage/bin:/out" -w /src \
   "$builder" sh -ec 'cargo build --release --locked --jobs 2 --target-dir /target \

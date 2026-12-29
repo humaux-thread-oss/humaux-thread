@@ -13,8 +13,8 @@
 #   4. 派生而非手写：由 19 模块目录与表写权派生；改清单先改源头再重生成，手改表行等于
 #      制造第二份写主真相。
 #
-# 状态：Accepted 2026-11-15（ADR-0130）。private.run_acceptances 是
-#   ACCEPTED_DESIGN_NOT_ASSERTED_DEPLOYED（ADR-0106 D-D），DDL 落地前不进 owned_tables。
+# 状态：Accepted 2026-11-15（ADR-0130）。private.run_acceptances 由
+#   0370_coord_acceptance_foundation 落地，归 coordination owned_tables。
 
 # ADR-0139 U3 · cargo xtask architecture-check --direction-observe
 # Records bind file, item, release profile, kind and basis to exact targets.
@@ -735,18 +735,24 @@ files = [
 kind = "core"
 legacy_m = ["M18"]
 owned_tables = [
+  "coord.candidate_members",
+  "coord.candidates",
   "coord.canvas_elements",
   "coord.canvases",
   "coord.customer_binding_receipts",
   "coord.handoffs",
   "coord.leases",
   "coord.locks",
+  "coord.outputs",
+  "coord.run_inputs",
   "coord.startup_read_slots",
   "coord.task_customer_bindings",
+  "coord.task_plan_revisions",
   "coord.task_runs",
   "coord.tasks",
   "coord.workspace_unfiled_projects",
   "private.project_facets",
+  "private.run_acceptances",
 ]
 may_depend_on = [
   "contract_kernel",
@@ -2358,6 +2364,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 
 [[shared_file]]
 path = "crates/adapters/tests/contribution_self_principal_authority_0133.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/coord_acceptance_ddl.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]

@@ -6,6 +6,31 @@ migrations = ["0364_coord_task_kind.sql"]
 rust = "crates/domain/src/coordination.rs::TaskKind::as_db_str"
 fixture = "crates/adapters/tests/coord_task_run.rs::g_m18_24_task_kind_matches_db"
 
+[contract."coord.candidate_members/candidate_members_role_check"]
+migrations = ["0370_coord_acceptance_foundation.sql"]
+rust = "crates/adapters/tests/coord_acceptance_ddl.rs::MemberRole::as_db_str"
+fixture = "crates/adapters/tests/coord_acceptance_ddl.rs::acceptance_closed_sets_match_db"
+
+[contract."private.run_acceptances/run_acceptances_gate_kind_check"]
+migrations = ["0370_coord_acceptance_foundation.sql"]
+rust = "crates/adapters/tests/coord_acceptance_ddl.rs::GateKind::as_db_str"
+fixture = "crates/adapters/tests/coord_acceptance_ddl.rs::acceptance_closed_sets_match_db"
+
+[contract."private.run_acceptances/run_acceptances_verifier_kind_check"]
+migrations = ["0370_coord_acceptance_foundation.sql"]
+rust = "crates/adapters/tests/coord_acceptance_ddl.rs::VerifierKind::as_db_str"
+fixture = "crates/adapters/tests/coord_acceptance_ddl.rs::acceptance_closed_sets_match_db"
+
+[contract."private.run_acceptances/run_acceptances_evidence_origin_check"]
+migrations = ["0370_coord_acceptance_foundation.sql"]
+rust = "crates/adapters/tests/coord_acceptance_ddl.rs::EvidenceOrigin::as_db_str"
+fixture = "crates/adapters/tests/coord_acceptance_ddl.rs::acceptance_closed_sets_match_db"
+
+[contract."private.run_acceptances/run_acceptances_result_check"]
+migrations = ["0370_coord_acceptance_foundation.sql"]
+rust = "crates/adapters/tests/coord_acceptance_ddl.rs::AcceptanceResult::as_db_str"
+fixture = "crates/adapters/tests/coord_acceptance_ddl.rs::acceptance_closed_sets_match_db"
+
 [contract."control.memory_get_lease_slots/memory_get_lease_slots_operation_check"]
 migrations = ["0365_memory_read_lease_operation.sql", "0367_ordinary_read_lease_operations.sql"]
 rust = "crates/adapters/src/audited_read_quota.rs::MemoryReadOperation::as_str"
