@@ -528,7 +528,8 @@ impl GatewayMcpApplication {
         }
     }
 
-    /// Test-only issuer injection. Production bootstrap uses [`crate::bootstrap::McpWiring`].
+    /// Issuer injection for production bootstrap and tests. [`crate::bootstrap::McpWiring::new`]
+    /// leaves the issuer unset so the composition root can keep the W2 `new_wired` call shape.
     pub fn with_batch_issuer(
         mut self,
         issuer: Arc<dyn humaux_application::remember::BatchIssuerPort>,

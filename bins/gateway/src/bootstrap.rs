@@ -615,18 +615,7 @@ impl GatewayBootstrap {
         let pool = RuntimeDbPool::connect_with(&self.pg_dsn, &self.pool_settings)
             .await
             .map_err(|_| BootstrapError::new("HUMAUX_GATEWAY_PG_DSN", "connection rejected"))?;
-        let batch_issuer = if self.batch_issuer_pg_dsn.is_empty() {
-            None
-        } else {
-            Some(Arc::new(
-                // dep: PostgreSQL(role_batch_issuer) — optional dedicated issuer pool; empty DSN leaves begin_batch fail-closed
-                BatchIssuerDbPool::connect(&self.batch_issuer_pg_dsn)
-                    .await
-                    .map_err(|_| {
-                        BootstrapError::new(BATCH_ISSUER_PG_DSN_KEY, "connection rejected")
-                    })?,
-            ))
-        };
+        let batch_issuer = connect_optional_batch_issuer(&self.batch_issuer_pg_dsn).await?;
         let session_lock = acquire_gateway_lock(&pool, &self.deployment)
             .await
             .map_err(|code| BootstrapError::new(DEPLOYMENT_KEY, code.as_str()))?;
@@ -642,7 +631,7 @@ impl GatewayBootstrap {
         let mut application = GatewayMcpApplication::new_wired(
             catalog,
             guard.clone(),
-            McpWiring::new(Arc::clone(&pool)).with_batch_issuer(batch_issuer),
+            McpWiring::new(Arc::clone(&pool)),
             self.remember_policy,
             self.remember_event_kind,
             self.context_bootstrap,
@@ -661,6 +650,7 @@ impl GatewayBootstrap {
         .map_err(|_| BootstrapError::new(ENUMERATION_TTL_KEY, "must be positive seconds"))?
         .with_task_coordination(pool.clone(), self.task_lease_ttl)
         .map_err(|_| BootstrapError::new(TASK_LEASE_TTL_KEY, "must be positive seconds"))?;
+        application = inject_optional_batch_issuer(application, batch_issuer);
         let mut semantic = None;
         match self.semantic_recall {
             Some(config) => {
@@ -831,6 +821,34 @@ fn parse_artifact_upload_root(
         ));
     }
     Ok(Some(root))
+}
+
+/// Opens the optional `role_batch_issuer` pool. An empty DSN leaves `remember.begin_batch` fail-closed.
+async fn connect_optional_batch_issuer(
+    dsn: &str,
+) -> Result<Option<Arc<BatchIssuerDbPool>>, BootstrapError> {
+    if dsn.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(
+        // dep: PostgreSQL(role_batch_issuer) — optional dedicated issuer pool; empty DSN leaves begin_batch fail-closed
+        BatchIssuerDbPool::connect(dsn)
+            .await
+            .map_err(|_| BootstrapError::new(BATCH_ISSUER_PG_DSN_KEY, "connection rejected"))?,
+    )))
+}
+
+/// Injects the dedicated issuer after `new_wired` so the W2 composition-root call stays a bare `McpWiring::new`.
+fn inject_optional_batch_issuer(
+    application: GatewayMcpApplication,
+    issuer: Option<Arc<BatchIssuerDbPool>>,
+) -> GatewayMcpApplication {
+    match issuer {
+        Some(issuer) => application.with_batch_issuer(Arc::new(
+            humaux_adapters::batch::PostgresBatchIssuer::from_shared(issuer),
+        )),
+        None => application,
+    }
 }
 
 /// Bind the configured quarantine volume to the gateway before it starts serving.
@@ -2699,27 +2717,17 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            continuity: ContinuityFactory(
-                Arc::clone(&runtime_pool),
-                &ContinuityFactories::POSTGRES,
-            ),
             batch_issuer: None,
             batch_status: Arc::new(humaux_adapters::batch::PostgresBatchStatus::from_shared(
                 Arc::clone(&runtime_pool),
             )),
             batch_quota: Arc::new(
-                humaux_adapters::quota_repo::PostgresBatchQuota::from_shared(runtime_pool),
+                humaux_adapters::quota_repo::PostgresBatchQuota::from_shared(Arc::clone(
+                    &runtime_pool,
+                )),
             ),
+            continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
-    }
-
-    pub(crate) fn with_batch_issuer(mut self, issuer: Option<Arc<BatchIssuerDbPool>>) -> Self {
-        self.batch_issuer = issuer.map(|pool| {
-            Arc::new(humaux_adapters::batch::PostgresBatchIssuer::from_shared(
-                pool,
-            )) as Arc<dyn BatchIssuerPort>
-        });
-        self
     }
 }
 
