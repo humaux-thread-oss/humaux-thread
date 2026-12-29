@@ -28,8 +28,13 @@
     },
     "result": { "type": "string", "enum": ["PASS", "FAIL", "PENDING", "UNKNOWN"] },
     "receipt_head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-    "receipt_environment": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "receipt_attempt": { "type": "integer", "minimum": 1 },
+    "receipt_environment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[ -~]+$"
+    },
+    "receipt_attempt": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "job_idempotency_key": { "type": "string", "minLength": 1 }
   },
   "required": [

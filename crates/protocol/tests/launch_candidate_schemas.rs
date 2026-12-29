@@ -4,9 +4,10 @@
 //! Depends-on: crates=[jsonschema, serde_json]; services=[]; env=[]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [all five `contracts/mcp/launch-candidate` schemas compile under `should_validate_formats(true)`;
-//!   valid launch payloads pass; unknown fields, WAIVED, client verifier spoof, and malformed UUID/SHA/date-time
-//!   fail; `x-humaux-operation` on both new input schemas names the launch operation, `coordination:manage`,
-//!   `mcp.billable_operations.per_period`, and `ordinary1`]
+//!   valid launch payloads pass; unknown fields, WAIVED, client verifier spoof, malformed UUID/SHA/date-time,
+//!   `fencing_token` above `i64::MAX`, `receipt_attempt` above `i32::MAX`, and multibyte UTF-8 in ASCII-bounded
+//!   acceptance strings fail; `x-humaux-operation` on both new input schemas names the launch operation,
+//!   `coordination:manage`, `mcp.billable_operations.per_period`, and `ordinary1`]
 //! Spec: ADR-0143 §1; ADR-0106 D-C; ADR-0106 D-D; ADR-0109; §33.1
 
 use jsonschema::Validator;
@@ -31,6 +32,10 @@ const UUID_C: &str = "018f0000-0000-7000-8000-000000000003";
 const UUID_D: &str = "018f0000-0000-7000-8000-000000000004";
 const SHA256: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HEAD_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const I64_MAX: u64 = 9_223_372_036_854_775_807;
+const I64_MAX_PLUS_ONE: u64 = 9_223_372_036_854_775_808;
+const I32_MAX: u64 = 2_147_483_647;
+const I32_MAX_PLUS_ONE: u64 = 2_147_483_648;
 
 fn compile(source: &str) -> Validator {
     let schema: Value = serde_json::from_str(source).expect("schema JSON");
@@ -196,11 +201,21 @@ fn handoff_input_accepts_optional_facet_scope_and_nonempty_lists() {
     empty_lists["facet"]["evidence"] = json!([]);
     empty_lists["facet"]["removals"] = json!([]);
     accept(&validator, &empty_lists);
+
+    accept(
+        &validator,
+        &with_field(handoff_input(), "fencing_token", json!(I64_MAX)),
+    );
 }
 
 #[test]
 fn handoff_output_accepts_receipt_json_shape() {
-    accept(&compile(HANDOFF_OUTPUT), &handoff_output());
+    let validator = compile(HANDOFF_OUTPUT);
+    accept(&validator, &handoff_output());
+    accept(
+        &validator,
+        &with_field(handoff_output(), "fencing_token", json!(I64_MAX)),
+    );
 }
 
 #[test]
@@ -216,13 +231,24 @@ fn record_acceptance_input_accepts_standard_and_independent_review_gates() {
     review["gate_kind"] = json!("INDEPENDENT_REVIEW");
     review["reviewer_instance_id"] = json!(UUID_D);
     accept(&validator, &review);
+
+    accept(
+        &validator,
+        &with_field(record_acceptance_input(), "receipt_attempt", json!(I32_MAX)),
+    );
 }
 
 #[test]
 fn record_acceptance_output_accepts_receipt_json_shape() {
+    let validator = compile(RECORD_ACCEPTANCE_OUTPUT);
+    accept(&validator, &record_acceptance_output());
     accept(
-        &compile(RECORD_ACCEPTANCE_OUTPUT),
-        &record_acceptance_output(),
+        &validator,
+        &with_field(
+            record_acceptance_output(),
+            "receipt_attempt",
+            json!(I32_MAX),
+        ),
     );
 }
 
@@ -278,6 +304,10 @@ fn handoff_rejects_token_key_uuid_and_digest_faults() {
     reject(
         &validator,
         &with_field(handoff_input(), "fencing_token", json!(-1)),
+    );
+    reject(
+        &validator,
+        &with_field(handoff_input(), "fencing_token", json!(I64_MAX_PLUS_ONE)),
     );
     reject(
         &validator,
@@ -350,6 +380,37 @@ fn record_acceptance_rejects_waived_spoof_and_gate_faults() {
         &validator,
         &with_field(record_acceptance_input(), "receipt_attempt", json!(0)),
     );
+    reject(
+        &validator,
+        &with_field(
+            record_acceptance_input(),
+            "receipt_attempt",
+            json!(I32_MAX_PLUS_ONE),
+        ),
+    );
+    let cjk64 = "汉".repeat(64);
+    assert_eq!(cjk64.chars().count(), 64);
+    assert_eq!(cjk64.len(), 192);
+    reject(
+        &validator,
+        &with_field(
+            record_acceptance_input(),
+            "criterion_version",
+            json!(cjk64.clone()),
+        ),
+    );
+    reject(
+        &validator,
+        &with_field(
+            record_acceptance_input(),
+            "receipt_environment",
+            json!(cjk64.clone()),
+        ),
+    );
+    reject(
+        &validator,
+        &with_field(record_acceptance_input(), "criterion_id", json!(cjk64)),
+    );
     let mut review = record_acceptance_input();
     review["gate_kind"] = json!("INDEPENDENT_REVIEW");
     reject(&validator, &review);
@@ -379,6 +440,10 @@ fn output_schemas_reject_missing_extra_and_closed_set_faults() {
         &handoff,
         &with_field(handoff_output(), "created_at", json!("2026-12-29")),
     );
+    reject(
+        &handoff,
+        &with_field(handoff_output(), "fencing_token", json!(I64_MAX_PLUS_ONE)),
+    );
 
     let acceptance = compile(RECORD_ACCEPTANCE_OUTPUT);
     reject(
@@ -399,6 +464,23 @@ fn output_schemas_reject_missing_extra_and_closed_set_faults() {
             record_acceptance_output(),
             "evidence_origin",
             json!("NotAnOrigin"),
+        ),
+    );
+    reject(
+        &acceptance,
+        &with_field(
+            record_acceptance_output(),
+            "receipt_attempt",
+            json!(I32_MAX_PLUS_ONE),
+        ),
+    );
+    let cjk64 = "汉".repeat(64);
+    reject(
+        &acceptance,
+        &with_field(
+            record_acceptance_output(),
+            "receipt_environment",
+            json!(cjk64),
         ),
     );
 }
