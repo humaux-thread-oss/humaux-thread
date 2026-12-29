@@ -43,6 +43,10 @@ SELECT NOT EXISTS (SELECT FROM coord.handoffs)
                    AND conname = 'handoffs_task_run_fkey')
    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'coord.handoffs'::regclass
                AND tgname = 'handoffs_immutable' AND NOT tgisinternal)
+   AND EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'coord' AND p.proname = 'check_handoff_seal'
+                 AND pg_get_functiondef(p.oid) LIKE '%run_finished_at IS NOT NULL%'
+                 AND pg_get_functiondef(p.oid) LIKE '%run_lease_expires_at <= clock_timestamp()%')
    AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
         WHERE oid = 'coord.handoffs'::regclass)
    AND EXISTS (SELECT FROM pg_policy WHERE polrelid = 'coord.handoffs'::regclass

@@ -1242,7 +1242,7 @@ role_maintenance  无 DELETE / TRUNCATE；修复只能靠 UPDATE，且只在 §6
 
 落点逐一对齐：
 
-- **Sealed hand-off（0369，ADR-0143 §3，M18-HANDOFF-0）**：`coord.handoffs` 按租户 FORCE RLS。`role_gateway` 持有 `SELECT, INSERT`，`role_private_worker`、`role_consolidation_worker`、`role_public_worker`、`role_retrieval_worker` 与 `role_maintenance` 只有 `SELECT`。任何 runtime 角色都没有 `UPDATE` / `DELETE`；owner 触发器拒绝改写和删除。`task_run_id` 保持 NOT NULL，并由插入触发器核对当前 run 与 fence；不建到 EXCLUDED `coord.task_runs` 的外键，以免破坏备份目录的外键闭包。
+- **Sealed hand-off（0369，ADR-0143 §3，M18-HANDOFF-0）**：`coord.handoffs` 按租户 FORCE RLS。`role_gateway` 持有 `SELECT, INSERT`，`role_private_worker`、`role_consolidation_worker`、`role_public_worker`、`role_retrieval_worker` 与 `role_maintenance` 只有 `SELECT`。任何 runtime 角色都没有 `UPDATE` / `DELETE`；owner 触发器拒绝改写和删除。`task_run_id` 保持 NOT NULL，并由插入触发器核对当前 run、fence 与有效租约（`finished_at IS NULL AND lease_expires_at > clock_timestamp()`）；不建到 EXCLUDED `coord.task_runs` 的外键，以免破坏备份目录的外键闭包。
 
 - **Quota lease ledger（0350，M04-3，§72.2.1）**：`control.quota_leases` 和 `ops.usage_journal` 按租户 FORCE RLS，任何非属主角色（含 PUBLIC）无直接表级或列级权限。claim / spend 的 owner 门只授予 `role_gateway` 执行，seal / settle / reap 的 owner 门只授予 `role_maintenance` 执行。流水日叶由现有 partition adopter 复制父表策略并登记。
 

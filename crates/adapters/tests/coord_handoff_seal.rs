@@ -6,7 +6,8 @@
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[humaux-testkit, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [each handle owns throwaway tenants and purges them on drop; gateway assertions run
-//!   under role_gateway with the tenant GUC; missing migration 0369 fails the fixture]
+//!   under role_gateway with the tenant GUC; a seal requires an active lease
+//!   (finished_at IS NULL AND lease_expires_at > clock_timestamp()); missing migration 0369 fails the fixture]
 //! Spec: ADR-0109 D-C; ADR-0143 §3; §62; §79.2
 
 use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
@@ -320,6 +321,61 @@ fn seed_second_run(handle: &mut Handle, seal: &Seal) -> Seal {
         task_run_id,
         fencing_token: 2,
     }
+}
+
+#[test]
+fn finished_run_cannot_seal_a_handoff() {
+    run_db_fixture::<SealFixture, _>("finished_run_cannot_seal_a_handoff", |mut handle| {
+        let seal = seed(&mut handle);
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.task_runs SET finished_at = clock_timestamp() WHERE task_run_id = $1",
+                &[&seal.task_run_id],
+            )
+            .expect("finish the run");
+        as_tenant(&mut handle.gateway, seal.tenant_id);
+        let error = insert_seal(&mut handle.gateway, &seal, "handoff-finished")
+            .expect_err("finished run must not seal");
+        assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+        let landed: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM coord.handoffs WHERE idempotency_key = 'handoff-finished'",
+                &[],
+            )
+            .expect("count rejected seal")
+            .get(0);
+        assert_eq!(landed, 0);
+    });
+}
+
+#[test]
+fn expired_lease_cannot_seal_a_handoff() {
+    run_db_fixture::<SealFixture, _>("expired_lease_cannot_seal_a_handoff", |mut handle| {
+        let seal = seed(&mut handle);
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.task_runs SET lease_expires_at = clock_timestamp() - interval '1 second'
+                 WHERE task_run_id = $1",
+                &[&seal.task_run_id],
+            )
+            .expect("expire the lease");
+        as_tenant(&mut handle.gateway, seal.tenant_id);
+        let error = insert_seal(&mut handle.gateway, &seal, "handoff-expired")
+            .expect_err("expired lease must not seal");
+        assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+        let landed: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM coord.handoffs WHERE idempotency_key = 'handoff-expired'",
+                &[],
+            )
+            .expect("count rejected seal")
+            .get(0);
+        assert_eq!(landed, 0);
+    });
 }
 
 #[test]

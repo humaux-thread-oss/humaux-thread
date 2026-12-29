@@ -48,12 +48,14 @@ ALTER TABLE coord.handoffs
     REFERENCES private.continuity_projects (tenant_id, project_id);
 -- task_run_id stays NOT NULL. A foreign key to EXCLUDED coord.task_runs would break
 -- G-M23-3b backup closure, the same reason private.evidence_task_runs is EXCLUDED.
--- coord.check_handoff_seal() still requires the named run, task and fence.
+-- coord.check_handoff_seal() still requires the named run, task and fence, and an
+-- active lease: finished_at IS NULL AND lease_expires_at > clock_timestamp().
 
 CREATE INDEX handoffs_tenant_task_idx ON coord.handoffs (tenant_id, task_id);
 
--- INSERT proves the seal names the current task authority and the run's fence. RLS still
--- applies: the inserting role must see the task and the run. UPDATE and DELETE never succeed.
+-- INSERT proves the seal names the current task authority, the run's fence, and an active
+-- lease (finished_at IS NULL AND lease_expires_at > clock_timestamp()). RLS still applies:
+-- the inserting role must see the task and the run. UPDATE and DELETE never succeed.
 CREATE FUNCTION coord.check_handoff_seal() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, coord AS $$
 DECLARE
@@ -64,6 +66,8 @@ DECLARE
   task_fence bigint;
   run_task uuid;
   run_fence bigint;
+  run_finished_at timestamptz;
+  run_lease_expires_at timestamptz;
 BEGIN
   IF TG_OP <> 'INSERT' THEN
     RAISE EXCEPTION 'coord.handoffs records are immutable' USING ERRCODE = '23514';
@@ -75,8 +79,8 @@ BEGIN
     FROM coord.tasks t
    WHERE t.tenant_id = NEW.tenant_id AND t.task_id = NEW.task_id;
 
-  SELECT r.task_id, r.fencing_token
-    INTO run_task, run_fence
+  SELECT r.task_id, r.fencing_token, r.finished_at, r.lease_expires_at
+    INTO run_task, run_fence, run_finished_at, run_lease_expires_at
     FROM coord.task_runs r
    WHERE r.tenant_id = NEW.tenant_id AND r.task_run_id = NEW.task_run_id;
 
@@ -88,8 +92,11 @@ BEGIN
      OR task_project IS DISTINCT FROM NEW.project_id
      OR task_project_version IS DISTINCT FROM NEW.task_project_version
      OR task_binding_version IS DISTINCT FROM NEW.customer_binding_version
-     OR task_epoch IS DISTINCT FROM NEW.authorization_epoch THEN
-    RAISE EXCEPTION 'handoff seal must match the current task, run and fence'
+     OR task_epoch IS DISTINCT FROM NEW.authorization_epoch
+     OR run_finished_at IS NOT NULL
+     OR run_lease_expires_at IS NULL
+     OR run_lease_expires_at <= clock_timestamp() THEN
+    RAISE EXCEPTION 'handoff seal must match the current task, run, fence and active lease'
       USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
