@@ -994,6 +994,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.event_identity`
 - reads `private.events`
 - reads `private.evidence_affects`
+- reads `private.evidence_mentions`
 - reads `private.evidence_objects`
 - reads `private.evidence_projects`
 - reads `private.evidence_sources`
@@ -1029,8 +1030,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.run_acceptances`
 - reads `private.some_new_table`
 - reads `private.some_untracked_table`
+- reads `private.subject_aliases`
 - reads `private.subject_keys`
 - reads `private.subject_relations`
+- reads `private.subject_resolution_events`
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `private.task_binding_grants`
@@ -4433,6 +4436,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.event_identity`
 - reads `private.events`
 - reads `private.evidence_affects`
+- reads `private.evidence_mentions`
 - reads `private.evidence_objects`
 - reads `private.evidence_projects`
 - reads `private.evidence_sources`
@@ -4468,8 +4472,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.run_acceptances`
 - reads `private.some_new_table`
 - reads `private.some_untracked_table`
+- reads `private.subject_aliases`
 - reads `private.subject_keys`
 - reads `private.subject_relations`
+- reads `private.subject_resolution_events`
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `private.task_binding_grants`
@@ -8749,6 +8755,7 @@ written by:
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -9861,6 +9868,7 @@ written by:
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
@@ -10080,6 +10088,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -13083,6 +13092,17 @@ written by:
 
 executed by:
 
+### `private.evidence_mentions`
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
+executed by:
+
 ### `private.evidence_objects`
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
@@ -13255,6 +13275,7 @@ written by:
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -14453,6 +14474,14 @@ written by:
 
 executed by:
 
+### `private.normalize_subject_key`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
 ### `private.note_heads`
 read by:
 - (no process): `adapters::tests::note_history`
@@ -15014,6 +15043,17 @@ written by:
 
 executed by:
 
+### `private.subject_aliases`
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
+executed by:
+
 ### `private.subject_keys`
 read by:
 - (no process): `adapters::tests::subject_keys_converge`
@@ -15023,6 +15063,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::memory_subjects_link`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
@@ -15062,6 +15103,17 @@ written by:
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-private-worker): `adapters::relation_repo`
 - process(humaux-retrieval-worker): `adapters::relation_repo`
+
+executed by:
+
+### `private.subject_resolution_events`
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
 
@@ -15126,6 +15178,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
@@ -16948,6 +17001,7 @@ executed by:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
@@ -17166,6 +17220,7 @@ executed by:
 - `adapters::tests::retrieve_read_your_writes`
 - `adapters::tests::scheduler_exactly_once`
 - `adapters::tests::serving_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
@@ -18227,6 +18282,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
@@ -18972,6 +19028,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -19263,6 +19320,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`
@@ -19394,6 +19452,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::continuity_0137_cleanup`
@@ -25410,6 +25469,15 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/stream_repo.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/subject_graph_ddl.rs`
 db-bound (default run): yes
 
 services (computed):

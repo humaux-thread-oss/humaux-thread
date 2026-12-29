@@ -651,7 +651,9 @@ owned_tables = [
   "private.messages",
   "private.note_heads",
   "private.observations",
+  "private.subject_aliases",
   "private.subject_keys",
+  "private.subject_resolution_events",
   "private.subject_roles",
   "private.subjects",
 ]
@@ -1191,6 +1193,7 @@ kind = "core"
 legacy_m = ["M28"]
 owned_tables = [
   "private.entities",
+  "private.evidence_mentions",
   "private.relations",
 ]
 may_depend_on = [
@@ -2779,6 +2782,10 @@ contexts = ["document_acquisition", "identity_access", "knowledge_lifecycle", "w
 [[shared_file]]
 path = "crates/adapters/tests/subject_registry_rls.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/subject_graph_ddl.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_association", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
 path = "crates/adapters/tests/support/a2_fixture.rs"

@@ -56,6 +56,16 @@ migrations = ["0345_document_version_read.sql"]
 rust = "crates/domain/src/lifecycle_types.rs::SubjectKind::as_str"
 fixture = "crates/adapters/tests/subject_registry_rls.rs::subject_checks_match_domain_enums"
 
+[contract."private.subject_resolution_events/subject_resolution_events_kind_check"]
+migrations = ["0371_subject_key_normalization_aliases.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::SubjectResolutionEventKind::as_str"
+fixture = "crates/adapters/tests/subject_graph_ddl.rs::enum_contracts_match_pg_catalog"
+
+[contract."private.evidence_mentions/evidence_mentions_status_check"]
+migrations = ["0371_subject_key_normalization_aliases.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::EvidenceMentionStatus::as_str"
+fixture = "crates/adapters/tests/subject_graph_ddl.rs::enum_contracts_match_pg_catalog"
+
 [contract."private.document_receipts/@ingest_channel"]
 migrations = ["0345_document_version_read.sql"]
 rust = "crates/domain/src/document.rs::IngestChannel::as_str"

@@ -1,7 +1,7 @@
 //! `domain::lifecycle_types` — shared lifecycle identifiers (§49) and subject kinds (§6.1.3, ADR-0078).
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error]
 //! Called-by: [domain::context::budget_views, tests]
-//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds and 0349/0350 labels]
+//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds, 0349/0350 labels, and 0371 resolution/mention labels]
 //! Spec: Baseline §6.1.3; §49; §59; §78.2; ADR-0130
 //! §59 freezes the seven scope ids in `domain::ids`; lifecycle and subject ids live on separate axes.
 
@@ -341,6 +341,55 @@ impl PartitionRegistryKey {
     }
 }
 
+/// `private.subject_resolution_events.event_kind` (migration 0371, ADR-0145 D3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectResolutionEventKind {
+    Merge,
+    Unmerge,
+    KeyLink,
+    AliasAdd,
+}
+
+impl SubjectResolutionEventKind {
+    pub const ALL: [Self; 4] = [Self::Merge, Self::Unmerge, Self::KeyLink, Self::AliasAdd];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "MERGE",
+            Self::Unmerge => "UNMERGE",
+            Self::KeyLink => "KEY_LINK",
+            Self::AliasAdd => "ALIAS_ADD",
+        }
+    }
+}
+
+/// `private.evidence_mentions.resolution_status` (migration 0371, ADR-0145 D4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceMentionStatus {
+    Resolved,
+    Unresolved,
+    NoEntity,
+    Failed,
+}
+
+impl EvidenceMentionStatus {
+    pub const ALL: [Self; 4] = [
+        Self::Resolved,
+        Self::Unresolved,
+        Self::NoEntity,
+        Self::Failed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resolved => "RESOLVED",
+            Self::Unresolved => "UNRESOLVED",
+            Self::NoEntity => "NO_ENTITY",
+            Self::Failed => "FAILED",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +487,16 @@ mod tests {
                 "RETRIEVAL_QUERY_LOG",
                 "USAGE_JOURNAL",
             ],
+        );
+        assert_labels(
+            &SubjectResolutionEventKind::ALL,
+            SubjectResolutionEventKind::as_str,
+            &["MERGE", "UNMERGE", "KEY_LINK", "ALIAS_ADD"],
+        );
+        assert_labels(
+            &EvidenceMentionStatus::ALL,
+            EvidenceMentionStatus::as_str,
+            &["RESOLVED", "UNRESOLVED", "NO_ENTITY", "FAILED"],
         );
     }
 }
