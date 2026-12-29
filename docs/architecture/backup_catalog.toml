@@ -579,6 +579,16 @@ class = "KNOWLEDGE"
 owner = "M18"
 basis = "M18:156; D1"
 
+["coord.candidate_members"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-B sealed candidate members; D1 principle"
+
+["coord.candidates"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-B sealed candidates; D1 principle"
+
 ["coord.customer_binding_receipts"]
 class = "KNOWLEDGE"
 owner = "M18"
@@ -601,6 +611,16 @@ owner = "M18"
 basis = "M18:156; D1"
 reason = "ephemeral coordination state (D1)"
 
+["coord.outputs"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-B run outputs; D1 principle"
+
+["coord.run_inputs"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-B run inputs; D1 principle"
+
 ["coord.startup_read_slots"]
 class = "KNOWLEDGE"
 owner = "M18"
@@ -610,6 +630,11 @@ basis = "ADR-0142 H2; consumed startup sequences must survive restore"
 class = "KNOWLEDGE"
 owner = "M18"
 basis = "ADR-0141; confirmed task customer authority"
+
+["coord.task_plan_revisions"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-A frozen gate policy; D1 principle"
 
 ["coord.task_runs"]
 class = "EXCLUDED"
@@ -1258,6 +1283,11 @@ class = "EXCLUDED"
 owner = "M11"
 basis = "map:327; D1 principle"
 reason = "short-lived query-source log (carries expires_at)"
+
+["private.run_acceptances"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-D single acceptance store; D1 principle"
 
 ["private.subject_keys"]
 class = "KNOWLEDGE"
