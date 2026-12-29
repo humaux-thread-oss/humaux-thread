@@ -10,14 +10,20 @@
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
 //!   exhaustion is QuotaExhausted and a PG error DependencyUnavailable, never an allow;
 //!   `quota_window_horizon_seconds` has one
-//!   `.set()` ([`record_quota_window_horizon`]) and its sample is computed at render time, never cached]
-//! Spec: Baseline §41.2; §72.2.1; ADR-0072
+//!   `.set()` ([`record_quota_window_horizon`]) and its sample is computed at render time, never cached;
+//!   trusted usage-key redispatch authorizes the current tenant, principal, workspace and original operation
+//!   before any ledger or quota lookup, and HTTP cannot supply that stable key]
+//! Spec: Baseline §41.2; §72.2.1; ADR-0072; ADR-0092 D-C
 //!
 //! The gateway consumes existing windows; only maintenance can invoke their issuer.
 
 use std::time::Duration;
 
-use humaux_domain::{error::ErrorCode, identity::AuthorizationScope, ids::TenantId};
+use humaux_domain::{
+    error::ErrorCode,
+    identity::{AuthorizationScope, PrincipalId},
+    ids::{TenantId, WorkspaceId},
+};
 use sqlx::{Row, postgres::PgRow, types::time::OffsetDateTime};
 use uuid::Uuid;
 
@@ -180,6 +186,75 @@ pub async fn issue_window(
 impl humaux_application::read_quota::OnboardingQuotaIssuer for MaintenanceDbPool {
     async fn issue_onboarding_quota(&self, tenant: TenantId) -> Result<(), ErrorCode> {
         issue_window(self, tenant).await.map(|_| ())
+    }
+}
+
+/// Server-held original usage-key dispatch. HTTP request fields cannot construct this value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerUsageDispatch {
+    pub request_id: Uuid,
+    pub tenant_id: TenantId,
+    pub principal_id: PrincipalId,
+    pub workspace_id: Option<WorkspaceId>,
+    pub operation: String,
+}
+
+/// Outcome of trusted internal usage-key redispatch. [`Self::Retired`] is non-retryable.
+#[derive(Debug)]
+pub enum UsageRedispatch {
+    Created(QuotaReservation),
+    Existing(ReservationStatus),
+    Retired,
+}
+
+/// ADR-0092 G-M19-6: authorize the current scope against the server-held original dispatch
+/// before any ledger or quota lookup.
+pub fn authorize_usage_redispatch(
+    current: &AuthorizationScope,
+    original: &ServerUsageDispatch,
+) -> Result<(), ErrorCode> {
+    validate_auth(current)?;
+    if current.tenant_id() != original.tenant_id {
+        return Err(ErrorCode::TenantBoundary);
+    }
+    if current.principal() != original.principal_id {
+        return Err(ErrorCode::Forbidden);
+    }
+    if let Some(workspace) = original.workspace_id
+        && !current.allowed_workspace_ids().contains(&workspace)
+    {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(())
+}
+
+/// Trusted internal-only redispatch of a stable server-issued usage key (ADR-0092 D-C).
+///
+/// Callers must pass the original server-held `request_id` and identity. This entry is not
+/// reachable from HTTP fields. Authorization runs before [`reserve_bmo`].
+pub async fn redispatch_usage_key(
+    pool: &RuntimeDbPool,
+    current: &AuthorizationScope,
+    original: &ServerUsageDispatch,
+    request_fingerprint: &str,
+    ttl: Duration,
+) -> Result<UsageRedispatch, ErrorCode> {
+    authorize_usage_redispatch(current, original)?;
+    match reserve_bmo(
+        pool,
+        current,
+        original.request_id,
+        &original.operation,
+        request_fingerprint,
+        ttl,
+    )
+    .await?
+    {
+        ReserveResult::Created(lease) => Ok(UsageRedispatch::Created(lease)),
+        ReserveResult::Existing(ReservationStatus::FingerprintRetired) => {
+            Ok(UsageRedispatch::Retired)
+        }
+        ReserveResult::Existing(status) => Ok(UsageRedispatch::Existing(status)),
     }
 }
 
@@ -622,4 +697,92 @@ pub fn quota_window_horizon_seconds(now_unix: i64) -> Option<i64> {
         .values()
         .min()
         .map(|end| end.saturating_sub(now_unix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use humaux_domain::{
+        identity::BoundedSet,
+        ids::{UserId, WorkspaceId},
+    };
+
+    fn dispatch(
+        tenant: u128,
+        principal: u128,
+        workspace: Option<u128>,
+    ) -> (AuthorizationScope, ServerUsageDispatch) {
+        let tenant_id = TenantId(Uuid::from_u128(tenant));
+        let principal_id = PrincipalId(Uuid::from_u128(principal));
+        let workspace_id = workspace.map(|id| WorkspaceId(Uuid::from_u128(id)));
+        let allowed = match workspace_id {
+            Some(id) => BoundedSet::new([id]).unwrap(),
+            None => BoundedSet::new([]).unwrap(),
+        };
+        let auth = AuthorizationScope::new(
+            tenant_id,
+            principal_id,
+            Some(UserId(Uuid::from_u128(principal))),
+            allowed,
+        );
+        let original = ServerUsageDispatch {
+            request_id: Uuid::from_u128(0x73),
+            tenant_id,
+            principal_id,
+            workspace_id,
+            operation: "remember.put".to_owned(),
+        };
+        (auth, original)
+    }
+
+    #[test]
+    fn authorize_usage_redispatch_accepts_matching_scope() {
+        let (auth, original) = dispatch(1, 2, Some(3));
+        assert_eq!(authorize_usage_redispatch(&auth, &original), Ok(()));
+    }
+
+    #[test]
+    fn authorize_usage_redispatch_rejects_foreign_tenant_before_lookup() {
+        let (auth, mut original) = dispatch(1, 2, Some(3));
+        original.tenant_id = TenantId(Uuid::from_u128(9));
+        assert_eq!(
+            authorize_usage_redispatch(&auth, &original),
+            Err(ErrorCode::TenantBoundary)
+        );
+    }
+
+    #[test]
+    fn authorize_usage_redispatch_rejects_foreign_principal_before_lookup() {
+        let (auth, mut original) = dispatch(1, 2, Some(3));
+        original.principal_id = PrincipalId(Uuid::from_u128(8));
+        assert_eq!(
+            authorize_usage_redispatch(&auth, &original),
+            Err(ErrorCode::Forbidden)
+        );
+    }
+
+    #[test]
+    fn authorize_usage_redispatch_rejects_revoked_workspace_before_lookup() {
+        let (auth, mut original) = dispatch(1, 2, Some(3));
+        original.workspace_id = Some(WorkspaceId(Uuid::from_u128(4)));
+        assert_eq!(
+            authorize_usage_redispatch(&auth, &original),
+            Err(ErrorCode::Forbidden)
+        );
+    }
+
+    #[test]
+    fn authorize_usage_redispatch_rejects_nil_current_identity() {
+        let (_, original) = dispatch(1, 2, Some(3));
+        let auth = AuthorizationScope::new(
+            TenantId(Uuid::nil()),
+            PrincipalId(Uuid::from_u128(2)),
+            None,
+            BoundedSet::new([]).unwrap(),
+        );
+        assert_eq!(
+            authorize_usage_redispatch(&auth, &original),
+            Err(ErrorCode::Unauthorized)
+        );
+    }
 }
