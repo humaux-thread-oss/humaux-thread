@@ -1,9 +1,9 @@
 //! `gateway::tests::ops_listener` — the real `humaux-gateway` binary's ops surface (ADR-0061 D-B, D-C, D-F): the
 //!   loopback `/metrics` and `/status`, the dependency-truthful status-word `/readyz`, the readiness flip on a removed
 //!   retrieval socket and on a PostgreSQL that refuses connections, the drain window, and no secret in `/status`.
-//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations] w=[ops.schema_migrations], PostgreSQL(role_gateway) x=[ops.gateway_missing_migration],
+//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations] w=[ops.schema_migrations], PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) x=[ops.gateway_missing_migration],
 //!   HTTP(loopback), UDS(serve), subprocess(humaux-gateway), subprocess(kill)];
-//!   env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
+//!   env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_ROLE_PASSWORD_BATCH_ISSUER, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::tests::support::throwaway_db, gateway::bootstrap, humaux-testkit, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [every listener port is taken free at run time on 127.0.0.1 and every socket is the test's own; the
@@ -69,6 +69,30 @@ fn env_or_skip(test: &str, name: &str, dep: ExternalDep) -> Option<String> {
         Some(v) => Some(v),
         None => {
             skip_or_fail(test, &format!("missing object: {name}"), dep);
+            None
+        }
+    }
+}
+
+/// `BatchIssuerDbPool::connect` requires `current_user == "role_batch_issuer"`. CI exports
+/// `HUMAUX_TEST_PG_DSN` plus `HUMAUX_ROLE_PASSWORD_BATCH_ISSUER`, not the issuer DSN itself.
+fn batch_issuer_dsn_for_canary(test: &str) -> Option<String> {
+    if let Some(dsn) = std::env::var("HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        return Some(dsn);
+    }
+    let admin = env_or_skip(test, "HUMAUX_TEST_PG_DSN", ExternalDep::Postgres)?;
+    match humaux_testkit::role_login_dsn(&admin, "role_batch_issuer", |key| std::env::var(key).ok())
+    {
+        Ok(dsn) => Some(dsn),
+        Err(missing) => {
+            skip_or_fail(
+                test,
+                &format!("missing object: {missing}"),
+                ExternalDep::Postgres,
+            );
             None
         }
     }
@@ -679,11 +703,28 @@ fn status_never_carries_a_secret_value() {
         .map(|e| e.name)
         .collect();
     assert!(secrets.len() >= 5, "{secrets:?}");
+    let issuer_dsn = if secrets
+        .iter()
+        .any(|name| name == "HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN")
+    {
+        let Some(issuer_dsn) = batch_issuer_dsn_for_canary(test) else {
+            return;
+        };
+        Some(issuer_dsn)
+    } else {
+        None
+    };
     let mut canaries = Vec::new();
     for (n, name) in secrets.iter().enumerate() {
         // Hex-valid so the hex keys still parse; the DSN carries it as its application_name.
         let canary = format!("c34ca{n:03x}");
-        let value = if name.ends_with("_DSN") {
+        let value = if name == "HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN" {
+            let issuer = issuer_dsn
+                .as_deref()
+                .expect("issuer DSN resolved for the issuer secret");
+            let sep = if issuer.contains('?') { '&' } else { '?' };
+            format!("{issuer}{sep}application_name={canary}")
+        } else if name.ends_with("_DSN") {
             let sep = if dsn.contains('?') { '&' } else { '?' };
             format!("{dsn}{sep}application_name={canary}")
         } else {
