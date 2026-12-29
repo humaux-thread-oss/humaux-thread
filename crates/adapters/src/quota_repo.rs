@@ -1,5 +1,5 @@
 //! `adapters::quota_repo` — §72.2.1: durable, tenant-bound quota reservations.
-//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.recovered_usage_keys] w=[control.quota_windows,
+//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.operation_receipts, control.recovered_usage_keys] w=[control.quota_windows,
 //!   control.usage_reservations] x=[control.issue_quota_window,
 //!   control.reap_quota_reservations, control.reap_quota_leases, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
@@ -250,52 +250,80 @@ impl ServerUsageDispatch {
         ))
     }
 
-    /// Recover a stable server-held key from the reservation or recovered-key ledger.
+    /// Recover a stable server-held key from persisted recovered-key or reservation rows.
+    /// Workspace and operation come only from those rows, never from the caller.
     pub async fn recover(
         pool: &RuntimeDbPool,
         origin: &AuthorizationScope,
         request_id: Uuid,
-        workspace_id: Option<WorkspaceId>,
-        operation: impl Into<String>,
     ) -> Result<Self, ErrorCode> {
-        let operation = operation.into();
-        validate_dispatch_issue(origin, workspace_id, &operation)?;
+        validate_auth(origin)?;
         if request_id.is_nil() {
             return Err(ErrorCode::InvalidInput);
         }
         // dep: PostgreSQL(role_gateway) — recover a server-held usage key after origin authorization
         let mut txn = pool.pool().begin().await.map_err(db_error)?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *txn)
+            .await
+            .map_err(db_error)?;
         bind_tenant(
             &mut txn,
             origin.tenant_id(),
             origin.user_id().map(|id| id.0),
         )
         .await?;
-        let reserved = sqlx::query_scalar::<_, Uuid>(
-            "SELECT principal_id FROM control.usage_reservations WHERE tenant_id=$1 AND request_id=$2",
+        let recovered = sqlx::query(
+            "SELECT principal_id, operation, scope_kind, scope_id
+             FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
         )
         .bind(origin.tenant_id().0)
         .bind(request_id)
         .fetch_optional(&mut *txn)
         .await
         .map_err(db_error)?;
-        let principal = if let Some(principal) = reserved {
-            principal
+        let (workspace_id, operation) = if let Some(row) = recovered {
+            persisted_dispatch_metadata(
+                origin,
+                field(&row, "principal_id")?,
+                field(&row, "operation")?,
+                Some((field(&row, "scope_kind")?, field(&row, "scope_id")?)),
+            )?
         } else {
-            sqlx::query_scalar::<_, Uuid>(
-                "SELECT principal_id FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
+            let row = sqlx::query(
+                "SELECT reservation_id, principal_id, operation
+                 FROM control.usage_reservations WHERE tenant_id=$1 AND request_id=$2",
             )
             .bind(origin.tenant_id().0)
             .bind(request_id)
             .fetch_optional(&mut *txn)
             .await
             .map_err(db_error)?
-            .ok_or(ErrorCode::NotFound)?
+            .ok_or(ErrorCode::NotFound)?;
+            let reservation_id: Uuid = field(&row, "reservation_id")?;
+            // role_gateway cannot SELECT control.erasure_retirement_proofs; recovered_usage_keys
+            // already persists that proof scope, and live keys keep scope on the receipt.
+            let scope = sqlx::query(
+                "SELECT scope_kind, scope_id FROM control.operation_receipts
+                 WHERE tenant_id=$1 AND reservation_id=$2",
+            )
+            .bind(origin.tenant_id().0)
+            .bind(reservation_id)
+            .fetch_optional(&mut *txn)
+            .await
+            .map_err(db_error)?
+            .map(|scope| {
+                Ok::<_, ErrorCode>((field(&scope, "scope_kind")?, field(&scope, "scope_id")?))
+            })
+            .transpose()?;
+            persisted_dispatch_metadata(
+                origin,
+                field(&row, "principal_id")?,
+                field(&row, "operation")?,
+                scope,
+            )?
         };
         txn.commit().await.map_err(db_error)?;
-        if principal != origin.principal().0 {
-            return Err(ErrorCode::Forbidden);
-        }
         Ok(Self::issue(request_id, origin, workspace_id, operation))
     }
 
@@ -312,6 +340,50 @@ impl ServerUsageDispatch {
             workspace_id,
             operation,
         }
+    }
+}
+
+fn persisted_dispatch_metadata(
+    origin: &AuthorizationScope,
+    principal_id: Uuid,
+    operation: String,
+    scope: Option<(String, Uuid)>,
+) -> Result<(Option<WorkspaceId>, String), ErrorCode> {
+    if principal_id != origin.principal().0 {
+        return Err(ErrorCode::Forbidden);
+    }
+    if operation.is_empty() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let workspace_id = match scope {
+        Some((scope_kind, scope_id)) => {
+            workspace_from_persisted_scope(origin, &scope_kind, scope_id)?
+        }
+        None => None,
+    };
+    Ok((workspace_id, operation))
+}
+
+fn workspace_from_persisted_scope(
+    origin: &AuthorizationScope,
+    scope_kind: &str,
+    scope_id: Uuid,
+) -> Result<Option<WorkspaceId>, ErrorCode> {
+    match scope_kind {
+        "workspace" => {
+            let workspace = WorkspaceId(scope_id);
+            if !origin.allowed_workspace_ids().contains(&workspace) {
+                return Err(ErrorCode::Forbidden);
+            }
+            Ok(Some(workspace))
+        }
+        "tenant" => {
+            if scope_id != origin.tenant_id().0 {
+                return Err(ErrorCode::TenantBoundary);
+            }
+            Ok(None)
+        }
+        _ => Err(ErrorCode::InvalidInput),
     }
 }
 

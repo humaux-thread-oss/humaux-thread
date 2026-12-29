@@ -2912,16 +2912,63 @@ fn recovered_usage_dispatch(
     h: &Handle,
     rig: &Rig,
     request: Uuid,
-    operation: &str,
 ) -> humaux_adapters::quota_repo::ServerUsageDispatch {
     h.rt.block_on(humaux_adapters::quota_repo::ServerUsageDispatch::recover(
         &h.runtime,
         &matching_usage_scope(h, rig),
         request,
-        usage_workspace(h),
-        operation,
     ))
     .unwrap()
+}
+
+fn persisted_usage_metadata(
+    h: &mut Handle,
+    request: Uuid,
+) -> (String, Option<humaux_domain::ids::WorkspaceId>) {
+    if let Some(row) = h
+        .admin
+        .query_opt(
+            "SELECT operation, scope_kind, scope_id
+               FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
+            &[&h.tenant_id, &request],
+        )
+        .unwrap()
+    {
+        return persisted_scope_metadata(row.get(0), row.get(1), row.get(2));
+    }
+    let row = h
+        .admin
+        .query_one(
+            "SELECT u.operation, r.scope_kind, r.scope_id
+               FROM control.usage_reservations u
+               LEFT JOIN control.operation_receipts r
+                 ON (r.tenant_id, r.reservation_id) = (u.tenant_id, u.reservation_id)
+              WHERE u.tenant_id=$1 AND u.request_id=$2",
+            &[&h.tenant_id, &request],
+        )
+        .unwrap();
+    match (
+        row.get::<_, Option<String>>(1),
+        row.get::<_, Option<Uuid>>(2),
+    ) {
+        (Some(scope_kind), Some(scope_id)) => {
+            persisted_scope_metadata(row.get(0), scope_kind, scope_id)
+        }
+        _ => (row.get(0), None),
+    }
+}
+
+fn persisted_scope_metadata(
+    operation: String,
+    scope_kind: String,
+    scope_id: Uuid,
+) -> (String, Option<humaux_domain::ids::WorkspaceId>) {
+    let workspace_id = match scope_kind.as_str() {
+        "workspace" => Some(humaux_domain::ids::WorkspaceId(scope_id)),
+        "tenant" => None,
+        other => panic!("unexpected persisted usage scope_kind {other}"),
+    };
+    (operation, workspace_id)
 }
 
 fn matching_usage_scope(h: &Handle, rig: &Rig) -> humaux_domain::identity::AuthorizationScope {
@@ -2964,9 +3011,15 @@ fn usage_ledger_counts(h: &mut Handle) -> (i64, i64, i64, i64) {
 
 fn assert_retired_reserve(h: &mut Handle, rig: &Rig, request: Uuid, fingerprint: &str) {
     use humaux_adapters::quota_repo::UsageRedispatch;
-    use humaux_domain::error::ErrorCode;
+    use humaux_domain::{
+        error::ErrorCode,
+        identity::{AuthorizationScope, BoundedSet},
+    };
     let matching = matching_usage_scope(h, rig);
-    let original = recovered_usage_dispatch(h, rig, request, "remember.put");
+    let original = recovered_usage_dispatch(h, rig, request);
+    let (operation, workspace_id) = persisted_usage_metadata(h, request);
+    assert_eq!(original.operation(), operation);
+    assert_eq!(original.workspace_id(), workspace_id);
     let different = "b".repeat(64);
     let before = usage_ledger_counts(h);
     for digest in [fingerprint, &different] {
@@ -2975,16 +3028,26 @@ fn assert_retired_reserve(h: &mut Handle, rig: &Rig, request: Uuid, fingerprint:
             Ok(UsageRedispatch::Retired)
         ));
     }
-    let foreign_principal = recovered_usage_dispatch(h, rig, request, "remember.put");
+    let foreign_principal = recovered_usage_dispatch(h, rig, request);
     assert_eq!(
         redispatch_usage(h, &h.auth, &foreign_principal, fingerprint).unwrap_err(),
         ErrorCode::Forbidden
     );
-    let wrong_operation = recovered_usage_dispatch(h, rig, request, "memory.note_put");
-    assert!(matches!(
-        redispatch_usage(h, &matching, &wrong_operation, fingerprint),
-        Err(ErrorCode::Conflict)
-    ));
+    let revoked_workspace = AuthorizationScope::new(
+        matching.tenant_id(),
+        matching.principal(),
+        matching.user_id(),
+        BoundedSet::new([]).unwrap(),
+    );
+    assert_eq!(
+        h.rt.block_on(humaux_adapters::quota_repo::ServerUsageDispatch::recover(
+            &h.runtime,
+            &revoked_workspace,
+            request,
+        ))
+        .unwrap_err(),
+        ErrorCode::Forbidden
+    );
     assert_eq!(usage_ledger_counts(h), before);
 }
 
@@ -2995,7 +3058,7 @@ fn assert_internal_usage_redispatch(h: &mut Handle, rig: &Rig, retired: Uuid, fi
         ids::TenantId,
     };
     let matching = matching_usage_scope(h, rig);
-    let occupied = recovered_usage_dispatch(h, rig, retired, "remember.put");
+    let occupied = recovered_usage_dispatch(h, rig, retired);
     let unoccupied = minted_usage_dispatch(h, rig, "remember.put");
     let before = usage_ledger_counts(h);
 
