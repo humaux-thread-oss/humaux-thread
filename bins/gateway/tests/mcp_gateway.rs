@@ -2069,11 +2069,21 @@ async fn assert_authenticated_transport_negatives(
     address: SocketAddr,
     credential: &SyntheticServiceCredential,
 ) {
-    let headers = tool_call_headers("remember", &credential.bearer);
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .execute(
+                "UPDATE control.api_keys SET scopes = scopes || ARRAY['artifact:manage'] \
+                 WHERE api_key_id=$1",
+                &[&credential.api_key_id],
+            )
+            .expect("owner grants artifact:manage for the declared-only witness");
+    });
+    let headers = tool_call_headers("artifact", &credential.bearer);
     let unsupported = call_params(
-        "remember",
+        "artifact",
         json!({
-            "action":"put_batch", "content":"batch put stays closed", "batch_id":Uuid::now_v7()
+            "action":"status", "artifact_id": Uuid::now_v7()
         }),
     );
     let no_bmo_before = blocking_counts(handle);
@@ -2467,27 +2477,9 @@ async fn assert_status_and_closed_put(
     )
     .await;
     assert_not_found_without_counts(&missing.1);
-
-    let put_batch = remember_tool(
-        address,
-        bearer,
-        9,
-        json!({
-            "action":"put_batch",
-            "content":"still closed",
-            "batch_id": batch_id
-        }),
-    )
-    .await;
-    assert_eq!(
-        tool_error_code(&put_batch.1),
-        "DEPENDENCY_UNAVAILABLE",
-        "{}",
-        put_batch.1
-    );
 }
 
-/// M07-BATCH-2: begin_batch and batch_status wiring, metering, and fail-closed put_batch.
+/// M07-BATCH-2: begin_batch and batch_status wiring and metering.
 #[test]
 fn remember_begin_batch_and_batch_status_gateway_wiring() {
     run_db_fixture::<Fixture, _>("remember batch gateway wiring", |mut handle| {
@@ -2823,6 +2815,357 @@ fn remember_begin_batch_rejects_an_empty_workspace_set() {
                 denied.1
             );
             assert_eq!(tokio::task::block_in_place(|| ticket_count(&mut handle)), 0);
+            server.abort();
+        });
+        purge_batch_tickets(&mut handle);
+    });
+}
+
+fn issued_remaining(handle: &mut Handle, batch_id: Uuid) -> i64 {
+    handle
+        .admin
+        .query_one(
+            "SELECT count(*) FROM private.ingest_tickets \
+             WHERE tenant_id=$1 AND batch_id=$2 AND state='ISSUED'",
+            &[&handle.tenant_id, &batch_id],
+        )
+        .expect("owner counts remaining issued tickets")
+        .get(0)
+}
+
+fn evidence_count(handle: &mut Handle) -> i64 {
+    counts(handle).0
+}
+
+async fn issue_batch(address: SocketAddr, bearer: &str, declared_count: u32) -> String {
+    let issued = remember_tool(
+        address,
+        bearer,
+        1,
+        json!({
+            "action":"begin_batch",
+            "client_batch_id": Uuid::now_v7(),
+            "declared_count": declared_count
+        }),
+    )
+    .await;
+    issued.1["result"]["structuredContent"]["batch_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("begin_batch issued a batch: {}", issued.1))
+        .to_owned()
+}
+
+fn assert_batch_counts(body: &Value, expected: i64, redeemed: i64, remaining: i64) {
+    let aggregate = &body["result"]["structuredContent"];
+    assert_eq!(aggregate["expected"], expected, "{body}");
+    assert_eq!(aggregate["redeemed"], redeemed, "{body}");
+    assert_eq!(aggregate["remaining"], remaining, "{body}");
+}
+
+async fn put_batch_accepted(
+    address: SocketAddr,
+    bearer: &str,
+    id: u64,
+    batch_id: &str,
+    ordinal: i64,
+    remaining: i64,
+) {
+    let put = remember_tool(
+        address,
+        bearer,
+        id,
+        json!({
+            "action":"put_batch",
+            "content": format!("batch write {ordinal}"),
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    let receipt = &put.1["result"]["structuredContent"];
+    assert_eq!(put.0, 200, "{}", put.1);
+    assert_eq!(receipt["status"], "accepted", "{}", put.1);
+    assert_eq!(receipt["batch_id"], batch_id);
+    assert_eq!(receipt["ordinal"], ordinal);
+    assert_eq!(receipt["remaining"], remaining);
+    assert!(receipt["evidence_id"].is_string(), "{}", put.1);
+    assert_eq!(receipt["event_id"], receipt["evidence_id"]);
+}
+
+async fn assert_put_batch_loop(handle: &mut Handle, address: SocketAddr, bearer: &str) {
+    let before = tokio::task::block_in_place(|| consumed_bmo(handle));
+    let batch_id = issue_batch(address, bearer, 2).await;
+    let after_begin = tokio::task::block_in_place(|| consumed_bmo(handle));
+    assert_eq!(
+        after_begin,
+        before + 2,
+        "begin_batch prepaid declared_count"
+    );
+
+    let status = remember_tool(
+        address,
+        bearer,
+        2,
+        json!({"action":"batch_status", "batch_id": batch_id}),
+    )
+    .await;
+    assert_batch_counts(&status.1, 2, 0, 2);
+
+    put_batch_accepted(address, bearer, 3, &batch_id, 1, 1).await;
+    put_batch_accepted(address, bearer, 4, &batch_id, 2, 0).await;
+
+    let done = remember_tool(
+        address,
+        bearer,
+        5,
+        json!({"action":"batch_status", "batch_id": batch_id}),
+    )
+    .await;
+    assert_batch_counts(&done.1, 2, 2, 0);
+
+    let evidence_before = tokio::task::block_in_place(|| evidence_count(handle));
+    let exhausted = remember_tool(
+        address,
+        bearer,
+        6,
+        json!({
+            "action":"put_batch",
+            "content":"third write must conflict",
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    assert_eq!(tool_error_code(&exhausted.1), "CONFLICT", "{}", exhausted.1);
+    let still = remember_tool(
+        address,
+        bearer,
+        7,
+        json!({"action":"batch_status", "batch_id": batch_id}),
+    )
+    .await;
+    assert_batch_counts(&still.1, 2, 2, 0);
+    assert_eq!(
+        tokio::task::block_in_place(|| evidence_count(handle)),
+        evidence_before,
+        "exhausted put_batch writes no evidence"
+    );
+    assert_eq!(
+        tokio::task::block_in_place(|| consumed_bmo(handle)),
+        after_begin,
+        "put_batch charges no second BMO unit"
+    );
+}
+
+/// M07-BATCH-3: put_batch redeems one ticket per write and never recharges BMO (§34.2 / §60).
+#[test]
+fn remember_put_batch_redeems_tickets_without_a_second_quota_debit() {
+    run_db_fixture::<Fixture, _>("remember put_batch loop", |mut handle| {
+        let rt = handle.rt.handle().clone();
+        let credential = batch_writer(&mut handle, "p", 8);
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let issuer = rt.block_on(issuer_pool());
+        let app = application(&handle, runtime)
+            .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            assert_put_batch_loop(&mut handle, address, &credential.bearer).await;
+            server.abort();
+        });
+        purge_batch_tickets(&mut handle);
+    });
+}
+
+async fn assert_illegal_put_batch(address: SocketAddr, bearer: &str, batch_id: &str) {
+    let empty = remember_tool(
+        address,
+        bearer,
+        2,
+        json!({"action":"put_batch", "content":"", "batch_id": batch_id}),
+    )
+    .await;
+    assert_eq!(empty.0, 400, "{}", empty.1);
+    assert_eq!(tool_error_code(&empty.1), "INVALID_INPUT", "{}", empty.1);
+
+    let nul = remember_tool(
+        address,
+        bearer,
+        3,
+        json!({"action":"put_batch", "content":"a\u{0}b", "batch_id": batch_id}),
+    )
+    .await;
+    assert_eq!(tool_error_code(&nul.1), "INVALID_INPUT", "{}", nul.1);
+}
+
+async fn assert_hidden_put_batch(
+    address: SocketAddr,
+    owner: &str,
+    foreign_ws: &str,
+    other_writer: &str,
+    batch_id: &str,
+) {
+    let hidden_ws = remember_tool(
+        address,
+        foreign_ws,
+        4,
+        json!({
+            "action":"put_batch",
+            "content":"foreign workspace",
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    assert!(
+        matches!(
+            tool_error_code(&hidden_ws.1),
+            "NOT_FOUND" | "FORBIDDEN" | "TENANT_BOUNDARY"
+        ),
+        "foreign workspace batch must be refused: {}",
+        hidden_ws.1
+    );
+
+    let foreign_batch = issue_batch(address, other_writer, 1).await;
+    let hidden_tenant = remember_tool(
+        address,
+        owner,
+        5,
+        json!({
+            "action":"put_batch",
+            "content":"foreign tenant",
+            "batch_id": foreign_batch
+        }),
+    )
+    .await;
+    assert_eq!(
+        tool_error_code(&hidden_tenant.1),
+        "NOT_FOUND",
+        "{}",
+        hidden_tenant.1
+    );
+}
+
+fn expire_owner_batch(handle: &mut Handle, batch_uuid: Uuid) {
+    handle
+        .admin
+        .execute(
+            "UPDATE private.ingest_tickets \
+             SET expires_at = clock_timestamp() - interval '1 hour' \
+             WHERE tenant_id=$1 AND batch_id=$2",
+            &[&handle.tenant_id, &batch_uuid],
+        )
+        .expect("owner expires the fixture batch");
+}
+
+async fn assert_put_batch_negatives(
+    handle: &mut Handle,
+    address: SocketAddr,
+    owner: &str,
+    foreign_ws: &str,
+    other_writer: &str,
+) {
+    let batch_id = issue_batch(address, owner, 2).await;
+    let batch_uuid = Uuid::parse_str(&batch_id).expect("batch uuid");
+    let remaining_before = tokio::task::block_in_place(|| issued_remaining(handle, batch_uuid));
+    let evidence_before = tokio::task::block_in_place(|| evidence_count(handle));
+
+    assert_illegal_put_batch(address, owner, &batch_id).await;
+    assert_hidden_put_batch(address, owner, foreign_ws, other_writer, &batch_id).await;
+
+    tokio::task::block_in_place(|| expire_owner_batch(handle, batch_uuid));
+    let expired = remember_tool(
+        address,
+        owner,
+        6,
+        json!({
+            "action":"put_batch",
+            "content":"expired batch",
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    assert_eq!(tool_error_code(&expired.1), "CONFLICT", "{}", expired.1);
+    assert_eq!(
+        tokio::task::block_in_place(|| issued_remaining(handle, batch_uuid)),
+        remaining_before,
+        "refused put_batch consumes no ticket"
+    );
+    assert_eq!(
+        tokio::task::block_in_place(|| evidence_count(handle)),
+        evidence_before,
+        "refused put_batch writes no evidence"
+    );
+}
+
+/// M07-BATCH-3: expired, illegal, and unauthorized put_batch calls leave tickets untouched.
+#[test]
+fn remember_put_batch_refuses_expired_illegal_and_foreign_batches() {
+    run_db_fixture::<Fixture, _>("put_batch foreign tenant", |mut other| {
+        let other_writer = batch_writer(&mut other, "q", 8);
+        run_db_fixture::<Fixture, _>("put_batch negatives", |mut handle| {
+            let rt = handle.rt.handle().clone();
+            let owner = batch_writer(&mut handle, "r", 8);
+            let foreign_ws = seed_foreign_workspace_writer(&mut handle);
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("fresh checked gateway pool");
+            let issuer = rt.block_on(issuer_pool());
+            let app = application(&handle, runtime)
+                .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+            rt.block_on(async {
+                let (address, server) = start(app).await;
+                assert_put_batch_negatives(
+                    &mut handle,
+                    address,
+                    &owner.bearer,
+                    &foreign_ws.bearer,
+                    &other_writer.bearer,
+                )
+                .await;
+                server.abort();
+            });
+            purge_batch_tickets(&mut handle);
+            purge_batch_tickets(&mut other);
+        });
+    });
+}
+
+/// M07-BATCH-3: put_batch uses the runtime pool only (§34.2 / G6-DB).
+#[test]
+fn remember_put_batch_does_not_borrow_the_issuer_pool() {
+    run_db_fixture::<Fixture, _>("put_batch without issuer pool", |mut handle| {
+        let rt = handle.rt.handle().clone();
+        let credential = batch_writer(&mut handle, "s", 8);
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let issuer = rt.block_on(issuer_pool());
+        let issuer_app = application(&handle, runtime)
+            .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+        let batch_id = rt.block_on(async {
+            let (address, server) = start(issuer_app).await;
+            let batch_id = issue_batch(address, &credential.bearer, 1).await;
+            server.abort();
+            batch_id
+        });
+        let runtime = rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh checked gateway pool");
+        let app = application(&handle, runtime);
+        rt.block_on(async {
+            let (address, server) = start(app).await;
+            let put = remember_tool(
+                address,
+                &credential.bearer,
+                1,
+                json!({
+                    "action":"put_batch",
+                    "content":"runtime pool redeem",
+                    "batch_id": batch_id
+                }),
+            )
+            .await;
+            assert_eq!(put.0, 200, "{}", put.1);
+            assert_eq!(put.1["result"]["structuredContent"]["remaining"], 0);
             server.abort();
         });
         purge_batch_tickets(&mut handle);

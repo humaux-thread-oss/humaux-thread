@@ -50,8 +50,9 @@ use humaux_application::recall_read::{
 use humaux_application::remember::{
     AtomicRememberRequest, BatchIssuerPort, BatchQuotaClaim, BatchQuotaPort, BatchStatusService,
     BeginBatchIssued, BeginBatchRequest, BeginBatchService, NoteIntake, NoteReplaceOutcome,
-    json_has_nul, parse_affects, parse_filter, parse_mood, parse_subject_declaration, put_note,
-    remember as accept_remember, replace_note, resolve_batch_workspace,
+    PutBatchService, json_has_nul, parse_affects, parse_filter, parse_mood,
+    parse_subject_declaration, put_note, remember as accept_remember, replace_note,
+    resolve_batch_workspace,
 };
 use humaux_contracts::retrieval_config::ExperienceLookupBudget;
 use humaux_domain::{
@@ -131,8 +132,9 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 35] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 36] = [
     "remember.put",
+    "remember.put_batch",
     "remember.begin_batch",
     "remember.batch_status",
     "memory.note_put",
@@ -205,6 +207,7 @@ pub struct GatewayMcpApplication {
     batch_issuer: Option<Arc<dyn humaux_application::remember::BatchIssuerPort>>,
     batch_status: Arc<dyn humaux_application::remember::BatchStatusReadPort>,
     batch_quota: Arc<dyn humaux_application::remember::BatchQuotaPort>,
+    put_batch: Arc<dyn humaux_application::remember::PutBatchPort>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
 }
@@ -500,6 +503,7 @@ impl GatewayMcpApplication {
             batch_issuer,
             batch_status,
             batch_quota,
+            put_batch,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -524,6 +528,7 @@ impl GatewayMcpApplication {
             batch_issuer,
             batch_status,
             batch_quota,
+            put_batch,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
@@ -755,6 +760,70 @@ impl GatewayMcpApplication {
             "remaining": status.remaining,
             "expired": status.expired,
             "expires_at": rfc3339(status.expires_at)?,
+        }))
+    }
+
+    async fn remember_put_batch(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let wire = PutBatchWire::from_raw(raw_arguments, value)?;
+        let batch_id = wire.batch_id;
+        let writer = Arc::clone(&self.put_batch);
+        let policy = self.remember_policy.clone();
+        let bootstrap = self.context_bootstrap.clone();
+        let event_kind = self.remember_event_kind;
+        let accepted = self
+            .guard
+            .run_put_batch(context, operation, move |request| {
+                let writer = Arc::clone(&writer);
+                let policy = policy.clone();
+                let bootstrap = bootstrap.clone();
+                async move {
+                    let service = PutBatchService::new(writer);
+                    // §34.2: v2 put_batch has no workspace_id; route from the authorized batch.
+                    let workspace = service
+                        .authorized_workspace(request.authorization(), batch_id)
+                        .await?;
+                    let (_, stream) = bootstrap.request_stream(
+                        request.authorization().tenant_id(),
+                        WorkspaceId(workspace),
+                    );
+                    let mut command = remember::command(
+                        request.authorization(),
+                        &policy,
+                        &stream,
+                        wire.content,
+                        PutClassification {
+                            visibility_class: policy.visibility_class(),
+                            data_class: policy.data_class(),
+                            event_kind,
+                        },
+                        None,
+                        OffsetDateTime::now_utc(),
+                        SubjectDeclaration::default(),
+                        Vec::new(),
+                        None,
+                    )?;
+                    command.batch_id = Some(batch_id);
+                    service.write(request.authorization(), command).await
+                }
+            })
+            .await?;
+        output(json!({
+            "evidence_id": accepted.evidence_id,
+            "event_id": accepted.evidence_id,
+            "processing_handle": accepted.processing_handle,
+            "consistency_token": accepted.consistency_token,
+            "status": accepted.status,
+            "batch_id": batch_id,
+            "ordinal": accepted.ticket_ordinal,
+            "remaining": accepted.batch_remaining,
+            "ticket_ordinal": accepted.ticket_ordinal,
+            "batch_remaining": accepted.batch_remaining,
         }))
     }
 
@@ -3519,6 +3588,10 @@ impl McpApplication for GatewayMcpApplication {
                 self.remember_put(context, &operation, &raw_arguments, &value)
                     .await
             }
+            "remember.put_batch" => {
+                self.remember_put_batch(context, &operation, &raw_arguments, &value)
+                    .await
+            }
             "remember.begin_batch" => {
                 self.remember_begin_batch(context, &operation, &raw_arguments, &value)
                     .await
@@ -3971,6 +4044,33 @@ impl NoteReplaceLeg {
         )
         .await
         .map_err(|error| GatewayGuard::receipt_write_error(context, error).code)
+    }
+}
+
+struct PutBatchWire {
+    content: PreparedEvidencePayload,
+    batch_id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct RawPutBatchWire {
+    content: Box<RawValue>,
+    batch_id: Uuid,
+}
+
+impl PutBatchWire {
+    fn from_raw(raw_arguments: &str, decoded: &Value) -> Result<Self, ErrorCode> {
+        let raw: RawPutBatchWire =
+            serde_json::from_str(raw_arguments).map_err(|_| ErrorCode::InvalidInput)?;
+        let content: Value =
+            serde_json::from_str(raw.content.get()).map_err(|_| ErrorCode::InvalidInput)?;
+        if decoded.get("content") != Some(&content) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(Self {
+            content: PreparedEvidencePayload::new(raw.content.get().as_bytes().to_vec(), content)?,
+            batch_id: raw.batch_id,
+        })
     }
 }
 

@@ -1699,6 +1699,54 @@ impl GatewayGuard {
         result
     }
 
+    /// Admit `remember.put_batch` without a second BMO debit (§34.2 / §60 transaction B).
+    /// Quota was prepaid at `remember.begin_batch`; this path authenticates, rate-limits,
+    /// audits, and lets the handler redeem one ticket on the runtime pool.
+    pub(crate) async fn run_put_batch<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let result = async {
+            let admitted = self.admit(context, operation, None).await?;
+            if operation.operation_key() != "remember.put_batch"
+                || operation.meter_kind() != MeterKind::BatchConsumption
+            {
+                return self
+                    .denied(
+                        context,
+                        operation,
+                        &admitted,
+                        ErrorCode::DependencyUnavailable,
+                    )
+                    .await;
+            }
+            match handler(admitted.request.clone()).await {
+                Ok(value) => {
+                    self.audit(
+                        context,
+                        &admitted.network,
+                        Some(admitted.request.authorization()),
+                        McpAuditAction::McpRequestFinished,
+                        operation.operation_key(),
+                        None,
+                    )
+                    .await?;
+                    Ok(value)
+                }
+                Err(code) => self.denied(context, operation, &admitted, code).await,
+            }
+        }
+        .await;
+        self.record_request(operation, &result);
+        result
+    }
+
     /// Admit `remember.batch_status` as a zeroControl read: auth first, then no quota or rate debit.
     pub(crate) async fn run_batch_status<T, F, Fut>(
         &self,
@@ -1855,7 +1903,9 @@ impl GatewayGuard {
                 .policy_facts(request.authorization())
                 .await?;
             let policy = read_quota::quota_policy(&facts, operation.feature_key())?;
-            if operation.meter_kind() == MeterKind::BatchConsumption {
+            if operation.meter_kind() == MeterKind::BatchConsumption
+                && operation.operation_key() != "remember.put_batch"
+            {
                 return Err(ErrorCode::DependencyUnavailable);
             }
             if operation.meter_kind() == MeterKind::BatchReservation

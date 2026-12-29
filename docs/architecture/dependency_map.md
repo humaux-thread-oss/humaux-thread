@@ -25892,9 +25892,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4873` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4878` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4883` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4877` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4882` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4887` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/tests/mcp_gateway.rs:1208` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1214` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1366` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL

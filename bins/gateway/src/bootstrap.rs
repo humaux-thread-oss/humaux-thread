@@ -2708,6 +2708,7 @@ pub(crate) struct McpWiring {
     pub(crate) batch_issuer: Option<Arc<dyn BatchIssuerPort>>,
     pub(crate) batch_status: Arc<dyn BatchStatusReadPort>,
     pub(crate) batch_quota: Arc<dyn BatchQuotaPort>,
+    pub(crate) put_batch: Arc<dyn PutBatchPort>,
 }
 
 impl McpWiring {
@@ -2726,6 +2727,9 @@ impl McpWiring {
                     &runtime_pool,
                 )),
             ),
+            put_batch: Arc::new(humaux_adapters::batch::PostgresPutBatch::from_shared(
+                Arc::clone(&runtime_pool),
+            )),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
@@ -3314,7 +3318,7 @@ use humaux_adapters::{
     operation_receipt::ReceiptStoreWiring,
 };
 use humaux_application::remember::{
-    BatchIssuerPort, BatchQuotaPort, BatchStatusReadPort, NoteStore, RememberStore,
+    BatchIssuerPort, BatchQuotaPort, BatchStatusReadPort, NoteStore, PutBatchPort, RememberStore,
 };
 
 fn receipt_store_wiring(pool: &RuntimeDbPool, epoch: i64) -> ReceiptStoreWiring<'_> {
