@@ -38,6 +38,8 @@ pub mod contribution_execution_repo;
 pub mod contribution_reasoner;
 pub mod contribution_repo;
 pub mod contribution_scan;
+/// ADR-0106 D-D: the single `record_acceptance` transaction over a sealed candidate.
+pub mod coord_acceptance_repo;
 pub mod coord_repo;
 /// ADR-0102: the one writer of `coord.tasks.project_id` and its Project CONTAINS Task mapping (§6.1.4, §30).
 pub mod coord_task_repo;
