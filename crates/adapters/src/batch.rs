@@ -4,4 +4,7 @@
 //! Invariants: [the issuer uses a separate pool and commits independently of Remember]
 //! Spec: Baseline §34.2; §60.1
 
-pub use crate::ingest_ticket_repo::{BatchError, BatchIssued, BeginBatchCommand, begin_batch};
+pub use crate::ingest_ticket_repo::{
+    BatchError, BatchIssued, BeginBatchCommand, PostgresBatchIssuer, PostgresBatchStatus,
+    batch_status, begin_batch,
+};

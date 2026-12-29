@@ -1,20 +1,22 @@
 //! `adapters::tests::artifact_intake` — Document intake privacy, deadline, probe and upgrade contracts.
 //! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, sha2, tokio, uuid];
-//!   services=[PostgreSQL(owner) r=[ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
+//!   services=[PostgreSQL(owner) r=[control.reasoning_capability_probes, ops.jobs, private.document_nodes, private.evidence_objects, private.upload_sessions]
 //!   w=[control.api_keys, control.memberships,
 //!   control.tenants, control.users, control.workspace_memberships, control.workspaces, private.upload_sessions],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::source, humaux-testkit]
+//!   modules=[adapters::document_repo, adapters::postgres, adapters::tests::support::throwaway_db, application::document_upload, domain::error, domain::identity, domain::ids, domain::lifecycle_types, domain::source, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [session contracts use disposable PostgreSQL fixtures and rolled-back rows]
 //! Spec: C-6, G-M17-7; ADR-0115, ADR-0116; M17-4b, M17-6, #312
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
 use humaux_application::document_upload::{CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia};
 use humaux_domain::{
+    ReasoningProbeLevel, ReasoningProbeModality, ReasoningProbeResult, UploadSessionMediaKind,
+    UploadSessionState, UploadSessionVisibilityClass,
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
@@ -23,6 +25,94 @@ use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+fn deployed_closed_set(client: &mut Client, table: &str, column: &str, expected: &[&str]) {
+    let defs: Vec<String> = client
+        .query(
+            "SELECT pg_get_constraintdef(c.oid)
+             FROM pg_constraint c
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+             WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2",
+            &[&table, &column],
+        )
+        .unwrap_or_else(|error| panic!("CHECK {table}.{column}: {error}"))
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    let expected: BTreeSet<_> = expected.iter().copied().collect();
+    let matched = defs.iter().any(|def| {
+        let literals: BTreeSet<_> = def.split('\'').skip(1).step_by(2).collect();
+        literals == expected
+    });
+    assert!(
+        matched,
+        "{table}.{column} deployed CHECK literals must equal {expected:?}; saw {defs:?}"
+    );
+}
+
+#[test]
+fn upload_sessions_closed_sets_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "upload_sessions_closed_sets_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — read the deployed upload_sessions CHECK catalog.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "state",
+        &UploadSessionState::ALL.map(UploadSessionState::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "media_kind",
+        &UploadSessionMediaKind::ALL.map(UploadSessionMediaKind::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "private.upload_sessions",
+        "visibility_class",
+        &UploadSessionVisibilityClass::ALL.map(UploadSessionVisibilityClass::as_str),
+    );
+}
+
+#[test]
+fn reasoning_capability_probe_closed_sets_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "reasoning_capability_probe_closed_sets_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — read the deployed reasoning_capability_probes CHECK catalog.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "modality",
+        &ReasoningProbeModality::ALL.map(ReasoningProbeModality::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "level",
+        &ReasoningProbeLevel::ALL.map(ReasoningProbeLevel::as_str),
+    );
+    deployed_closed_set(
+        &mut client,
+        "control.reasoning_capability_probes",
+        "result",
+        &ReasoningProbeResult::ALL.map(ReasoningProbeResult::as_str),
+    );
+}
 
 #[test]
 fn g_m17_7_workspace_shared_screenshot_is_rejected() {

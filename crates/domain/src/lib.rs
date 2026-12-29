@@ -75,6 +75,11 @@ pub mod knowledge;
 pub mod ledger;
 pub mod lifecycle;
 mod lifecycle_types;
+pub use lifecycle_types::{
+    PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState, ReasoningProbeLevel,
+    ReasoningProbeModality, ReasoningProbeResult, UploadSessionMediaKind, UploadSessionState,
+    UploadSessionVisibilityClass,
+};
 pub mod memory;
 mod memory_vocab;
 pub mod note;

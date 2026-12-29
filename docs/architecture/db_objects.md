@@ -3873,9 +3873,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
+- process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
 - process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
 - (no process): `adapters::tests::operation_receipts`
@@ -4053,6 +4061,7 @@ foreign keys (outgoing):
 - fk: drop_policy_id -> control.retention_policies (NULL)
 
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -5071,6 +5080,7 @@ foreign keys (outgoing):
 - fk: tenant_id, profile_id -> control.user_reasoning_profiles (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 
 written by:
 
@@ -7077,6 +7087,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::cost_repo`
@@ -7701,6 +7712,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -7888,6 +7900,22 @@ executed by:
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 
+### `coord.check_handoff_seal`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0369_coord_handoff_seal
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `coord.customer_binding_confirmation`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -7969,7 +7997,6 @@ grants (runtime roles):
 - role_consolidation_worker: SELECT
 - role_gateway: INSERT
 - role_gateway: SELECT
-- role_gateway: UPDATE
 - role_maintenance: SELECT
 - role_migration_owner: DELETE
 - role_migration_owner: INSERT
@@ -7984,13 +8011,18 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
-- fk: task_id -> coord.tasks (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, project_id -> private.continuity_projects (NOT NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 
 executed by:
 
@@ -8211,6 +8243,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
@@ -8280,6 +8313,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::project_tree`
@@ -12650,6 +12684,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -14638,17 +14673,22 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `maintenance::tests::serve`
+- process(cargo-xtask): `adapters::ingest_ticket_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::stream_repo`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::ingest_ticket_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::stream_repo`
+- process(humaux-maintenance): `adapters::ingest_ticket_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-private-worker): `adapters::ingest_ticket_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::ingest_ticket_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
