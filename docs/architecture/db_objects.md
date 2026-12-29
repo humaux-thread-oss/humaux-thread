@@ -7077,6 +7077,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::cost_repo`
@@ -7701,6 +7702,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -7888,6 +7890,22 @@ executed by:
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 
+### `coord.check_handoff_seal`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0369_coord_handoff_seal
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `coord.customer_binding_confirmation`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -7969,7 +7987,6 @@ grants (runtime roles):
 - role_consolidation_worker: SELECT
 - role_gateway: INSERT
 - role_gateway: SELECT
-- role_gateway: UPDATE
 - role_maintenance: SELECT
 - role_migration_owner: DELETE
 - role_migration_owner: INSERT
@@ -7984,13 +8001,18 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
-- fk: task_id -> coord.tasks (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, project_id -> private.continuity_projects (NOT NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 
 executed by:
 
@@ -8211,6 +8233,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
@@ -8280,6 +8303,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::project_tree`
@@ -12650,6 +12674,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
