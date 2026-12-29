@@ -4338,6 +4338,7 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -7089,6 +7090,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -7501,6 +7503,7 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::email_outbox`
@@ -7716,6 +7719,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -7840,10 +7844,12 @@ foreign keys (outgoing):
 - fk: tenant_id, candidate_id -> coord.candidates (NOT NULL)
 
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -7874,11 +7880,13 @@ foreign keys (outgoing):
 - fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -8406,10 +8414,12 @@ foreign keys (outgoing):
 - fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::coord_acceptance_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
@@ -8445,6 +8455,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8460,6 +8471,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
@@ -8510,6 +8522,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8531,6 +8544,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
@@ -10176,6 +10190,7 @@ read by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
@@ -10207,6 +10222,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::scheduler`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::contribution_execution_0131`
@@ -12904,6 +12920,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
@@ -13381,6 +13398,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::memory_attribution`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::coord_repo`
@@ -14276,6 +14294,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -14395,6 +14414,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
@@ -17544,11 +17564,14 @@ foreign keys (outgoing):
 - fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 
 executed by:
