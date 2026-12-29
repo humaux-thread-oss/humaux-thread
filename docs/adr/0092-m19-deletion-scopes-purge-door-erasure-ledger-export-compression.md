@@ -458,6 +458,12 @@ Check retirement under the existing key lock and short-circuit before any post-a
 an equivalent check with zero debit. Verify zero business changes, zero new usage reservations and zero subject
 attributed limit or billing changes for the retired path. [S11–S13, S15]
 
+The trusted usage-reservation retry entry is `adapters::quota_repo::redispatch_usage_key`. It accepts only a
+server-held stable `request_id` plus the original tenant, principal, workspace and operation. Current
+`AuthorizationScope` is checked before any ledger or quota lookup. A retired key returns the non-retryable
+`UsageRedispatch::Retired` terminal for matching and different arguments. HTTP continues to mint a fresh
+`request_id` and cannot select this entry. Production purge remains an L3 Owner gate and is not claimed here.
+
 **EC-3 completion through the existing guard (R75 P1.2).** Use the same real, confirmed EC-3 request with an
 exactly linked COMMITTED receipt and CONSUMED reservation. Run the maintenance purge/census and completion paths
 against PostgreSQL with the `evidence_closure_completion_guard` trigger enabled (migration 0325, PR #70). Show the

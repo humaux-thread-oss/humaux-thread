@@ -4,7 +4,7 @@
 //!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.entitlement_snapshots, control.erasure_ledger, control.erasure_retirement_proofs, control.operation_receipts, control.quota_windows, control.recovered_usage_keys, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, ops.usage_journal, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
 //!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.recovered_operation_keys, control.recovered_usage_keys, control.usage_reservations, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.purge_evidence_closure, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::quota_repo, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
-//!   domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
+//!   domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [only disposable CI databases; each refusal asserts its wire code and unchanged deletion footprint;
@@ -2326,8 +2326,10 @@ fn ledger_retire_clears_both_fingerprints_and_preserves_reserved_key() {
             assert_retired_wire(&same);
             assert_completion_fingerprint_faults(&mut h, request, reservation, &old_fingerprint);
             assert_closed_retirement_marker(&mut h, &mut maintenance, request);
-            assert_retired_reserve(&h, &rig, request_key, &old_fingerprint);
+            assert_retired_reserve(&mut h, &rig, request_key, &old_fingerprint);
+            assert_internal_usage_redispatch(&mut h, &rig, request_key, &old_fingerprint);
             assert_eq!(ledger_settlement(&mut h, reservation), settlement);
+            assert_active_usage_redispatch(&mut h, &rig);
             assert_http_retired_rate_order(&mut h, &rig, &put);
             assert_http_retired_admission(&mut h, &rig, &put, request_key);
         },
@@ -2889,46 +2891,280 @@ fn assert_completion_fingerprint_faults(
     }
 }
 
-fn assert_retired_reserve(h: &Handle, rig: &Rig, request: Uuid, fingerprint: &str) {
-    use humaux_adapters::quota_repo::{ReservationStatus, ReserveResult, reserve_bmo};
-    use humaux_domain::{
-        error::ErrorCode,
-        identity::{AuthorizationScope, PrincipalId},
+fn usage_workspace(h: &Handle) -> Option<humaux_domain::ids::WorkspaceId> {
+    Some(humaux_domain::ids::WorkspaceId(h.workspace_id))
+}
+
+fn minted_usage_dispatch(
+    h: &Handle,
+    rig: &Rig,
+    operation: &str,
+) -> humaux_adapters::quota_repo::ServerUsageDispatch {
+    humaux_adapters::quota_repo::ServerUsageDispatch::mint(
+        &matching_usage_scope(h, rig),
+        usage_workspace(h),
+        operation,
+    )
+    .unwrap()
+}
+
+fn recovered_usage_dispatch(
+    h: &Handle,
+    rig: &Rig,
+    request: Uuid,
+) -> humaux_adapters::quota_repo::ServerUsageDispatch {
+    h.rt.block_on(humaux_adapters::quota_repo::ServerUsageDispatch::recover(
+        &h.runtime,
+        &matching_usage_scope(h, rig),
+        request,
+    ))
+    .unwrap()
+}
+
+fn persisted_usage_metadata(
+    h: &mut Handle,
+    request: Uuid,
+) -> (String, Option<humaux_domain::ids::WorkspaceId>) {
+    if let Some(row) = h
+        .admin
+        .query_opt(
+            "SELECT operation, scope_kind, scope_id
+               FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
+            &[&h.tenant_id, &request],
+        )
+        .unwrap()
+    {
+        return persisted_scope_metadata(row.get(0), row.get(1), row.get(2));
+    }
+    let row = h
+        .admin
+        .query_one(
+            "SELECT u.operation, r.scope_kind, r.scope_id
+               FROM control.usage_reservations u
+               LEFT JOIN control.operation_receipts r
+                 ON (r.tenant_id, r.reservation_id) = (u.tenant_id, u.reservation_id)
+              WHERE u.tenant_id=$1 AND u.request_id=$2",
+            &[&h.tenant_id, &request],
+        )
+        .unwrap();
+    match (
+        row.get::<_, Option<String>>(1),
+        row.get::<_, Option<Uuid>>(2),
+    ) {
+        (Some(scope_kind), Some(scope_id)) => {
+            persisted_scope_metadata(row.get(0), scope_kind, scope_id)
+        }
+        _ => (row.get(0), None),
+    }
+}
+
+fn persisted_scope_metadata(
+    operation: String,
+    scope_kind: String,
+    scope_id: Uuid,
+) -> (String, Option<humaux_domain::ids::WorkspaceId>) {
+    let workspace_id = match scope_kind.as_str() {
+        "workspace" => Some(humaux_domain::ids::WorkspaceId(scope_id)),
+        "tenant" => None,
+        other => panic!("unexpected persisted usage scope_kind {other}"),
     };
-    let matching = AuthorizationScope::new(
+    (operation, workspace_id)
+}
+
+fn matching_usage_scope(h: &Handle, rig: &Rig) -> humaux_domain::identity::AuthorizationScope {
+    humaux_domain::identity::AuthorizationScope::new(
         h.auth.tenant_id(),
-        PrincipalId(rig.principal_id),
+        humaux_domain::identity::PrincipalId(rig.principal_id),
         h.auth.user_id(),
         h.auth.allowed_workspace_ids().clone(),
-    );
-    let reserve = |auth, operation, digest| {
-        h.rt.block_on(reserve_bmo(
-            &h.runtime,
-            auth,
-            request,
-            operation,
-            digest,
-            Duration::from_secs(60),
-        ))
+    )
+}
+
+fn redispatch_usage(
+    h: &Handle,
+    auth: &humaux_domain::identity::AuthorizationScope,
+    original: &humaux_adapters::quota_repo::ServerUsageDispatch,
+    digest: &str,
+) -> Result<humaux_adapters::quota_repo::UsageRedispatch, humaux_domain::error::ErrorCode> {
+    h.rt.block_on(humaux_adapters::quota_repo::redispatch_usage_key(
+        &h.runtime,
+        auth,
+        original,
+        digest,
+        Duration::from_secs(60),
+    ))
+}
+
+fn usage_ledger_counts(h: &mut Handle) -> (i64, i64, i64, i64) {
+    let row = h
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1),
+                    (SELECT count(*) FROM control.operation_receipts WHERE tenant_id=$1),
+                    (SELECT COALESCE(sum(reserved+consumed),0)::bigint FROM control.quota_windows WHERE tenant_id=$1),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1 AND status='RESERVED')",
+            &[&h.tenant_id],
+        )
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+fn assert_retired_reserve(h: &mut Handle, rig: &Rig, request: Uuid, fingerprint: &str) {
+    use humaux_adapters::quota_repo::UsageRedispatch;
+    use humaux_domain::{
+        error::ErrorCode,
+        identity::{AuthorizationScope, BoundedSet},
     };
+    let matching = matching_usage_scope(h, rig);
+    let original = recovered_usage_dispatch(h, rig, request);
+    let (operation, workspace_id) = persisted_usage_metadata(h, request);
+    assert_eq!(original.operation(), operation);
+    assert_eq!(original.workspace_id(), workspace_id);
     let different = "b".repeat(64);
+    let before = usage_ledger_counts(h);
     for digest in [fingerprint, &different] {
         assert!(matches!(
-            reserve(&matching, "remember.put", digest),
-            Ok(ReserveResult::Existing(
-                ReservationStatus::FingerprintRetired
-            ))
+            redispatch_usage(h, &matching, &original, digest),
+            Ok(UsageRedispatch::Retired)
         ));
     }
+    let foreign_principal = recovered_usage_dispatch(h, rig, request);
+    assert_eq!(
+        redispatch_usage(h, &h.auth, &foreign_principal, fingerprint).unwrap_err(),
+        ErrorCode::Forbidden
+    );
+    let revoked_workspace = AuthorizationScope::new(
+        matching.tenant_id(),
+        matching.principal(),
+        matching.user_id(),
+        BoundedSet::new([]).unwrap(),
+    );
+    assert_eq!(
+        h.rt.block_on(humaux_adapters::quota_repo::ServerUsageDispatch::recover(
+            &h.runtime,
+            &revoked_workspace,
+            request,
+        ))
+        .unwrap_err(),
+        ErrorCode::Forbidden
+    );
+    assert_eq!(usage_ledger_counts(h), before);
+}
+
+fn assert_internal_usage_redispatch(h: &mut Handle, rig: &Rig, retired: Uuid, fingerprint: &str) {
+    use humaux_domain::{
+        error::ErrorCode,
+        identity::{AuthorizationScope, BoundedSet},
+        ids::TenantId,
+    };
+    let matching = matching_usage_scope(h, rig);
+    let occupied = recovered_usage_dispatch(h, rig, retired);
+    let unoccupied = minted_usage_dispatch(h, rig, "remember.put");
+    let before = usage_ledger_counts(h);
+
+    let foreign_tenant = AuthorizationScope::new(
+        TenantId(Uuid::now_v7()),
+        matching.principal(),
+        matching.user_id(),
+        matching.allowed_workspace_ids().clone(),
+    );
+    let revoked_workspace = AuthorizationScope::new(
+        matching.tenant_id(),
+        matching.principal(),
+        matching.user_id(),
+        BoundedSet::new([]).unwrap(),
+    );
+    let unauthorized = [
+        (&h.auth, ErrorCode::Forbidden),
+        (&foreign_tenant, ErrorCode::TenantBoundary),
+        (&revoked_workspace, ErrorCode::Forbidden),
+    ];
+
+    let mut locked = h.admin.transaction().unwrap();
+    locked
+        .batch_execute(
+            "LOCK control.usage_reservations, control.recovered_usage_keys, control.quota_windows
+             IN ACCESS EXCLUSIVE MODE",
+        )
+        .unwrap();
+    for (auth, expected) in unauthorized {
+        for original in [&occupied, &unoccupied] {
+            let denied = h.rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    humaux_adapters::quota_repo::redispatch_usage_key(
+                        &h.runtime,
+                        auth,
+                        original,
+                        fingerprint,
+                        Duration::from_secs(60),
+                    ),
+                )
+                .await
+                .expect("unauthorized redispatch must not wait for ledger lookup")
+            });
+            assert_eq!(denied.unwrap_err(), expected);
+        }
+    }
+    locked.rollback().unwrap();
+    assert_eq!(usage_ledger_counts(h), before);
+
+    assert_gateway_src_cannot_redispatch();
+}
+
+fn assert_gateway_src_cannot_redispatch() {
+    let root = std::path::Path::new(file!())
+        .parent()
+        .and_then(|tests| tests.parent())
+        .map(|pkg| pkg.join("src"))
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from("src"));
+    let mut stack = vec![root];
+    let mut scanned = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            scanned += 1;
+            assert!(
+                !src.contains("redispatch_usage_key") && !src.contains("ServerUsageDispatch"),
+                "HTTP/gateway production code must not call redispatch_usage_key or construct ServerUsageDispatch: {}",
+                path.display()
+            );
+        }
+    }
+    assert!(scanned > 0, "gateway src scan found no Rust files");
+}
+
+fn assert_active_usage_redispatch(h: &mut Handle, rig: &Rig) {
+    use humaux_adapters::quota_repo::{UsageRedispatch, finish_reservation};
+    let matching = matching_usage_scope(h, rig);
+    let active = minted_usage_dispatch(h, rig, "remember.put");
+    let created = redispatch_usage(h, &matching, &active, &"a".repeat(64)).unwrap();
+    let UsageRedispatch::Created(lease) = created else {
+        panic!("active usage key must reserve once: {created:?}");
+    };
+    let recovered = humaux_adapters::quota_repo::ServerUsageDispatch::from_reservation(
+        &matching,
+        &lease,
+        usage_workspace(h),
+        "remember.put",
+    )
+    .unwrap();
+    assert_eq!(recovered.request_id(), active.request_id());
     assert!(matches!(
-        reserve(&h.auth, "remember.put", fingerprint),
-        Err(ErrorCode::Conflict)
+        redispatch_usage(h, &matching, &recovered, &"a".repeat(64)),
+        Ok(UsageRedispatch::Existing(_))
     ));
-    assert!(matches!(
-        reserve(&matching, "memory.note_put", fingerprint),
-        Err(ErrorCode::Conflict)
-    ));
-    eprintln!("not_applicable: ADR-0092 G-M19-6 trusted server-side usage-key redispatch caller");
+    h.rt.block_on(finish_reservation(&h.runtime, &matching, &lease, false))
+        .unwrap();
 }
 
 fn assert_http_retired_rate_order(h: &mut Handle, rig: &Rig, put: &Value) {
@@ -3857,7 +4093,7 @@ fn journal_receipt_retires_through_the_real_gateway_and_owner_purge() {
         let mut changed = put;
         changed["content"] = json!("retired response ignores the old content");
         assert_retired_wire(&call(changed));
-        assert_retired_reserve(&h, &rig, usage, &fingerprint);
+        assert_retired_reserve(&mut h, &rig, usage, &fingerprint);
         assert_eq!(ordinary_retry_footprint(&mut h, rig.principal_id), before);
     });
 }
