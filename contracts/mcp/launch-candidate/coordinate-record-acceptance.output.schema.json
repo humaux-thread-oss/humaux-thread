@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "properties": {
+    "acceptance_id": { "type": "string", "format": "uuid" },
+    "task_id": { "type": "string", "format": "uuid" },
+    "candidate_id": { "type": "string", "format": "uuid" },
+    "gate_kind": {
+      "type": "string",
+      "enum": ["STRUCTURE", "USABILITY", "AUTOMATED_TEST", "INDEPENDENT_REVIEW", "ACCEPTANCE"]
+    },
+    "verifier_kind": {
+      "type": "string",
+      "enum": ["CI", "USER", "AGENT_CHECK", "EXTERNAL_METRIC"]
+    },
+    "evidence_origin": {
+      "type": "string",
+      "enum": [
+        "DirectUserInput",
+        "UserConfirmed",
+        "TenantAdmin",
+        "AuthenticatedAgent",
+        "TrustedConnector",
+        "ToolResult",
+        "UploadedArtifact",
+        "ExternalContent",
+        "SystemMigration"
+      ]
+    },
+    "result": { "type": "string", "enum": ["PASS", "FAIL", "PENDING", "UNKNOWN"] },
+    "receipt_head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "receipt_environment": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "receipt_attempt": { "type": "integer", "minimum": 1 },
+    "job_idempotency_key": { "type": "string", "minLength": 1 }
+  },
+  "required": [
+    "acceptance_id",
+    "task_id",
+    "candidate_id",
+    "gate_kind",
+    "verifier_kind",
+    "evidence_origin",
+    "result",
+    "receipt_head_sha",
+    "receipt_environment",
+    "receipt_attempt",
+    "job_idempotency_key"
+  ],
+  "additionalProperties": false
+}

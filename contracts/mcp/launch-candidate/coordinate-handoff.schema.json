@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "x-humaux-operation": {
+    "operation_key": "coordinate.handoff",
+    "required_scope": "coordination:manage",
+    "feature_key": "mcp.billable_operations.per_period",
+    "meter_kind": "ordinary1"
+  },
+  "properties": {
+    "action": { "const": "handoff" },
+    "task_id": { "type": "string", "format": "uuid" },
+    "project_id": { "type": "string", "format": "uuid" },
+    "task_run_id": { "type": "string", "format": "uuid" },
+    "fencing_token": { "type": "integer", "minimum": 1 },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 8192 },
+    "remaining_items": { "type": "array" },
+    "original_receipts": { "type": "array" },
+    "artifact_pointers": { "type": "array" },
+    "facet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace_id": { "type": "string", "format": "uuid" },
+        "project_id": { "type": "string", "format": "uuid" },
+        "facet_kind": { "type": "string", "minLength": 1 },
+        "body": {},
+        "memories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory_id": { "type": "string", "format": "uuid" },
+              "content_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            },
+            "required": ["memory_id", "content_sha256"]
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "evidence_id": { "type": "string", "format": "uuid" },
+              "payload_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            },
+            "required": ["evidence_id", "payload_sha256"]
+          }
+        },
+        "removals": { "type": "array", "items": { "type": "string" } },
+        "list_merge_attempts": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["facet_kind", "body", "memories", "evidence", "removals", "list_merge_attempts"]
+    }
+  },
+  "required": [
+    "action",
+    "task_id",
+    "project_id",
+    "task_run_id",
+    "fencing_token",
+    "idempotency_key",
+    "summary",
+    "remaining_items",
+    "original_receipts",
+    "artifact_pointers",
+    "facet"
+  ],
+  "additionalProperties": false
+}

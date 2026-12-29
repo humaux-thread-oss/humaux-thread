@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "properties": {
+    "handoff_id": { "type": "string", "format": "uuid" },
+    "task_id": { "type": "string", "format": "uuid" },
+    "project_id": { "type": "string", "format": "uuid" },
+    "task_run_id": { "type": "string", "format": "uuid" },
+    "fencing_token": { "type": "integer", "minimum": 1 },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "intent_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "required": [
+    "handoff_id",
+    "task_id",
+    "project_id",
+    "task_run_id",
+    "fencing_token",
+    "idempotency_key",
+    "intent_sha256",
+    "created_at"
+  ],
+  "additionalProperties": false
+}
