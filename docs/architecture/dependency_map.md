@@ -222,8 +222,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::mechanism_observation`
 - reads `public.claim_trust_evaluations`
@@ -2283,8 +2286,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::independent_audit`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::login_repo`
 - executes `control.login_challenge_claim`
@@ -3305,8 +3311,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::knowledge_backup_repo`
 - reads `ops.backup_receipts`
@@ -4869,8 +4878,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::jobs`
 - reads `ops.claim_derived_work`
@@ -5854,8 +5866,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::memory_governance_repo`
 - reads `ops.memory_lifecycle_events`
@@ -13130,17 +13145,22 @@ executed by:
 read by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `maintenance::tests::serve`
+- process(cargo-xtask): `adapters::ingest_ticket_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::stream_repo`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::ingest_ticket_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::stream_repo`
+- process(humaux-maintenance): `adapters::ingest_ticket_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-private-worker): `adapters::ingest_ticket_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::ingest_ticket_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
@@ -16618,6 +16638,7 @@ executed by:
 - `xtask::mechanism_registry`
 
 ### `PostgreSQL(role_batch_issuer)`
+- `adapters::ingest_ticket_repo`
 - `adapters::postgres`
 - `adapters::tests::outbox_batch_remember`
 - `adapters::tests::projection_worker`
@@ -16647,6 +16668,7 @@ executed by:
 - `adapters::document_repo`
 - `adapters::entitlement_repo`
 - `adapters::grep_repo`
+- `adapters::ingest_ticket_repo`
 - `adapters::maintenance_repo`
 - `adapters::meter`
 - `adapters::postgres`
@@ -17643,6 +17665,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`
 - `adapters::mechanism_observation`
@@ -17901,6 +17924,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::jobs`
 - `adapters::knowledge_backup_repo`
 - `adapters::login_repo`
@@ -17969,6 +17993,7 @@ modules naming it:
 - `adapters::tests::note_reads`
 - `adapters::tests::note_text_once`
 - `adapters::tests::operation_receipts`
+- `adapters::tests::outbox_batch_remember`
 - `adapters::tests::phase9_exact_assessed_storage_binding`
 - `adapters::tests::phase9_independence_attestation`
 - `adapters::tests::private_projection_registry`
@@ -18115,6 +18140,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::jobs`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`
@@ -19500,6 +19526,7 @@ modules naming it:
 - `application::projection_execution`
 - `application::query_embedding_execution`
 - `application::recall_read`
+- `application::remember`
 - `tests`
 
 ### humaux-cache → `humaux-domain` (normal)
