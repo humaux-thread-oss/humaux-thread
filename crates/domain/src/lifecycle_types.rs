@@ -1,7 +1,7 @@
 //! `domain::lifecycle_types` — shared lifecycle identifiers (§49) and subject kinds (§6.1.3, ADR-0078).
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error]
 //! Called-by: [domain::context::budget_views, tests]
-//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds, 0349/0350 labels, and 0371 resolution/mention labels]
+//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds, 0349/0350 labels, 0371 resolution/mention labels, and 0372 bi-temporal labels]
 //! Spec: Baseline §6.1.3; §49; §59; §78.2; ADR-0130
 //! §59 freezes the seven scope ids in `domain::ids`; lifecycle and subject ids live on separate axes.
 
@@ -390,6 +390,115 @@ impl EvidenceMentionStatus {
     }
 }
 
+/// `private.relation_predicates.time_mode` (migration 0372, ADR-0145 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationTimeMode {
+    Temporal,
+    UnknownAllowed,
+    Atemporal,
+}
+
+impl RelationTimeMode {
+    pub const ALL: [Self; 3] = [Self::Temporal, Self::UnknownAllowed, Self::Atemporal];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Temporal => "TEMPORAL",
+            Self::UnknownAllowed => "UNKNOWN_ALLOWED",
+            Self::Atemporal => "ATEMPORAL",
+        }
+    }
+}
+
+/// `private.assertion_contexts.context_kind` (migration 0372, ADR-0145 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionContextKind {
+    TenantGlobal,
+    Workspace,
+    Project,
+}
+
+impl AssertionContextKind {
+    pub const ALL: [Self; 3] = [Self::TenantGlobal, Self::Workspace, Self::Project];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TenantGlobal => "TENANT_GLOBAL",
+            Self::Workspace => "WORKSPACE",
+            Self::Project => "PROJECT",
+        }
+    }
+}
+
+/// `private.assertion_conflict_events.relation_pair` (migration 0372, ADR-0145 D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationPairWire {
+    ProjectTask,
+    ProjectSubject,
+    SubjectSubject,
+}
+
+impl RelationPairWire {
+    pub const ALL: [Self; 3] = [
+        Self::ProjectTask,
+        Self::ProjectSubject,
+        Self::SubjectSubject,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProjectTask => "PROJECT_TASK",
+            Self::ProjectSubject => "PROJECT_SUBJECT",
+            Self::SubjectSubject => "SUBJECT_SUBJECT",
+        }
+    }
+}
+
+/// `private.assertion_conflict_events.conflict_kind` (migration 0372, ADR-0145 D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionConflictKind {
+    StructuralBlocked,
+    SemanticOpen,
+}
+
+impl AssertionConflictKind {
+    pub const ALL: [Self; 2] = [Self::StructuralBlocked, Self::SemanticOpen];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StructuralBlocked => "STRUCTURAL_BLOCKED",
+            Self::SemanticOpen => "SEMANTIC_OPEN",
+        }
+    }
+}
+
+/// `private.assertion_conflict_events.resolution_status` (migration 0372, ADR-0145 D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionConflictStatus {
+    Open,
+    ResolvedByRule,
+    ResolvedByUser,
+    Dismissed,
+}
+
+impl AssertionConflictStatus {
+    pub const ALL: [Self; 4] = [
+        Self::Open,
+        Self::ResolvedByRule,
+        Self::ResolvedByUser,
+        Self::Dismissed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::ResolvedByRule => "RESOLVED_BY_RULE",
+            Self::ResolvedByUser => "RESOLVED_BY_USER",
+            Self::Dismissed => "DISMISSED",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,15 +523,15 @@ mod tests {
         }
     }
 
+    fn assert_labels<T: Copy>(all: &[T], label: impl Fn(T) -> &'static str, expected: &[&str]) {
+        let got: Vec<_> = all.iter().copied().map(label).collect();
+        assert_eq!(got, expected);
+        let unique: std::collections::BTreeSet<_> = got.iter().copied().collect();
+        assert_eq!(unique.len(), expected.len());
+    }
+
     #[test]
     fn migration_0349_and_0350_closed_sets_keep_distinct_database_labels() {
-        fn assert_labels<T: Copy>(all: &[T], label: impl Fn(T) -> &'static str, expected: &[&str]) {
-            let got: Vec<_> = all.iter().copied().map(label).collect();
-            assert_eq!(got, expected);
-            let unique: std::collections::BTreeSet<_> = got.iter().copied().collect();
-            assert_eq!(unique.len(), expected.len());
-        }
-
         assert_labels(
             &UploadSessionState::ALL,
             UploadSessionState::as_str,
@@ -488,6 +597,10 @@ mod tests {
                 "USAGE_JOURNAL",
             ],
         );
+    }
+
+    #[test]
+    fn migration_0371_and_0372_closed_sets_keep_distinct_database_labels() {
         assert_labels(
             &SubjectResolutionEventKind::ALL,
             SubjectResolutionEventKind::as_str,
@@ -497,6 +610,31 @@ mod tests {
             &EvidenceMentionStatus::ALL,
             EvidenceMentionStatus::as_str,
             &["RESOLVED", "UNRESOLVED", "NO_ENTITY", "FAILED"],
+        );
+        assert_labels(
+            &RelationTimeMode::ALL,
+            RelationTimeMode::as_str,
+            &["TEMPORAL", "UNKNOWN_ALLOWED", "ATEMPORAL"],
+        );
+        assert_labels(
+            &AssertionContextKind::ALL,
+            AssertionContextKind::as_str,
+            &["TENANT_GLOBAL", "WORKSPACE", "PROJECT"],
+        );
+        assert_labels(
+            &RelationPairWire::ALL,
+            RelationPairWire::as_str,
+            &["PROJECT_TASK", "PROJECT_SUBJECT", "SUBJECT_SUBJECT"],
+        );
+        assert_labels(
+            &AssertionConflictKind::ALL,
+            AssertionConflictKind::as_str,
+            &["STRUCTURAL_BLOCKED", "SEMANTIC_OPEN"],
+        );
+        assert_labels(
+            &AssertionConflictStatus::ALL,
+            AssertionConflictStatus::as_str,
+            &["OPEN", "RESOLVED_BY_RULE", "RESOLVED_BY_USER", "DISMISSED"],
         );
     }
 }

@@ -6811,6 +6811,7 @@ modules:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`

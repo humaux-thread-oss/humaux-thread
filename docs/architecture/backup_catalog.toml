@@ -956,6 +956,16 @@ owner = "M17"
 basis = "M17:209; D1 principle"
 reason = "binary-object pointer and parse manifest; the bytes are not exported (D1 images/binaries)"
 
+["private.assertion_conflict_events"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D7; D1 principle"
+
+["private.assertion_contexts"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D5; D1 principle"
+
 ["private.document_extractions"]
 class = "KNOWLEDGE"
 owner = "M17"
@@ -1268,15 +1278,30 @@ class = "KNOWLEDGE"
 owner = "M18"
 basis = "M18:50, :136; D1 principle (0281 copies the retired private.project_channels rows, which were KNOWLEDGE, into it)"
 
+["private.project_subject_relation_evidence"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D6; D1 principle"
+
 ["private.project_subject_relations"]
 class = "KNOWLEDGE"
 owner = "M29"
 basis = "created-in 0249_relation_kernel (card M29 T05; module_design_M18.md:157 names M29 the owner); D1 private knowledge relations (0249:150 dynamic DDL; served 0271:63)"
 
+["private.project_task_relation_evidence"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D6; D1 principle"
+
 ["private.project_task_relations"]
 class = "KNOWLEDGE"
 owner = "M29"
 basis = "created-in 0249_relation_kernel (card M29 T05; module_design_M18.md:157 names M29 the owner); D1 private knowledge relations (0249:150 dynamic DDL; served 0271:63)"
+
+["private.relation_predicates"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D5; D1 principle"
 
 ["private.relations"]
 class = "KNOWLEDGE"
@@ -1303,6 +1328,11 @@ basis = "created-in 0371_subject_key_normalization_aliases; ADR-0145 D3; D1 prin
 class = "KNOWLEDGE"
 owner = "M07"
 basis = "M07:47; D1"
+
+["private.subject_relation_evidence"]
+class = "KNOWLEDGE"
+owner = "M29"
+basis = "created-in 0372_bitemporal_relation_evidence; ADR-0145 D6; D1 principle"
 
 ["private.subject_relations"]
 class = "KNOWLEDGE"

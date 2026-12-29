@@ -662,10 +662,10 @@ fn g_m29_3_concurrent_cas_exactly_one_wins() {
     });
 }
 
-/// G-M29-4 (§6.1.4 ①): no non-owner role holds UPDATE (on any column) or DELETE on any of the three tables, asked
-/// the way the 0249 / 0252 postchecks ask (issue #92 item 1: a role without USAGE on `private` fails an UPDATE with
-/// the schema's 42501, which would hide a table grant), and the owner's own UPDATE / DELETE hit the append-only
-/// trigger (23514).
+/// G-M29-4 (§6.1.4 ①, ADR-0145 D5): no non-owner role holds DELETE, every non-owner role except
+/// `role_gateway` holds no UPDATE on any column, and `role_gateway` holds only column UPDATE on
+/// `known_to` (never table-level UPDATE). The owner's UPDATE of `decided_by` and DELETE still hit
+/// the close-once trigger (23514).
 #[test]
 fn g_m29_4_no_role_updates_or_deletes_revisions() {
     run_db_fixture::<Fx, _>("g_m29_4_no_role_updates_or_deletes_revisions", |mut fx| {
@@ -680,17 +680,27 @@ fn g_m29_4_no_role_updates_or_deletes_revisions() {
             for role in NON_OWNER_ROLES {
                 let row = txn
                     .query_one(
-                        "SELECT has_any_column_privilege($1::text, $2::text, 'UPDATE'), \
-                                has_table_privilege($1::text, $2::text, 'DELETE')",
+                        "SELECT has_table_privilege($1::text, $2::text, 'UPDATE'), \
+                                has_table_privilege($1::text, $2::text, 'DELETE'), \
+                                coalesce((SELECT array_agg(a.attname::text ORDER BY a.attnum) \
+                                            FROM pg_attribute a \
+                                           WHERE a.attrelid = $2::text::regclass \
+                                             AND a.attnum > 0 AND NOT a.attisdropped \
+                                             AND has_column_privilege($1::text, $2::text, a.attname, 'UPDATE')), \
+                                         ARRAY[]::text[])",
                         &[&role, &table],
                     )
                     .unwrap();
-                let held: (bool, bool) = (row.get(0), row.get(1));
-                assert_eq!(
-                    held,
-                    (false, false),
-                    "{role} on {table}: (UPDATE, DELETE) held"
-                );
+                let (table_update, delete_held, update_cols): (bool, bool, Vec<String>) =
+                    (row.get(0), row.get(1), row.get(2));
+                assert!(!table_update, "{role} on {table}: table UPDATE held");
+                assert!(!delete_held, "{role} on {table}: DELETE held");
+                let expected: &[&str] = if role == "role_gateway" {
+                    &["known_to"]
+                } else {
+                    &[]
+                };
+                assert_eq!(update_cols, expected, "{role} on {table}: UPDATE columns");
             }
             txn.execute(
                 &format!(

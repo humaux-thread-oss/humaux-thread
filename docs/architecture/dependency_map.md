@@ -967,6 +967,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.xtask_fx_domain_table`
 - reads `private.any_fourth_relation`
 - reads `private.artifacts`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
 - reads `private.code_active_snapshots`
 - reads `private.code_edges`
 - reads `private.code_files`
@@ -1023,15 +1025,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
 - reads `private.read_continuity_project_storage_v1`
+- reads `private.relation_predicates`
 - reads `private.retrieval_query_sources`
 - reads `private.run_acceptances`
 - reads `private.some_new_table`
 - reads `private.some_untracked_table`
 - reads `private.subject_aliases`
 - reads `private.subject_keys`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
 - reads `private.subject_resolution_events`
 - reads `private.subject_roles`
@@ -4409,6 +4415,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.xtask_fx_domain_table`
 - reads `private.any_fourth_relation`
 - reads `private.artifacts`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
 - reads `private.code_active_snapshots`
 - reads `private.code_edges`
 - reads `private.code_files`
@@ -4465,15 +4473,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
 - reads `private.read_continuity_project_storage_v1`
+- reads `private.relation_predicates`
 - reads `private.retrieval_query_sources`
 - reads `private.run_acceptances`
 - reads `private.some_new_table`
 - reads `private.some_untracked_table`
 - reads `private.subject_aliases`
 - reads `private.subject_keys`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
 - reads `private.subject_resolution_events`
 - reads `private.subject_roles`
@@ -8752,6 +8764,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -9861,6 +9874,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -10085,6 +10099,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -10222,6 +10237,7 @@ written by:
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -10575,6 +10591,7 @@ written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -12246,6 +12263,28 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.assertion_conflict_events`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
+
+### `private.assertion_contexts`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
+
 ### `private.b2_interrupt`
 read by:
 
@@ -12506,6 +12545,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -13272,6 +13312,7 @@ written by:
 - (no process): `adapters::tests::read_gate_closure`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -14611,6 +14652,16 @@ executed by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::project_tree_fixture`
 
+### `private.project_subject_relation_evidence`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.project_subject_relations`
 read by:
 - (no process): `adapters::tests::relation_kernel`
@@ -14638,6 +14689,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -14656,6 +14708,17 @@ executed by:
 - (no process): `adapters::coord_tree_repo`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
+
+### `private.project_task_relation_evidence`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
 
 ### `private.project_task_relations`
 read by:
@@ -14684,6 +14747,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -14841,6 +14905,17 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::memory_affects`
+
+### `private.relation_predicates`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
 
 ### `private.relation_principal_is_member`
 read by:
@@ -15076,6 +15151,16 @@ written by:
 
 executed by:
 
+### `private.subject_relation_evidence`
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `private.subject_relations`
 read by:
 - (no process): `adapters::tests::relation_kernel`
@@ -15100,6 +15185,7 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
@@ -15179,6 +15265,7 @@ written by:
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
@@ -16994,6 +17081,7 @@ executed by:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -17217,6 +17305,7 @@ executed by:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieve_read_your_writes`
@@ -18277,6 +18366,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -19029,6 +19119,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
@@ -19313,6 +19404,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -19453,6 +19545,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::reasoning_route_shadow_bootstrap`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
@@ -25405,6 +25498,15 @@ services (computed):
 default run:
 - PostgreSQL
 - Qdrant
+
+### `crates/adapters/tests/relation_bitemporal_ddl.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `crates/adapters/tests/relation_kernel.rs`
 db-bound (default run): yes

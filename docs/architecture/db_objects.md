@@ -4373,6 +4373,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -7148,6 +7149,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -7540,6 +7542,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -7752,6 +7755,7 @@ written by:
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -8597,6 +8601,7 @@ written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -12352,6 +12357,76 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.assertion_conflict_events`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
+
+### `private.assertion_contexts`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
+
 ### `private.capture_erasure_retirement`
 - kind: function
 - owner: role_migration_owner
@@ -12377,6 +12452,22 @@ executed by:
 
 grants (runtime roles):
 - PUBLIC (default): EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.check_relation_dependency_count`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
 
 read by:
 
@@ -12984,6 +13075,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -14553,6 +14645,7 @@ written by:
 - (no process): `adapters::tests::read_gate_closure`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
@@ -14848,6 +14941,22 @@ executed by:
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+
+### `private.fill_legacy_relation_evidence`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `private.guard_erased_evidence_anchor`
 - kind: function
@@ -16866,14 +16975,15 @@ executed by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::project_tree_fixture`
 
-### `private.project_subject_relations`
+### `private.project_subject_relation_evidence`
 - kind: table
 - owner: role_migration_owner
 - RLS: yes
 - FORCE: yes
-- created in: 0249_relation_kernel (dynamic DDL)
+- created in: 0372_bitemporal_relation_evidence
 
 grants (runtime roles):
+- role_consolidation_worker: SELECT
 - role_gateway: INSERT
 - role_gateway: SELECT
 - role_maintenance: SELECT
@@ -16885,9 +16995,47 @@ grants (runtime roles):
 - role_migration_owner: TRIGGER
 - role_migration_owner: TRUNCATE
 - role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, relation_id, revision -> private.project_subject_relations (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `private.project_subject_relations`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0249_relation_kernel (dynamic DDL)
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE(known_to)
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: relation_kind, single_valued, time_mode -> private.relation_predicates (NOT NULL)
 - fk: tenant_id, authorization_evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, context_id -> private.assertion_contexts (NOT NULL)
 - fk: tenant_id, dst_id -> private.subjects (NOT NULL)
 - fk: tenant_id, src_id -> private.continuity_projects (NOT NULL)
 
@@ -16917,6 +17065,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -16946,14 +17095,15 @@ executed by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
 
-### `private.project_task_relations`
+### `private.project_task_relation_evidence`
 - kind: table
 - owner: role_migration_owner
 - RLS: yes
 - FORCE: yes
-- created in: 0249_relation_kernel (dynamic DDL)
+- created in: 0372_bitemporal_relation_evidence
 
 grants (runtime roles):
+- role_consolidation_worker: SELECT
 - role_gateway: INSERT
 - role_gateway: SELECT
 - role_maintenance: SELECT
@@ -16966,9 +17116,48 @@ grants (runtime roles):
 - role_migration_owner: TRUNCATE
 - role_migration_owner: UPDATE
 - role_private_worker: SELECT
+- role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, relation_id, revision -> private.project_task_relations (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+
+executed by:
+
+### `private.project_task_relations`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0249_relation_kernel (dynamic DDL)
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE(known_to)
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+
+foreign keys (outgoing):
+- fk: relation_kind, single_valued, time_mode -> private.relation_predicates (NOT NULL)
 - fk: tenant_id, authorization_evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, context_id -> private.assertion_contexts (NOT NULL)
 - fk: tenant_id, dst_id -> coord.tasks (NOT NULL)
 - fk: tenant_id, src_id -> private.continuity_projects (NOT NULL)
 
@@ -16998,6 +17187,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -17282,6 +17472,22 @@ executed by:
 - process(humaux-retrieval-worker): `adapters::continuity_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
+### `private.reject_bitemporal_mutation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.reject_document_history_update`
 - kind: function
 - owner: postgres
@@ -17359,6 +17565,57 @@ grants (runtime roles):
 read by:
 
 written by:
+
+executed by:
+
+### `private.relation_evidence_child_table`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.relation_predicates`
+- kind: table
+- owner: role_migration_owner
+- RLS: no
+- FORCE: no
+- created in: 0372_bitemporal_relation_evidence
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 
 executed by:
 
@@ -17929,14 +18186,15 @@ written by:
 
 executed by:
 
-### `private.subject_relations`
+### `private.subject_relation_evidence`
 - kind: table
 - owner: role_migration_owner
 - RLS: yes
 - FORCE: yes
-- created in: 0249_relation_kernel (dynamic DDL)
+- created in: 0372_bitemporal_relation_evidence
 
 grants (runtime roles):
+- role_consolidation_worker: SELECT
 - role_gateway: INSERT
 - role_gateway: SELECT
 - role_maintenance: SELECT
@@ -17948,9 +18206,47 @@ grants (runtime roles):
 - role_migration_owner: TRIGGER
 - role_migration_owner: TRUNCATE
 - role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, relation_id, revision -> private.subject_relations (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `private.subject_relations`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0249_relation_kernel (dynamic DDL)
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE(known_to)
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: relation_kind, single_valued, time_mode -> private.relation_predicates (NOT NULL)
 - fk: tenant_id, authorization_evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, context_id -> private.assertion_contexts (NOT NULL)
 - fk: tenant_id, dst_id -> private.subjects (NOT NULL)
 - fk: tenant_id, src_id -> private.subjects (NOT NULL)
 
@@ -17977,6 +18273,7 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
@@ -18136,6 +18433,7 @@ written by:
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`

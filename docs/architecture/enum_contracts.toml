@@ -66,6 +66,31 @@ migrations = ["0371_subject_key_normalization_aliases.sql"]
 rust = "crates/domain/src/lifecycle_types.rs::EvidenceMentionStatus::as_str"
 fixture = "crates/adapters/tests/subject_graph_ddl.rs::enum_contracts_match_pg_catalog"
 
+[contract."private.relation_predicates/relation_predicates_time_mode_check"]
+migrations = ["0372_bitemporal_relation_evidence.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::RelationTimeMode::as_str"
+fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
+
+[contract."private.assertion_contexts/assertion_contexts_kind_check"]
+migrations = ["0372_bitemporal_relation_evidence.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::AssertionContextKind::as_str"
+fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
+
+[contract."private.assertion_conflict_events/assertion_conflict_events_pair_check"]
+migrations = ["0372_bitemporal_relation_evidence.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::RelationPairWire::as_str"
+fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
+
+[contract."private.assertion_conflict_events/assertion_conflict_events_kind_check"]
+migrations = ["0372_bitemporal_relation_evidence.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::AssertionConflictKind::as_str"
+fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
+
+[contract."private.assertion_conflict_events/assertion_conflict_events_status_check"]
+migrations = ["0372_bitemporal_relation_evidence.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::AssertionConflictStatus::as_str"
+fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
+
 [contract."private.document_receipts/@ingest_channel"]
 migrations = ["0345_document_version_read.sql"]
 rust = "crates/domain/src/document.rs::IngestChannel::as_str"
