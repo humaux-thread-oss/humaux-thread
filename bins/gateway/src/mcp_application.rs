@@ -48,9 +48,10 @@ use humaux_application::recall_read::{
     budget_experience_lookup, resolve_startup_reference,
 };
 use humaux_application::remember::{
-    AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, json_has_nul, parse_affects,
-    parse_filter, parse_mood, parse_subject_declaration, put_note, remember as accept_remember,
-    replace_note,
+    AtomicRememberRequest, BatchIssuerPort, BatchQuotaClaim, BatchQuotaPort, BatchStatusService,
+    BeginBatchIssued, BeginBatchRequest, BeginBatchService, NoteIntake, NoteReplaceOutcome,
+    json_has_nul, parse_affects, parse_filter, parse_mood, parse_subject_declaration, put_note,
+    remember as accept_remember, replace_note, resolve_batch_workspace,
 };
 use humaux_contracts::retrieval_config::ExperienceLookupBudget;
 use humaux_domain::{
@@ -87,6 +88,7 @@ use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -129,8 +131,10 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 32] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 34] = [
     "remember.put",
+    "remember.begin_batch",
+    "remember.batch_status",
     "memory.note_put",
     "recall.search",
     "experience_lookup.lookup",
@@ -196,6 +200,10 @@ pub struct GatewayMcpApplication {
     enumeration: Option<(Duration, usize)>,
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
     artifact_upload: Option<Arc<dyn DocumentUploadPort>>,
+    /// Dedicated issuer capability. `None` keeps `remember.begin_batch` fail-closed.
+    batch_issuer: Option<Arc<dyn humaux_application::remember::BatchIssuerPort>>,
+    batch_status: Arc<dyn humaux_application::remember::BatchStatusReadPort>,
+    batch_quota: Arc<dyn humaux_application::remember::BatchQuotaPort>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
 }
@@ -488,6 +496,9 @@ impl GatewayMcpApplication {
             confirmation_notes,
             context_recall_reads,
             continuity,
+            batch_issuer,
+            batch_status,
+            batch_quota,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -509,9 +520,21 @@ impl GatewayMcpApplication {
             enumeration: None,
             task_coordination: None,
             artifact_upload: None,
+            batch_issuer,
+            batch_status,
+            batch_quota,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
+    }
+
+    /// Test-only issuer injection. Production bootstrap uses [`crate::bootstrap::McpWiring`].
+    pub fn with_batch_issuer(
+        mut self,
+        issuer: Arc<dyn humaux_application::remember::BatchIssuerPort>,
+    ) -> Self {
+        self.batch_issuer = Some(issuer);
+        self
     }
 
     pub(crate) fn context_recall_reads(&self) -> &crate::bootstrap::ContextRecallReadWiring {
@@ -654,6 +677,83 @@ impl GatewayMcpApplication {
             .reject_unsupported(context, operation, requested_workspace)
             .await?;
         Err(ErrorCode::DependencyUnavailable)
+    }
+
+    async fn remember_begin_batch(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let requested = workspace(value)?;
+        let client_batch_id = value
+            .get("client_batch_id")
+            .and_then(Value::as_str)
+            .ok_or(ErrorCode::InvalidInput)?
+            .to_owned();
+        let declared_count = value
+            .get("declared_count")
+            .and_then(Value::as_u64)
+            .and_then(|count| u32::try_from(count).ok())
+            .ok_or(ErrorCode::InvalidInput)?;
+        let issuer = self.batch_issuer.clone();
+        let quota = Arc::clone(&self.batch_quota);
+        let ttl = self.guard.reservation_ttl();
+        let _ = raw_arguments;
+        let issued = self
+            .guard
+            .run_begin_batch(context, operation, requested, move |request| {
+                issue_begin_batch(
+                    issuer,
+                    quota,
+                    request.authorization().clone(),
+                    requested.map(|id| id.0),
+                    client_batch_id,
+                    declared_count,
+                    ttl,
+                )
+            })
+            .await?;
+        output(json!({
+            "batch_id": issued.batch_id,
+            "issued": issued.issued,
+            "expected": issued.issued,
+            "expires_at": rfc3339(issued.expires_at)?,
+        }))
+    }
+
+    async fn remember_batch_status(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let batch_id = value
+            .get("batch_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or(ErrorCode::InvalidInput)?;
+        let reader = Arc::clone(&self.batch_status);
+        let status = self
+            .guard
+            .run_batch_status(context, operation, move |request| {
+                let reader = Arc::clone(&reader);
+                async move {
+                    BatchStatusService::new(reader)
+                        .status(request.authorization(), batch_id)
+                        .await
+                }
+            })
+            .await?;
+        output(json!({
+            "batch_id": batch_id,
+            "expected": status.expected,
+            "redeemed": status.redeemed,
+            "remaining": status.remaining,
+            "expired": status.expired,
+            "expires_at": rfc3339(status.expires_at)?,
+        }))
     }
 
     async fn remember_put(
@@ -3389,6 +3489,14 @@ impl McpApplication for GatewayMcpApplication {
                 self.remember_put(context, &operation, &raw_arguments, &value)
                     .await
             }
+            "remember.begin_batch" => {
+                self.remember_begin_batch(context, &operation, &raw_arguments, &value)
+                    .await
+            }
+            "remember.batch_status" => {
+                self.remember_batch_status(context, &operation, &value)
+                    .await
+            }
             "memory.note_put" => {
                 self.memory_note_put(context, &operation, &raw_arguments, &value)
                     .await
@@ -3944,6 +4052,108 @@ fn startup_read_workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCod
         return Err(ErrorCode::InvalidInput);
     }
     workspace(value)
+}
+
+fn batch_quota_request_id(tenant_id: Uuid, client_batch_id: &str) -> Uuid {
+    let digest = Sha256::digest(format!("batch-quota:{tenant_id}:{client_batch_id}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Uuid::from_bytes(bytes)
+}
+
+fn batch_quota_fingerprint(declared_count: u32) -> String {
+    hex::encode(Sha256::digest(declared_count.to_string().as_bytes()))
+}
+
+async fn issue_begin_batch(
+    issuer: Option<Arc<dyn BatchIssuerPort>>,
+    quota: Arc<dyn BatchQuotaPort>,
+    authorization: humaux_domain::identity::AuthorizationScope,
+    requested_workspace: Option<Uuid>,
+    client_batch_id: String,
+    declared_count: u32,
+    ttl: Duration,
+) -> Result<BeginBatchIssued, ErrorCode> {
+    let workspace = resolve_batch_workspace(&authorization, requested_workspace)?;
+    let issuer = issuer.ok_or(ErrorCode::DependencyUnavailable)?;
+    let request_id = batch_quota_request_id(authorization.tenant_id().0, &client_batch_id);
+    let fingerprint = batch_quota_fingerprint(declared_count);
+    let claim = quota
+        .reserve(
+            &authorization,
+            request_id,
+            declared_count,
+            &fingerprint,
+            ttl,
+        )
+        .await?;
+    let issued = BeginBatchService::new(issuer)
+        .begin(BeginBatchRequest {
+            authorization: authorization.clone(),
+            scope_kind: "workspace".to_owned(),
+            scope_id: workspace,
+            client_batch_id,
+            declared_count,
+            expires_at: OffsetDateTime::now_utc() + time::Duration::hours(24),
+        })
+        .await;
+    settle_begin_batch_quota(quota, &authorization, claim, issued).await
+}
+
+async fn settle_begin_batch_quota(
+    quota: Arc<dyn BatchQuotaPort>,
+    authorization: &humaux_domain::identity::AuthorizationScope,
+    claim: BatchQuotaClaim,
+    issued: Result<BeginBatchIssued, ErrorCode>,
+) -> Result<BeginBatchIssued, ErrorCode> {
+    match issued {
+        Ok(issued) => {
+            consume_begin_batch_quota(quota, authorization, claim).await?;
+            Ok(issued)
+        }
+        Err(code) => {
+            release_fresh_begin_batch_quota(quota, authorization, claim).await;
+            Err(code)
+        }
+    }
+}
+
+async fn consume_begin_batch_quota(
+    quota: Arc<dyn BatchQuotaPort>,
+    authorization: &humaux_domain::identity::AuthorizationScope,
+    claim: BatchQuotaClaim,
+) -> Result<(), ErrorCode> {
+    match claim {
+        BatchQuotaClaim::Fresh {
+            reservation_id,
+            request_id,
+        }
+        | BatchQuotaClaim::Resume {
+            reservation_id,
+            request_id,
+        } => {
+            quota
+                .consume(authorization, reservation_id, request_id)
+                .await
+        }
+        BatchQuotaClaim::AlreadyCharged => Ok(()),
+    }
+}
+
+async fn release_fresh_begin_batch_quota(
+    quota: Arc<dyn BatchQuotaPort>,
+    authorization: &humaux_domain::identity::AuthorizationScope,
+    claim: BatchQuotaClaim,
+) {
+    if let BatchQuotaClaim::Fresh {
+        reservation_id,
+        request_id,
+    } = claim
+    {
+        let _ = quota
+            .release(authorization, reservation_id, request_id)
+            .await;
+    }
 }
 
 fn workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {

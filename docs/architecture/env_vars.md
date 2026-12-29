@@ -1744,6 +1744,19 @@ processes:
 modules:
 - `xtask::dep_map`
 
+### `HUMAUX_GATEWAY_BATCH_ISSUER_PG_DSN`
+- witness: literal
+- registry: gateway
+
+kind:
+- runtime
+
+processes:
+- process(humaux-gateway)
+
+modules:
+- `gateway::bootstrap`
+
 ### `HUMAUX_GATEWAY_BIND_ADDR`
 - witness: literal
 - registry: gateway

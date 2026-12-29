@@ -1645,6 +1645,105 @@ impl GatewayGuard {
         .await;
     }
 
+    /// Reservation lifetime used by `remember.begin_batch` quota claims.
+    pub(crate) fn reservation_ttl(&self) -> Duration {
+        self.settings.reservation_ttl
+    }
+
+    /// Admit `remember.begin_batch` without the ordinary one-unit read reservation.
+    /// The handler owns the declared-count batch reservation on the runtime pool.
+    pub(crate) async fn run_begin_batch<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let result = async {
+            let admitted = self.admit(context, operation, requested_workspace).await?;
+            if operation.operation_key() != "remember.begin_batch"
+                || operation.meter_kind() != MeterKind::BatchReservation
+            {
+                return self
+                    .denied(
+                        context,
+                        operation,
+                        &admitted,
+                        ErrorCode::DependencyUnavailable,
+                    )
+                    .await;
+            }
+            match handler(admitted.request.clone()).await {
+                Ok(value) => {
+                    self.audit(
+                        context,
+                        &admitted.network,
+                        Some(admitted.request.authorization()),
+                        McpAuditAction::McpRequestFinished,
+                        operation.operation_key(),
+                        None,
+                    )
+                    .await?;
+                    Ok(value)
+                }
+                Err(code) => self.denied(context, operation, &admitted, code).await,
+            }
+        }
+        .await;
+        self.record_request(operation, &result);
+        result
+    }
+
+    /// Admit `remember.batch_status` as a zeroControl read: auth first, then no quota or rate debit.
+    pub(crate) async fn run_batch_status<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let result = async {
+            let admitted = self.admit(context, operation, None).await?;
+            if operation.operation_key() != "remember.batch_status"
+                || operation.meter_kind() != MeterKind::Zero
+            {
+                return self
+                    .denied(
+                        context,
+                        operation,
+                        &admitted,
+                        ErrorCode::DependencyUnavailable,
+                    )
+                    .await;
+            }
+            match handler(admitted.request.clone()).await {
+                Ok(value) => {
+                    self.audit(
+                        context,
+                        &admitted.network,
+                        Some(admitted.request.authorization()),
+                        McpAuditAction::McpRequestFinished,
+                        operation.operation_key(),
+                        None,
+                    )
+                    .await?;
+                    Ok(value)
+                }
+                Err(code) => self.denied(context, operation, &admitted, code).await,
+            }
+        }
+        .await;
+        self.record_request(operation, &result);
+        result
+    }
+
     /// Schema validity never silently turns an unimplemented action into a successful no-op.
     pub(crate) async fn reject_unsupported(
         &self,
@@ -1755,10 +1854,12 @@ impl GatewayGuard {
                 .policy_facts(request.authorization())
                 .await?;
             let policy = read_quota::quota_policy(&facts, operation.feature_key())?;
-            if matches!(
-                operation.meter_kind(),
-                MeterKind::BatchReservation | MeterKind::BatchConsumption
-            ) {
+            if operation.meter_kind() == MeterKind::BatchConsumption {
+                return Err(ErrorCode::DependencyUnavailable);
+            }
+            if operation.meter_kind() == MeterKind::BatchReservation
+                && operation.operation_key() != "remember.begin_batch"
+            {
                 return Err(ErrorCode::DependencyUnavailable);
             }
             Ok(policy)
@@ -1802,8 +1903,13 @@ impl GatewayGuard {
         request: &AuthorizedRequest,
         receipt: Option<(&str, &str)>,
     ) -> Result<(), ErrorCode> {
-        let debit =
-            || self.postauth_rate(context, request.authorization(), operation.operation_key());
+        let debit = || {
+            // `remember.batch_status` is zeroControl: read-only and charged neither quota nor rate.
+            if operation.operation_key() == "remember.batch_status" {
+                return Ok(());
+            }
+            self.postauth_rate(context, request.authorization(), operation.operation_key())
+        };
         let Some((receipt_operation, key)) = receipt else {
             return debit();
         };
