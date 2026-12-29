@@ -1,13 +1,31 @@
-# ADR-0140 — D-G 已接受（Accepted）：BM25 降级；D-A 至 D-F 提议中（Proposed）：本地向量与云端限量溢出
+# ADR-0140 — 本地向量与有界云端溢出（2026-12-29 Accepted：本地优先；D-F 仍 Owner 闸）
 
-- 状态 — D-G Accepted（用户 2026-11-23 批准），D-A 至 D-F Proposed。本文待 PR 评审，实施验收尚未运行。
-- 日期 — 2026-11-23
-- 卡 — ADR-EMB-LOCAL（设计）
+- 状态 — 2026-12-29 Owner 接受（Humaux `7a27fb1c-6b5b-421e-8bf1-3be081a4878a`）：本地优先向量（D-A、D-C/D-D/D-E 框架、D-G）对本期上线为 Accepted；云端 DashScope 不再是必需默认运行时；云端溢出默认关闭；生产切流与付费调用仍由 D-F Owner 闸。D-G 原于 2026-11-23 接受。实施验收、生产切流与真实数据换代尚未运行。
+- 日期 — 2026-11-23；接受修订 2026-12-29
+- 卡 — ADR-EMB-LOCAL（设计）；接受卡 M28-0 / EMB-0
 - 代码基准 — `3b384aa31994d6faa423bb6db41958eb857e3d2b`
+
+## 2026-12-29 选型修订（Accepted）
+
+Owner 2026-12-29 原话：「图谱和本地向量需要纳入到本次,因为我已经不想使用云端的了,我记得向量是有实验过向量模型的.所以进行选择就好了吧」。Humaux `7a27fb1c-6b5b-421e-8bf1-3be081a4878a`（`source_type=human`）。
+
+本期上线接受本地优先向量：D-A、D-C/D-D/D-E 框架与既有 D-G 为 Accepted。云端 DashScope 不再是必需默认运行时。D-B 中「hosted 保持现行 v4 读写」不再作为本期默认运行时要求；现行 1024d serving 代在新 384d 代完成回填、对账与 Owner 闸切流之前仍是已部署代。D-C 溢出默认关闭。D-F 仍有效：付费调用、生产切流与真实数据换代须 Owner 另行点头，且均为 L3。本文只记录接受与选型，不交付运行时、DDL、回填或 serving 切换。下文历史实验表、UNKNOWN / NOT_RUN 与 G1–G8 全部保留。
+
+默认本地模型选定 `hotchpotch/bekko-embedding-v1-a8m`（MIT；384d；上下文 8,192；词表 256,000；活跃参数 7,671,168，约 8M；mean pooling + L2 归一化；查询与文档均无 prefix；默认 ONNX 仅将静态词表压成 int8，主产物约 124 MiB）。一手源：Hugging Face 模型卡、`config.json`（`vocab_size` 256000，`max_position_embeddings` 8192）与 `1_Pooling/config.json`（mean pooling）（检索日期 2026-12-29，仓库 SHA `c721113d59a1d91b447450324f51c4b3332c924a`）。备用模型 `hindsight-ai/hs-embed-1`（MIT；384d；上下文 8,192）。
+
+接线约束：复用 `bins/retrieval-worker` 已钉的 `ort = "=2.0.0-rc.15"` 与 `tokenizers = "=0.23.2"`。384d 必须作为新的 `ProjectionVersion` / `CollectionSpec` 落地（[ADR-0086](0086-collection-spec-per-embedding-generation.md) D-C/D-D），禁止原地改写现有 1024d collection。
+
+实验事实：
+
+- E-EMB-LOCAL [run 45125972598](https://github.com/humaux-Thread/humaux-thread/actions/runs/45125972598)：e5 / bge / Qwen 对 v4 的共有点对照，见下文表格。该轮未测 a8m。
+- E-EMB-SHORT [run 45182628084](https://github.com/humaux-Thread/humaux-thread/actions/runs/45182628084) / REAL [run 45182772215](https://github.com/humaux-Thread/humaux-thread/actions/runs/45182772215)：a8m 与 hs-embed-1 共有点 hit@5/池@25 均为 111/145，对照 v4 共有点 95/139；全量池@25 下界 −5.05pp 未过 v4 非劣。REAL 上五款 L2/L3 保守 E2 p95/p99 在线内，延后写 1612/1612。报告 SHA-256 `fe5037b92181bc5a8b38c0b29f7efaf56c1c1bcdbc4c319f9c82528d637e460e`。
+- E-EMB-SEALED 共载 [run 45198529172](https://github.com/humaux-Thread/humaux-thread/actions/runs/45198529172) / [run 45200120771](https://github.com/humaux-Thread/humaux-thread/actions/runs/45200120771)：a8m 延后写通过 L2/L3/L5；Hindsight 延后写收齐，但 L5 受害者嵌入 p95 仍为 L2 的 2.44×/2.14×。评分 [run 45205787794](https://github.com/humaux-Thread/humaux-thread/actions/runs/45205787794)：400 条新 L0 已知项封存 hit@5/池@25 为 BM25 48.25/60.75、a8m hybrid 37.25/60.50、Hindsight 37.00/59.75。真实提问封存集与 v4 非劣 NOT_RUN。N1 真机短校验：L2 90s 通过（p95 53.3 ms，736/736）；L3 未过（p95 834 ms / p99 1516 ms）。报告 SHA-256 `ac14aa45ef3c9860da62b61f23653d04d15ed591690ad46cad30637f8bdaf6cb`。
+
+选型依据是 Owner 要求在已实验模型中选择，且 a8m 在封存已知项 hybrid 上不低于备用模型、共载延后写通过 L2/L3/L5。N1 L3 长尾未过、v4 全量非劣未过、真实提问集不存在，均不得写成已通过。生产切流与真实数据迁移保持 NOT_RUN，并由 D-F / L3 Owner 闸。
 
 ## 依据与已知事实
 
-EMB-WEBGPT 按用户补充要求评估质量、并发、资源、云端兜底与换代路线。报告已出，D-A 至 D-F 保留 Proposed，D-G 按用户批准标记 Accepted。研究原件为 `.orchestrator/cards/EMB-WEBGPT/REPORT.md`，SHA-256 `0999cb0969051cc3f406b113b34163e900d57a47b06d8c36c6e04b75ef402cf4`。下文称 WEBGPT 报告。见 `.orchestrator/cards/EMB-WEBGPT/TASK.md:5–13,20–24` 与 D-G 派发 `task_3902d0e03674`。
+EMB-WEBGPT 按用户补充要求评估质量、并发、资源、云端兜底与换代路线。报告已出于 2026-11-23；当时 D-A 至 D-F 保留 Proposed，D-G 按用户批准标记 Accepted。该 2026-11-23 Proposed 状态已被 2026-12-29 Owner 接受取代，见上文「2026-12-29 选型修订（Accepted）」；D-F 生产切流与付费调用仍 Owner 闸，云端溢出仍默认关闭。研究原件为 `.orchestrator/cards/EMB-WEBGPT/REPORT.md`，SHA-256 `0999cb0969051cc3f406b113b34163e900d57a47b06d8c36c6e04b75ef402cf4`。下文称 WEBGPT 报告。见 `.orchestrator/cards/EMB-WEBGPT/TASK.md:5–13,20–24` 与 D-G 派发 `task_3902d0e03674`。
 
 用户要求以本地向量为主、承载不足时考虑云端，并控制用量。2026-11-23 授权按研究推荐推进设计。原话见 `.orchestrator/cards/E-EMB-LOCAL/ADDENDUM.md:1–3,8–9`，SHA-256 `b7d742e9c8dcb685bd79f9ba13e36a7b1a4163354def9ce744703c85d3e4b38a`。D-A 至 D-F 源自 `.orchestrator/cards/ADR-EMB-LOCAL/TASK.md:8–14`，D-C 按主控 2026-11-23 裁决 `msg_f6c153f2c706` 收紧。
 
@@ -28,7 +46,7 @@ b/c 分别为 v4、本地模型独有的命中数。N1 值为推算，系数来�
 - **UNKNOWN** — 真实 hosted 租户的覆盖和水位、实际规格下的负载与短查询分布、账户余额和可分配额度、能钉到同权重的外端及其处理地区与合同。见 `REPORT.md:15,42–57,176–186`。
 - **NOT_RUN** — 实际 Qdrant 稀疏腿上的封存集配对非劣、真实规格容量（含 20–60 token）、云端 parity、生产启用与真实数据换代。研究外端 embedding 调用为零。见 `REPORT.md:123–149,194–210`。
 
-## D-A 至 D-F（Proposed）
+## D-A 至 D-F（2026-12-29：D-A 与 D-C/D-D/D-E 框架 Accepted；D-B 默认运行时要求已被本地优先取代；D-F 仍 Owner 闸）
 
 ### D-A 本地主用
 
@@ -54,7 +72,7 @@ b/c 分别为 v4、本地模型独有的命中数。N1 值为推算，系数来�
 
 ### D-E BM25 降级线格式
 
-建议在现有枚举增加 `DegradeCode::EmbeddingBudgetExhausted`，适用于本地 embedding 容量达限或云端预算达限后实际由 BM25 作答。通过 `abstain()` 发出一次，结果的 `completeness.degradations[]` 用 `EMBEDDING_BUDGET_EXHAUSTED`，`degrade_total{code="EmbeddingBudgetExhausted"}` 保留 PascalCase。注明真实 serving projection 及 sparse-only 执行事实，稠密腿状态不得报成功。严格一致性请求在此分支返回终止错误，无结果或 degradations。云预算拒绝沿既有 `COST_BUDGET_EXCEEDED`，本地容量拒绝使用既有 `DEPENDENCY_UNAVAILABLE`，既有鉴权、无效 token 和投影响应错误继续优先。BM25 不可用或请求不允许降级时，同样返回对应错误。
+2026-11-23 起草时建议在现有枚举增加 `DegradeCode::EmbeddingBudgetExhausted`，适用于本地 embedding 容量达限或云端预算达限后实际由 BM25 作答。该 D-E 框架已于 2026-12-29 接受，接线仍待实施卡；接线完成前维持原来的预算拒绝路径。通过 `abstain()` 发出一次，结果的 `completeness.degradations[]` 用 `EMBEDDING_BUDGET_EXHAUSTED`，`degrade_total{code="EmbeddingBudgetExhausted"}` 保留 PascalCase。注明真实 serving projection 及 sparse-only 执行事实，稠密腿状态不得报成功。严格一致性请求在此分支返回终止错误，无结果或 degradations。云预算拒绝沿既有 `COST_BUDGET_EXCEEDED`，本地容量拒绝使用既有 `DEPENDENCY_UNAVAILABLE`，既有鉴权、无效 token 和投影响应错误继续优先。BM25 不可用或请求不允许降级时，同样返回对应错误。
 
 实现卡对账 Rust 枚举、envelope 及 schema、指标标签、§53.2–53.4 的 direction／fault test 和 G52-3 交集 `{PROJECTION_LAG}`。预算拒绝和实际发送的凭据分别按预留结果、持久 dispatch 标记和结算状态核对。PG 合同保留账本原状态、SQLSTATE 与调用 ID 的映射，预算拒绝走 `P0002`。降级字符串属于响应合同，PG 无须承载第二份降级枚举。实现卡须检查数据库迁移和持久回执的读写形状，验证拒绝无派发、已发未结算仍占额度、旧 v4 调用可重读。见 [degrade.rs:51–112](../../crates/telemetry/src/degrade.rs#L51-L112)、[envelope.rs:848–875](../../crates/retrieval/src/envelope.rs#L848-L875)、[provider_budget.rs:118–124](../../crates/adapters/src/provider_budget.rs#L118-L124)、[Baseline:11181–11192,11206–11277](../architecture/Baseline_2.9.md#L11181-L11277) 和 [ADR-0134:13–32](0134-strict-recall-read-your-writes.md#L13-L32)。
 
@@ -71,7 +89,7 @@ b/c 分别为 v4、本地模型独有的命中数。N1 值为推算，系数来�
 - **独立稀疏请求。** 为 BM25 单独构造无需向量的请求，共用现有权威 serving 路由、collection/shard 与 Qdrant 读许可。保持租户、工作区、可见性、subject、affect、版本与墓碑过滤，IDF corpus 保留原授权口径。候选只来自该 serving 代已持久化的 `bm25` 索引，仍过同一个最终 PG hydrate 及可见性闸。禁止伪造向量、绕过授权或借 shadow 代作答。见 [recall_read.rs:1555–1632](../../crates/application/src/recall_read.rs#L1555-L1632)、[recall_read.rs:2393–2408](../../crates/application/src/recall_read.rs#L2393-L2408)、[qdrant.rs:1745–1797](../../crates/adapters/src/qdrant.rs#L1745-L1797)。
 - **准入与拒绝。** 仅允许 best-effort 且符合请求模式契约的召回。要求严格完整性或携带一致性 token 的请求遇到此故障仍返回既有终止错误，不附结果或 degradations。已知投影滞后、无效 token、权限拒绝按原契约处理。稀疏须已启用、租户允许同 Cell 文本处理，且该 serving 代已有 ADR-0083 U6 的覆盖证据（缺 `bm25` 为零、`memory_id` strays 为零）。缺证、未回填、开关关闭、无剩余 deadline 均不得降级。见 [recall_read.rs:2081–2088](../../crates/application/src/recall_read.rs#L2081-L2088)、[ADR-0083:89–94](0083-hybrid-private-recall.md#L89-L94)、[ADR-0083:249–253](0083-hybrid-private-recall.md#L249-L253)、[ADR-0134:13–32](0134-strict-recall-read-your-writes.md#L13-L32)。
 - **输入边界。** `SCAN_REJECTED`、`WriteDenied`、`Forbidden`、扫描不可用或缺当前查询通过扫描的可信证据一律 fail-closed。Gateway embedding client 在受 peer UID 约束的 UDS 回包解析处验证 HTTP 成功、受支持的 response schema（当前 v1）、明确的 `UNAVAILABLE` outcome、该 outcome 的字段形状（无向量或模型字段，有合法 failure code），以及 `call_id` 与本次已注册调用逐字相同。调用注册绑定租户、工作区、请求身份和 query SHA，worker claim/replay 保持该绑定。worker 在 seal 成功后才调用已绑定的 embedder，因此只有通过上述检查的 `PROVIDER_TRANSIENT` 和 `PROVIDER_RATE_LIMITED` 才能映射成现有 embedding port outcome 中可区分的可信类型。应用仅消费该类型或已获授权的 dense 查询 `Unavailable`，任意 `reason` 字符串、catch-all outcome 和畸形回包均无资格。同代缓存透传失败，不存此类型。整个 worker 或 UDS 不通时缺可信扫描通过凭据，仍返回 unavailable。该残余缺口未解决，支持此场景须另批扫描凭据或入口设计。见 [client 注册及映射](../../bins/gateway/src/retrieval_embedding_client.rs#L155-L212)、[client peer 校验](../../bins/gateway/src/retrieval_embedding_client.rs#L258-L288)、[client HTTP 解析](../../bins/gateway/src/retrieval_embedding_client.rs#L382-L390)、[worker claim／replay](../../bins/retrieval-worker/src/rpc.rs#L284-L329)、[worker seal／embed](../../bins/retrieval-worker/src/rpc.rs#L390-L424)、[现有 port 合同](../../crates/application/src/retrieval_embedding_port.rs#L49-L96)、[ADR-0056:122–142](0056-retrieval-egress-seal-secrets-only.md#L122-L142)。
-- **原因码与线格式。** 新增 `DegradeCode::DenseLaneUnavailable`，仅在已授权的稀疏结果实际返回时经 `abstain()` 发一次，线格式 `DENSE_LANE_UNAVAILABLE`，指标 label 为 `DenseLaneUnavailable`。`EmbedProviderTimeout` 的现义仅为 embedding provider 调用超时，目前为 dormant。现有 `PROVIDER_TRANSIENT` 同时含 5xx 与超时，`TRANSPORT_TIMEOUT` 是 UDS 等待超时，两者都不能证明 provider 超时。首期保持该变体 dormant。将来若调用边界能证明真实 provider 超时且查询通过扫描，可沿原义复用 `EMBED_PROVIDER_TIMEOUT`，同时补真实路径注错及移除 dormant 行。已明确达限的返回由 D-E 提议使用 `EMBEDDING_BUDGET_EXHAUSTED`，D-E 获批并接线前维持原来的预算拒绝路径。每次稀疏续答只记录一个 dense 失败原因，不增终止错误枚举，G52-3 交集维持 `{PROJECTION_LAG}`。见 [error.rs:75–83](../../crates/domain/src/error.rs#L75-L83)、[retrieval_embedding_client.rs:235–244](../../bins/gateway/src/retrieval_embedding_client.rs#L235-L244)、[degrade.rs:51–85](../../crates/telemetry/src/degrade.rs#L51-L85)、[dormant.toml:14–17](../../crates/testkit/tests/fault/dormant.toml#L14-L17)、[Baseline §52–53](../architecture/Baseline_2.9.md#L11142-L11277)。
+- **原因码与线格式。** 新增 `DegradeCode::DenseLaneUnavailable`，仅在已授权的稀疏结果实际返回时经 `abstain()` 发一次，线格式 `DENSE_LANE_UNAVAILABLE`，指标 label 为 `DenseLaneUnavailable`。`EmbedProviderTimeout` 的现义仅为 embedding provider 调用超时，目前为 dormant。现有 `PROVIDER_TRANSIENT` 同时含 5xx 与超时，`TRANSPORT_TIMEOUT` 是 UDS 等待超时，两者都不能证明 provider 超时。首期保持该变体 dormant。将来若调用边界能证明真实 provider 超时且查询通过扫描，可沿原义复用 `EMBED_PROVIDER_TIMEOUT`，同时补真实路径注错及移除 dormant 行。已明确达限的返回由 D-E 使用 `EMBEDDING_BUDGET_EXHAUSTED`（2026-11-23 起草时为提议；2026-12-29 框架已接受）。D-E 接线完成前维持原来的预算拒绝路径。每次稀疏续答只记录一个 dense 失败原因，不增终止错误枚举，G52-3 交集维持 `{PROJECTION_LAG}`。见 [error.rs:75–83](../../crates/domain/src/error.rs#L75-L83)、[retrieval_embedding_client.rs:235–244](../../bins/gateway/src/retrieval_embedding_client.rs#L235-L244)、[degrade.rs:51–85](../../crates/telemetry/src/degrade.rs#L51-L85)、[dormant.toml:14–17](../../crates/testkit/tests/fault/dormant.toml#L14-L17)、[Baseline §52–53](../architecture/Baseline_2.9.md#L11142-L11277)。
 - **响应完整性。** 稀疏查询成功并完成 PG hydrate 才生成结果。`completeness.lanes.dense = failed`，`sparse = ok`，把 dense 的实际失败状态传入现有 classifier，得到 `class = cannot_establish`，通常 `reason = lane_failed`，保留优先级更高的账本、投影滞后或 census 原因。不得报 `exact`、`semantic_bounded` 或伪造 dense 模型身份。对有真实空稀疏结果的响应，仍保留相同失败状态和原因码，零项只表示该词法查询无匹配。见 [recall_read.rs:2801–2858](../../crates/application/src/recall_read.rs#L2801-L2858)、[completeness.rs:689–734](../../crates/retrieval/src/completeness.rs#L689-L734)。
 - **整库故障。** Qdrant 整体不可达或稀疏查询失败时，召回仍为 `DEPENDENCY_UNAVAILABLE`。PG 最终授权不可达时也只能报错。用户仍可走现有 `memory.get` 按 ID，及配置与授权允许时的 `memory.grep` 显式字面检索。这些是独立入口，故障环境的运行证据待 G8 回读。见 [mcp_application.rs:878–920](../../bins/gateway/src/mcp_application.rs#L878-L920)、[mcp_application.rs:1071–1116](../../bins/gateway/src/mcp_application.rs#L1071-L1116)、[grep_repo.rs:120–163](../../crates/adapters/src/grep_repo.rs#L120-L163)。
 
@@ -104,7 +122,7 @@ X1 在隔离 PG19、Qdrant 1.19、实际 MCP HTTP 和 worker UDS 上运行，pro
 
 ## 与 EMB-WEBGPT 报告的差异
 
-WEBGPT 报告第 9 行建议先验证已索引的稀疏腿，第 153、165 行的实施排序仍以预算为先。本 ADR 将已接受的 D-G 排第一，提议的 UTC 日/月硬闸排第二。采用该报告第 128–141、159 行的独立词法读路径，并补齐可证明的扫描边界、失败原因分类和 `cannot_establish` 线格式。整套 worker 故障导致无法确认扫描已通过的情形留待另批。报告第 120、155、160–161 行的新写词法先可见、独立备用索引和跨空间映射仍属研究。D-A 至 D-F 及其验收设计继续处于 Proposed。
+WEBGPT 报告第 9 行建议先验证已索引的稀疏腿，第 153、165 行的实施排序仍以预算为先。本 ADR 将已接受的 D-G 排第一；2026-11-23 起草时仍为提议的 UTC 日/月硬闸排第二，该框架已于 2026-12-29 接受，实施卡仍待开。采用该报告第 128–141、159 行的独立词法读路径，并补齐可证明的扫描边界、失败原因分类和 `cannot_establish` 线格式。整套 worker 故障导致无法确认扫描已通过的情形留待另批。报告第 120、155、160–161 行的新写词法先可见、独立备用索引和跨空间映射仍属研究。2026-11-23 起草时 D-A 至 D-F 及其验收设计处于 Proposed；2026-12-29 接受范围见上文「2026-12-29 选型修订（Accepted）」。G1–G8 实施验收仍未运行。
 
 ## 契约对账与被否方案
 
@@ -145,7 +163,7 @@ WEBGPT 报告第 9 行建议先验证已索引的稀疏腿，第 153、165 行�
 
 ## 实施拆卡草案
 
-以下路径按代码基准列出，标有「新」的路径待该卡认领，迁移号开卡时重核。每卡写集上限 10 文件，包含登记或生成物。依赖合同如需扩写，先重新拆卡。已接受的第 1 项在 ADR 合入后开卡，顺序为 1a→1b-1→1b-2，1u 完成后才开 1c-1→1c-2。六张 D-G 卡均跑同一 §53 基数闸及各自对应的 G8，完成 1c-2 才形成满足启用前提的用户侧续答。第 2 项预算硬闸及后续仍是提案。
+以下路径按代码基准列出，标有「新」的路径待该卡认领，迁移号开卡时重核。每卡写集上限 10 文件，包含登记或生成物。依赖合同如需扩写，先重新拆卡。已接受的第 1 项在 ADR 合入后开卡，顺序为 1a→1b-1→1b-2，1u 完成后才开 1c-1→1c-2。六张 D-G 卡均跑同一 §53 基数闸及各自对应的 G8，完成 1c-2 才形成满足启用前提的用户侧续答。第 2 项预算硬闸及后续框架已于 2026-12-29 接受，实施卡仍待开，生产切流仍由 D-F 闸。
 
 | 顺序 | 卡及依赖 | 精确写集草案 | 闸 |
 |---|---|---|---|
@@ -177,4 +195,4 @@ WEBGPT 报告第 9 行建议先验证已索引的稀疏腿，第 153、165 行�
 | 1c-1 | [可信类型构造入口](../../bins/gateway/src/retrieval_embedding_client.rs#L181-L212)、[port 断言入口](../../bins/gateway/tests/query_embedding_rpc.rs#L630-L633)、[现有故障夹具](../../bins/gateway/tests/query_embedding_rpc.rs#L660-L730)、[缓存 outcome 对账](../../bins/gateway/tests/recall_embedding_cache.rs#L258-L264)。 | 6 |
 | 1c-2 | [失败与 hydrate 接线](../../crates/application/src/recall_read.rs#L2255-L2408)、[最终 PG 授权快照](../../crates/adapters/src/retrieve.rs#L1094-L1119)、[分类接线](../../crates/application/src/recall_read.rs#L2801-L2858)、[现行 hybrid 夹具](../../bins/gateway/tests/semantic_recall_wiring.rs#L2326-L2494)、[无 Qdrant 的 get 见证](../../bins/gateway/tests/memory_get_frontier.rs#L837-L843)、[原生 grep 夹具](../../bins/gateway/tests/mcp_gateway.rs#L16896-L16920)。 | 6 |
 
-并行快照中，[#877 METRICS-MAINT](https://github.com/humaux-Thread/humaux-thread/pull/877) 的 `ed010566` 与 D-G 的实际交集是 `docs/architecture/dependency_map.md`，卡面还声明了 `docs/architecture/modules.toml`。实施先同步已合入的目录登记，再生成依赖图。已合入 #876 的 provider_budget 适配器也是 Proposed 第 2 项的写入点，开卡前需重核。Proposed 4a／4b 与 1b-2／1c-2 分别重合于 envelope、降级登记和 recall 接线，保留依赖顺序。E-EMB-SHORT 与 RERANK-WEBGPT 分别为隔离实测与调研。见 `.orchestrator/cards/E-EMB-SHORT/TASK.md:1–7`、`.orchestrator/cards/RERANK-WEBGPT/TASK.md:1–4`。
+并行快照中，[#877 METRICS-MAINT](https://github.com/humaux-Thread/humaux-thread/pull/877) 的 `ed010566` 与 D-G 的实际交集是 `docs/architecture/dependency_map.md`，卡面还声明了 `docs/architecture/modules.toml`。实施先同步已合入的目录登记，再生成依赖图。已合入 #876 的 provider_budget 适配器也是第 2 项的写入点（2026-11-23 起草时该项为 Proposed；2026-12-29 框架已接受，实施卡仍待开），开卡前需重核。2026-11-23 起草时 Proposed、2026-12-29 框架已接受的 4a／4b 与 1b-2／1c-2 分别重合于 envelope、降级登记和 recall 接线，保留依赖顺序。E-EMB-SHORT 与 RERANK-WEBGPT 分别为隔离实测与调研。见 `.orchestrator/cards/E-EMB-SHORT/TASK.md:1–7`、`.orchestrator/cards/RERANK-WEBGPT/TASK.md:1–4`。

@@ -1,6 +1,6 @@
 # ADR-0147 — Offline graph analysis on authorized snapshots
 
-- Status: Proposed (2026-12-11, M28-1, docs only).
+- Status: Accepted (2026-12-29, Owner decision Humaux 7a27fb1c-6b5b-421e-8bf1-3be081a4878a; originally proposed 2026-12-11 in M28-1).
 - Authority: `module_design_M28.md` D9–D10, C-M28-6 and §8–11, SHA-256
   `81873a3b98c0dd6f8ab045026aed794cf16f7bce6c0dad9e4d5ce28a03de901f`.
 
