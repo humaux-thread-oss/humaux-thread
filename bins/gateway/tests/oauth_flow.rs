@@ -5652,3 +5652,64 @@ fn cross_customer_query_hides_unauthorized_workspace_and_tenant() {
         assert_cross_customer_refusal(&foreign, 403);
     });
 }
+
+#[test]
+fn cross_customer_query_hides_rebound_revoked_and_stale_bindings() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "ADR-0141 cross-customer current binding versions",
+        |mut h| {
+            let world = binding_world(&mut h);
+            let customer_b = binding_customer(&mut h);
+            bind_cross_customer_tasks(&h, &world, world.customer, &world.tasks[..2]);
+            let rebind = binding_review(&h, &world, "rebind", customer_b, &world.tasks[..1]);
+            apply_binding_review(&h, &world, &rebind);
+            let revoke = binding_review(&h, &world, "revoke", world.customer, &world.tasks[1..2]);
+            apply_binding_review(&h, &world, &revoke);
+            let csrf = cross_customer_csrf(&h, &world);
+            let headers = cross_customer_headers(&world);
+            let refs = cross_customer_header_refs(&headers);
+            let page = parse_cross_customer_page(&cross_customer_post(
+                &h,
+                &world,
+                &refs,
+                &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+            ));
+            let body = page.to_string();
+            assert_eq!(page["total_matching"], 1);
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                page["items"][0]["task_id"].as_str().unwrap(),
+                world.tasks[0].to_string()
+            );
+            assert_eq!(
+                page["items"][0]["customer_id"].as_str().unwrap(),
+                customer_b.to_string()
+            );
+            assert!(!body.contains(&world.customer.to_string()));
+            assert!(!body.contains(&world.tasks[1].to_string()));
+            let summaries = page["summaries"].as_array().unwrap();
+            assert_eq!(summaries.len(), 1);
+            assert_eq!(summaries[0]["customer_id"], customer_b.to_string());
+            assert_eq!(summaries[0]["task_count"], 1);
+            h.admin
+                .execute(
+                    "UPDATE coord.tasks SET customer_binding_version=customer_binding_version+1
+                     WHERE tenant_id=$1 AND task_id=$2",
+                    &[&world.tenant, &world.tasks[0]],
+                )
+                .unwrap();
+            let stale = parse_cross_customer_page(&cross_customer_post(
+                &h,
+                &world,
+                &refs,
+                &cross_customer_payload(&csrf, world.tenant, CROSS_CUSTOMER_INTENT, "", "20", "0"),
+            ));
+            let stale_body = stale.to_string();
+            assert_eq!(stale["total_matching"], 0);
+            assert_eq!(stale["items"].as_array().unwrap().len(), 0);
+            assert_eq!(stale["summaries"].as_array().unwrap().len(), 0);
+            assert!(!stale_body.contains(&customer_b.to_string()));
+            assert!(!stale_body.contains(&world.tasks[0].to_string()));
+        },
+    );
+}

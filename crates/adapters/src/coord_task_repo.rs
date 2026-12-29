@@ -324,6 +324,7 @@ async fn matching_cross_customer_rows(
              ON ancestor.project_id = t.project_id
           WHERE b.tenant_id = $1
             AND b.confirmed_project_id = t.project_id
+            AND b.binding_version = t.customer_binding_version
             AND ($3::uuid[] IS NULL OR b.customer_subject_id = ANY($3))
           ORDER BY t.created_at DESC, t.task_id ASC",
     )
