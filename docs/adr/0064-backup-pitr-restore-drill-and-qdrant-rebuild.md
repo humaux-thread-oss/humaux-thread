@@ -533,7 +533,7 @@ restorability proven weekly by the drill.
 | D-E `projection rebuild` and its three definers | S1, S3 |
 | D-F equivalence E1–E5 against Project(PG@H2); quiescent orphan step | S3 |
 | D-G another fingerprint refused `re_embed_required`; legacy rows only with `--allow-reembed` | S3 |
-| D-H the PG bundle: one image stage `pg` (PG 18.6 arm64 digest + pgbackrest 2.59.3-1.pgdg13+1), `pgbackrest.conf`, `backup.yml` (repo = host bind, `create_host_path: false`) | S4 |
+| D-H the PG bundle: one image stage `pg` (PG 18.6 arm64 digest + pgbackrest 2.59.3-1.pgdg13+1; amended by ADR-0135 to PG 19.0 and on 2026-12-28 to pgbackrest 2.60.2-1.pgdg13+1), `pgbackrest.conf`, `backup.yml` (repo = host bind, `create_host_path: false`) | S4 |
 | D-I the host crontab (two lines) and `humaux-dr.sh` (0600 `dr.env` check) | S4 |
 | D-J `backup check | run | verify | status`; receipts; label identity | S4 (10.11 A, C, E, G) |
 | D-K the DR_EVIDENCE task, six families, the WAL latch | S6 (10.11 D) |
@@ -948,3 +948,14 @@ restored); their failing lines are in the slice records.
 - **ADR-0062.** The daemon gains the cluster-level task `DR_EVIDENCE` (label `dr_evidence`, cadence key, no LIMIT).
 - **ADR-0063.** Vectors join card 36's retention decision as purge-by-UPDATE with the point (no table_key, no DELETE
   door, tombstone rows kept); L8's "replace the COPY export by a PITR coverage proof" and the EVENTS hold are card 37c.
+
+### Amendment (2026-12-28) — D-H pgBackRest pin moves from 2.59.3-1.pgdg13+1 to 2.60.2-1.pgdg13+1
+
+By 2026-12-28, the upstream `trixie-pgdg` apt repository had removed `pgbackrest=2.59.3-1.pgdg13+1`
+from both `arm64` and `amd64` package indices, breaking container builds for `deploy/images/postgres/Dockerfile`.
+`PGBACKREST_VERSION` and `bins/maintenance/tests/spike.rs` SP-4 now pin `2.60.2-1.pgdg13+1`
+(verified present in `https://apt.postgresql.org/pub/repos/apt/dists/trixie-pgdg/main/binary-{arm64,amd64}/Packages.gz`
+on 2026-12-28: arm64 SHA256 `241a6df5141c3c521567143321d34dbced69638df6c12faeb998d6591d1c101b`,
+amd64 SHA256 `d970dfff4f7a2860c13e953b3c8f1fd9ae9d486328b980f8389d28f0d2714ef9`). Historical SP-1..SP-14
+and M1 `MEASURE` lines above (and the historical Card 37 snapshot in `docs/ops/delivery_point_report.md`)
+remain untouched as dated provenance.
