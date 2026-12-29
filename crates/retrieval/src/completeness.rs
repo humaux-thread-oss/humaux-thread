@@ -484,7 +484,15 @@ pub(crate) fn classify(
                 reason: CannotEstablishReason::PredicateNotEnumerable,
             },
             PlannerDecision::DirectGet(_) | PlannerDecision::Enumerate { .. } => {
-                CompletenessClass::Exact
+                // DOD-014: a processing gap is a known incomplete universe, so an EXACT claim
+                // would be a false green even when A1 still holds.
+                if ledger.counts().open_gaps() > 0 {
+                    CompletenessClass::CannotEstablish {
+                        reason: CannotEstablishReason::PipelineCountMismatch,
+                    }
+                } else {
+                    CompletenessClass::Exact
+                }
             }
             PlannerDecision::Class(_) => CompletenessClass::SemanticBounded,
         }

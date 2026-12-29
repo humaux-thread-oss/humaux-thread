@@ -94,21 +94,29 @@
     "coordinate.handoff": {
       "v2": "coordinate.handoff",
       "scope": "coordination:manage",
-      "input_schema": "PENDING_M26",
-      "output_schema": "PENDING_M26",
-      "confirmation": "PENDING_M26",
-      "meter": "PENDING_M26",
+      "input_schema": "launch-candidate/coordinate-handoff.schema.json",
+      "output_schema": "launch-candidate/coordinate-handoff.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.handoff",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
       "behavior": "run_yield(HANDOFF)"
     },
     "coordinate.record_acceptance": {
       "v2": null,
       "scope": "coordination:manage",
-      "input_schema": "PENDING_M26",
-      "output_schema": "PENDING_M26",
-      "confirmation": "PENDING_M26",
-      "meter": "PENDING_M26",
+      "input_schema": "launch-candidate/coordinate-record-acceptance.schema.json",
+      "output_schema": "launch-candidate/coordinate-record-acceptance.output.schema.json",
+      "confirmation": null,
+      "meter": {
+        "operation_key": "coordinate.record_acceptance",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      },
       "behavior": "ADR-0106 D-D record_acceptance",
-      "verifier_authorization": "PENDING_M26"
+      "verifier_authorization": "server_derived_evidence_origin"
     },
     "coordinate.task_claim": {
       "v2": "coordinate.task_claim",
@@ -453,7 +461,7 @@
       "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
       "locator": "Memory 管理 action",
       "reason": "锁随 ADR-0105 的 claim 和 fenced run 管理",
-      "freeze": "PENDING_M26"
+      "freeze": "retired_by_adr_0105_v2_retained"
     },
     "memory.annotate_affect": {
       "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",

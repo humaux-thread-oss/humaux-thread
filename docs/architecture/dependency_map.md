@@ -159,8 +159,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
+- reads `control.memberships`
 - reads `control.private_reasoning_domains`
+- reads `control.sessions`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
 - reads `coord.handoffs`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `private.project_task_relations`
@@ -171,6 +177,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `coord.customer_binding_confirmation`
 - executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
 
@@ -574,8 +581,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -1411,6 +1421,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::dod_check`
 - env `CARGO_MANIFEST_DIR`
+- env `HUMAUX_REQUIRE_DB`
 - service `subprocess(cargo)`
 
 #### `xtask::e2e_onboard`
@@ -2274,8 +2285,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
+- reads `control.memberships`
 - reads `control.private_reasoning_domains`
+- reads `control.sessions`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
 - reads `coord.handoffs`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `private.project_task_relations`
@@ -2286,6 +2303,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `coord.customer_binding_confirmation`
 - executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
 
@@ -2699,8 +2717,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -3363,8 +3384,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
+- reads `control.memberships`
 - reads `control.private_reasoning_domains`
+- reads `control.sessions`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
 - reads `coord.handoffs`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `private.project_task_relations`
@@ -3375,6 +3402,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `coord.customer_binding_confirmation`
 - executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
 
@@ -3871,8 +3899,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -4969,8 +5000,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
+- reads `control.memberships`
 - reads `control.private_reasoning_domains`
+- reads `control.sessions`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
 - reads `coord.handoffs`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `private.project_task_relations`
@@ -4981,6 +5018,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `coord.customer_binding_confirmation`
 - executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
 
@@ -5343,8 +5381,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -5999,8 +6040,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
+- reads `control.memberships`
 - reads `control.private_reasoning_domains`
+- reads `control.sessions`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
 - reads `coord.handoffs`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `private.project_task_relations`
@@ -6011,6 +6058,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `coord.customer_binding_confirmation`
 - executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
 
@@ -6394,8 +6442,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -8043,6 +8094,7 @@ read by:
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -8053,12 +8105,14 @@ read by:
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::distill_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
@@ -8067,6 +8121,7 @@ read by:
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
@@ -8074,6 +8129,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
@@ -9633,8 +9689,13 @@ read by:
 - (no process): `adapters::tests::credential_grants`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 written by:
 - (no process): `adapters::tests::console_session`
@@ -9778,6 +9839,7 @@ read by:
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::provisioning`
@@ -9785,22 +9847,26 @@ read by:
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
@@ -10032,6 +10098,7 @@ read by:
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::membership_repo`
 - process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -10039,23 +10106,27 @@ read by:
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::membership_repo`
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-public-worker): `public-pool::public_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
@@ -10151,15 +10222,20 @@ executed by:
 ### `control.workspace_memberships`
 read by:
 - (no process): `maintenance::tests::onboarding`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::credential_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 written by:
@@ -10468,12 +10544,17 @@ executed by:
 read by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::oauth_flow`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
@@ -13141,6 +13222,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::evidence_mention_repo`
 - (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
@@ -14618,15 +14700,20 @@ executed by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.project_facets`
@@ -15123,11 +15210,21 @@ executed by:
 ### `private.subject_aliases`
 read by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -15202,6 +15299,11 @@ read by:
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -15235,6 +15337,7 @@ executed by:
 ### `private.subjects`
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -17220,6 +17323,7 @@ executed by:
 - `adapters::coord_tree_repo`
 - `adapters::document_repo`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::grep_repo`
 - `adapters::ingest_ticket_repo`
 - `adapters::maintenance_repo`
@@ -17989,6 +18093,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18040,6 +18145,7 @@ modules naming it:
 - `adapters::egress_policy`
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
@@ -18171,6 +18277,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::g8031_snapshot_fixture`
@@ -18225,6 +18332,7 @@ modules naming it:
 - `adapters::document_repo`
 - `adapters::egress_policy`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
@@ -18559,6 +18667,7 @@ modules naming it:
 - `adapters::tests::jobs_claim`
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
+- `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`
@@ -19258,6 +19367,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -19782,6 +19892,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -20225,6 +20336,7 @@ modules naming it:
 - `domain::reasoning_types`
 - `domain::relation`
 - `domain::selection`
+- `domain::subject`
 - `tests`
 
 ### humaux-domain → `sha2` (normal)
@@ -20523,6 +20635,7 @@ modules naming it:
 why: SHA256 digest for the page@1 args hash
 
 modules naming it:
+- `protocol::mcp_catalog`
 - `protocol::page`
 - `protocol::tests::mcp_http`
 - `tests`
@@ -20865,6 +20978,7 @@ modules naming it:
 - `retrieval::envelope`
 - `retrieval::rerank`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `humaux-domain` (normal)
@@ -20880,6 +20994,7 @@ modules naming it:
 - `retrieval::request`
 - `retrieval::signals`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `humaux-contracts` (normal)
@@ -20901,6 +21016,7 @@ modules naming it:
 - `retrieval::handoff`
 - `retrieval::signals`
 - `retrieval::tests::freshness`
+- `retrieval::tests::m13_dod`
 - `tests`
 
 ### humaux-retrieval → `sha2` (normal)
@@ -21138,6 +21254,7 @@ modules naming it:
 why: humaux-domain dependency
 
 modules naming it:
+- `testkit::tests::fault::completeness_unknown`
 - `testkit::tests::fault::dense_lane_unavailable`
 - `testkit::tests::metrics::data_disclosures_finalized_total`
 - `testkit::tests::metrics::data_disclosures_reserved_unfinalized`
@@ -21163,6 +21280,7 @@ modules naming it:
 why: real-path fault tests call the production envelope and rerank functions that emit ProjectionLag, ProjectionInvisibleLoss, LaneSubstituted, SparseLaneUnavailable, DenseLaneUnavailable, RerankProviderTimeout and RerankModelMismatch
 
 modules naming it:
+- `testkit::tests::fault::completeness_unknown`
 - `testkit::tests::fault::dense_lane_unavailable`
 - `testkit::tests::fault::lane_substituted`
 - `testkit::tests::fault::projection_invisible_loss`
@@ -25983,6 +26101,13 @@ services (computed):
 
 default run:
 
+### `crates/retrieval/tests/m13_dod.rs`
+db-bound (default run): no
+
+services (computed):
+
+default run:
+
 ### `crates/retrieval/tests/planner_predicate_eval.rs`
 db-bound (default run): no
 
@@ -26097,8 +26222,8 @@ default run:
 - `crates/application/src/continuity.rs:1453` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:42` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
 - `crates/public-pool/src/completeness.rs:379` [table-undeclared] (line) — §57.1 names the missing relation; no SQL reads it in this module
-- `crates/retrieval/src/envelope.rs:2226` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
-- `crates/retrieval/src/envelope.rs:3045` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:2270` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:3089` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
 - `crates/retrieval/src/planner.rs:314` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_eval.rs:108` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_registry.rs:173` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census

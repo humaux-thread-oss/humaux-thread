@@ -27,11 +27,6 @@ owner = "M28"
 reason = "No production emit site yet; the graph expansion cap that emits it belongs to M28 (M01 design D4)."
 
 [[dormant]]
-variant = "CompletenessUnknown"
-owner = "M13"
-reason = "No production emit site yet; the degraded side of the §52.2 CannotEstablishCompleteness pair is emitted by the M13 completeness card (M01 design D4)."
-
-[[dormant]]
 variant = "StatePinMissing"
 owner = "M14"
 reason = "Provisional owner: `state_pin` appears nowhere in code or spec outside §53, so there is no emitter to schedule. Retirement candidate (ADR-0077): decide at the spec-maintenance ADR pass."

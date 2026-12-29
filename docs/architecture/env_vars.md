@@ -5419,6 +5419,7 @@ modules:
 - `public-worker::tests::readyz_probe`
 - `retrieval-worker::tests::readyz_probe`
 - `retrieval-worker::tests::serve_drain`
+- `xtask::dod_check`
 - `xtask::serial_lane`
 
 ### `HUMAUX_REQUIRE_DOCKER`

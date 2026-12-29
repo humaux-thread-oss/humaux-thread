@@ -258,3 +258,109 @@ fn same_fingerprint_rerun_keeps_independent_rows_never_overwritten() {
         },
     );
 }
+
+#[test]
+fn fingerprint_per_axis_sensitivity_stability_and_output_independence() {
+    let ev = [payload_sha256(b"alpha"), payload_sha256(b"beta")];
+    let reordered = [payload_sha256(b"beta"), payload_sha256(b"alpha")];
+    let duplicated = [
+        payload_sha256(b"alpha"),
+        payload_sha256(b"beta"),
+        payload_sha256(b"alpha"),
+    ];
+    let base = ProcessingInputFingerprintInputs {
+        evidence_payload_sha256: &ev,
+        processor_kind: "distill",
+        processor_version: "1",
+        model_provider: "alibaba",
+        model_id: "qwen3-max",
+        model_revision: "2026-08-01",
+        prompt_version: "1",
+        prompt_hash: "ph-1",
+        embedding_version: Some("v4"),
+        parser_version: "1",
+        card_builder_version: Some("1"),
+        context_snapshot_seq: 42,
+    };
+    let baseline = source_hash(&base);
+
+    assert_eq!(baseline, source_hash(&base));
+    assert_eq!(
+        baseline,
+        source_hash(&ProcessingInputFingerprintInputs {
+            evidence_payload_sha256: &reordered,
+            ..base
+        })
+    );
+    assert_eq!(
+        baseline,
+        source_hash(&ProcessingInputFingerprintInputs {
+            evidence_payload_sha256: &duplicated,
+            ..base
+        })
+    );
+
+    let changed_ev = [payload_sha256(b"alpha"), payload_sha256(b"gamma")];
+    let mutated: [ProcessingInputFingerprintInputs<'_, _>; 12] = [
+        ProcessingInputFingerprintInputs {
+            evidence_payload_sha256: &changed_ev,
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            processor_kind: "consolidate",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            processor_version: "2",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            model_provider: "openai",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            model_id: "qwen3.5-max",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            model_revision: "2026-09-01",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            prompt_version: "2",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            prompt_hash: "ph-2",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            embedding_version: Some("v5"),
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            parser_version: "2",
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            card_builder_version: None,
+            ..base
+        },
+        ProcessingInputFingerprintInputs {
+            context_snapshot_seq: 43,
+            ..base
+        },
+    ];
+    for (axis_idx, candidate) in mutated.iter().enumerate() {
+        assert_ne!(
+            baseline,
+            source_hash(candidate),
+            "mutating input axis {axis_idx} must change source_hash"
+        );
+    }
+
+    let llm_output_run_1 = payload_sha256(b"non-deterministic llm output A");
+    let llm_output_run_2 = payload_sha256(b"non-deterministic llm output B");
+    assert_ne!(llm_output_run_1, llm_output_run_2);
+    assert_eq!(source_hash(&base), baseline);
+}

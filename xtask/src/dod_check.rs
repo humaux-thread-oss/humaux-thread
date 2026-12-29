@@ -1,5 +1,5 @@
 //! `xtask::dod_check` — G80-33 DoD verifier closure + G80-17.D2 BootstrapDeferredSpec key-set equality.
-//! Depends-on: crates=[]; services=[subprocess(cargo)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::gate_registry, xtask::phase]
+//! Depends-on: crates=[]; services=[subprocess(cargo)]; env=[CARGO_MANIFEST_DIR, HUMAUX_REQUIRE_DB]; modules=[xtask::gate_registry, xtask::phase]
 //! Called-by: [xtask::known_red, xtask::main]
 //! Invariants: [reads gate criteria files as data only, never links humaux-testkit as a dependency]
 //! Spec: Baseline §69; §1.14; §1.14.1
@@ -395,13 +395,18 @@ fn resolve_verifier(
     // silently skip them and report green. Zero executed tests remains Fail.
     if let Some(args) = test_verifier_args(verifier_ref)? {
         // dep: subprocess(cargo) — cargo metadata / test discovery for DoD closure
-        let out = std::process::Command::new("cargo")
-            .args(args)
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.args(args).arg("--nocapture");
+        if std::env::var_os("HUMAUX_REQUIRE_DB").is_none() {
+            cmd.env("HUMAUX_REQUIRE_DB", "1");
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("cargo test spawn failed: {e}"))?;
         return Ok(test_process_verdict(
             out.status.success(),
             &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
         ));
     }
     Err(format!(
@@ -452,9 +457,19 @@ fn test_verifier_args(verifier_ref: &str) -> Result<Option<Vec<&str>>, String> {
     Ok(Some(args))
 }
 
+fn has_skip_line(stream: &str) -> bool {
+    stream.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed == "SKIP" || trimmed.starts_with("SKIP ") || trimmed.starts_with("SKIP:")
+    })
+}
+
 // A later test binary/doc-test can fail to launch or compile after an earlier binary
 // printed passing tests. Counts alone cannot turn a failed cargo process into a pass.
-fn test_process_verdict(success: bool, output: &str) -> GateStatus {
+fn test_process_verdict(success: bool, output: &str, stderr: &str) -> GateStatus {
+    if has_skip_line(output) || has_skip_line(stderr) {
+        return GateStatus::Fail;
+    }
     let (mut passed, mut failed) = (0u64, 0u64);
     for line in output.lines() {
         if let Some(rest) = line.trim().strip_prefix("test result: ") {
@@ -1009,8 +1024,8 @@ mod tests {
     #[test]
     fn failed_cargo_exit_cannot_be_hidden_by_an_earlier_passing_binary() {
         let output = "test result: ok. 3 passed; 0 failed; 0 ignored; 4 filtered out\n";
-        assert_eq!(test_process_verdict(false, output), GateStatus::Fail);
-        assert_eq!(test_process_verdict(true, output), GateStatus::Pass);
+        assert_eq!(test_process_verdict(false, output, ""), GateStatus::Fail);
+        assert_eq!(test_process_verdict(true, output, ""), GateStatus::Pass);
     }
 
     #[test]
@@ -1020,8 +1035,20 @@ mod tests {
             "test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 filtered out\n",
             "no test result\n",
         ] {
-            assert_eq!(test_process_verdict(true, output), GateStatus::Fail);
+            assert_eq!(test_process_verdict(true, output, ""), GateStatus::Fail);
         }
+    }
+
+    #[test]
+    fn skipped_test_output_on_stderr_is_fail() {
+        let output = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out\n";
+        let stderr = "SKIP dod_041_test: no database URL configured (§79.2 — 跳过不等于通过)\n";
+        assert_eq!(test_process_verdict(true, output, stderr), GateStatus::Fail);
+        assert_eq!(
+            test_process_verdict(true, &format!("{stderr}{output}"), ""),
+            GateStatus::Fail
+        );
+        assert_eq!(test_process_verdict(true, output, ""), GateStatus::Pass);
     }
 
     #[test]

@@ -2,13 +2,14 @@
 //!   explicit [`SubjectDeclaration`] under the caller's tenant RLS, and the Rust face of the ONE deterministic
 //!   resolve hook (`private.link_memory_subjects` / `private.link_rollup_subjects`, migration 0154).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway)
-//!   r=[private.memory_subjects] w=[private.evidence_subjects, private.subject_keys, private.subject_roles,
+//!   r=[private.memory_subjects, private.subject_aliases] w=[private.evidence_subjects,
+//!   private.subject_aliases, private.subject_keys, private.subject_resolution_events, private.subject_roles,
 //!   private.subjects] x=[private.link_memory_subjects, private.link_rollup_subjects]]; env=[];
 //!   modules=[adapters::confirm_token_repo, adapters::postgres, application::lifecycle_execution, domain::error, domain::identity, domain::subject]
 //! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::remember, gateway::bootstrap, tests]
 //! Invariants: [the only Rust caller of the SQL subject-link hook; declarations commit with the write they belong to
 //!   or not at all; resolution never calls a model and an unknown id/key is InvalidInput]
-//! Spec: Baseline §6.1.3; ADR-0028
+//! Spec: Baseline §6.1.3; ADR-0028; ADR-0145
 //!
 //! The hook has exactly one implementation (SQL) and this module is its only Rust caller. The
 //! production memory writers all reach it through [`crate::memory_repo::insert_memory_in_txn`] (the
@@ -32,7 +33,8 @@
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::AuthorizationScope;
 use humaux_domain::subject::{
-    SubjectDeclaration, SubjectId, SubjectKey, SubjectKeyKind, SubjectKind, SubjectLinkSource,
+    MAX_ALIAS_CANDIDATES, SubjectAliasCandidate, SubjectAliasInput, SubjectDeclaration, SubjectId,
+    SubjectKey, SubjectKeyKind, SubjectKind, SubjectLinkSource, SubjectResolutionEventInput,
     SubjectRole,
 };
 use sqlx::types::Uuid;
@@ -454,6 +456,109 @@ pub async fn link_key(
         .ok_or(ErrorCode::Internal)?;
     txn.commit().await.map_err(db_error)?;
     Ok(row)
+}
+
+async fn set_tenant_local(txn: &mut Txn<'_>, tenant_id: Uuid) -> Result<(), ErrorCode> {
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut **txn)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}
+
+/// Inserts one evidence-backed alias. Homonyms on different subjects are allowed (ADR-0145 D3).
+pub async fn add_subject_alias_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    input: &SubjectAliasInput,
+) -> Result<Uuid, ErrorCode> {
+    set_tenant_local(txn, tenant_id).await?;
+    sqlx::query_scalar(
+        "INSERT INTO private.subject_aliases \
+           (tenant_id, subject_id, alias_text, normalized_alias, language_tag, \
+            author_or_rule_version, evidence_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING alias_id",
+    )
+    .bind(tenant_id)
+    .bind(input.subject_id.0)
+    .bind(&input.alias_text)
+    .bind(&input.normalized_alias)
+    .bind(&input.language_tag)
+    .bind(&input.author_or_rule_version)
+    .bind(input.evidence_id.0)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)
+}
+
+/// Bounded `pg_trgm` alias blocking. Returns candidates only; never merges or writes facts.
+pub async fn find_alias_candidates_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    query_text: &str,
+    limit: usize,
+) -> Result<Vec<SubjectAliasCandidate>, ErrorCode> {
+    if limit == 0 || limit > MAX_ALIAS_CANDIDATES || query_text.trim().is_empty() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    set_tenant_local(txn, tenant_id).await?;
+    let normalized = query_text.trim().to_lowercase();
+    let rows = sqlx::query(
+        "SELECT alias_id, subject_id, alias_text, normalized_alias, language_tag, \
+                similarity(normalized_alias, $2) AS similarity \
+         FROM private.subject_aliases \
+         WHERE tenant_id = $1 AND normalized_alias % $2 \
+         ORDER BY similarity(normalized_alias, $2) DESC, alias_id ASC \
+         LIMIT $3",
+    )
+    .bind(tenant_id)
+    .bind(&normalized)
+    .bind(limit as i64)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(SubjectAliasCandidate {
+                alias_id: row.try_get("alias_id").map_err(|_| ErrorCode::Internal)?,
+                subject_id: SubjectId(row.try_get("subject_id").map_err(|_| ErrorCode::Internal)?),
+                alias_text: row.try_get("alias_text").map_err(|_| ErrorCode::Internal)?,
+                normalized_alias: row
+                    .try_get("normalized_alias")
+                    .map_err(|_| ErrorCode::Internal)?,
+                language_tag: row
+                    .try_get("language_tag")
+                    .map_err(|_| ErrorCode::Internal)?,
+                similarity: row.try_get("similarity").map_err(|_| ErrorCode::Internal)?,
+            })
+        })
+        .collect()
+}
+
+/// Appends one resolution event. Replay of `(tenant_id, idempotency_key)` is Conflict.
+pub async fn record_resolution_event_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    input: &SubjectResolutionEventInput,
+) -> Result<Uuid, ErrorCode> {
+    set_tenant_local(txn, tenant_id).await?;
+    sqlx::query_scalar(
+        "INSERT INTO private.subject_resolution_events \
+           (tenant_id, event_kind, source_subject_id, target_subject_id, idempotency_key, \
+            manifest_sha256, evidence_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING resolution_event_id",
+    )
+    .bind(tenant_id)
+    .bind(input.event_kind.as_str())
+    .bind(input.source_subject_id.0)
+    .bind(input.target_subject_id.map(|id| id.0))
+    .bind(&input.idempotency_key)
+    .bind(&input.manifest_sha256[..])
+    .bind(input.evidence_id.0)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)
 }
 
 pub type SubjectStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresSubjectStore<'a>;

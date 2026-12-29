@@ -25,6 +25,41 @@ CONTRACT = Path("contracts/mcp")
 ADR = Path("docs/adr/0143-mcp-launch-tools-and-task-canvas.md")
 PENDING = "PENDING_M26"
 STATUS_INPUT = "launch-candidate/artifact-status.schema.json"
+HANDOFF_INPUT = "launch-candidate/coordinate-handoff.schema.json"
+HANDOFF_OUTPUT = "launch-candidate/coordinate-handoff.output.schema.json"
+ACCEPTANCE_INPUT = "launch-candidate/coordinate-record-acceptance.schema.json"
+ACCEPTANCE_OUTPUT = "launch-candidate/coordinate-record-acceptance.output.schema.json"
+LOCK_RELEASE_FREEZE = "retired_by_adr_0105_v2_retained"
+VERIFIER_AUTHORIZATION = "server_derived_evidence_origin"
+FREEZE_GATE = "READY_PENDING_K3_K5_AND_OWNER_GATE"
+ORDINARY_METER = "mcp.billable_operations.per_period"
+HANDOFF_INPUT_DIGEST = "fb633c179f8102101d42702872ef745082a8dc5643f48c39449af95e8c232e06"
+HANDOFF_OUTPUT_DIGEST = "6feaf272f11f7d2708fc57ef42a1dd28c1522f5a4f459df7e588e448f1c9e098"
+ACCEPTANCE_INPUT_DIGEST = "49494cec12bb228dab13bad295d6f887e1f873a65ab60890b13078c188e8c98b"
+ACCEPTANCE_OUTPUT_DIGEST = "4c020d7b8c9922b947c4dd9060dfdbfdf6d54a7c8a3455b829c2f9827cf21a0d"
+RESOLVED_LAUNCH = {
+    "coordinate.handoff": {
+        "input_schema": HANDOFF_INPUT,
+        "output_schema": HANDOFF_OUTPUT,
+        "confirmation": None,
+        "meter": {
+            "operation_key": "coordinate.handoff",
+            "feature_key": ORDINARY_METER,
+            "meter_kind": "ordinary1",
+        },
+    },
+    "coordinate.record_acceptance": {
+        "input_schema": ACCEPTANCE_INPUT,
+        "output_schema": ACCEPTANCE_OUTPUT,
+        "confirmation": None,
+        "meter": {
+            "operation_key": "coordinate.record_acceptance",
+            "feature_key": ORDINARY_METER,
+            "meter_kind": "ordinary1",
+        },
+        "verifier_authorization": VERIFIER_AUTHORIZATION,
+    },
+}
 SCOPES = {"context:read", "coordination:manage"}
 PROTOCOL = {"/mcp": "2026-07-28", "/mcp/legacy": "2025-06-18"}
 PROFILES = (
@@ -206,6 +241,63 @@ def check_status_input(schema, prior):
     assert digest(schema) == digest(expected), "artifact.status: launch input differs from upload session contract"
 
 
+def pending_in(value):
+    if value == PENDING:
+        return True
+    if isinstance(value, dict):
+        return any(pending_in(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(pending_in(item) for item in value)
+    return False
+
+
+def operation_metadata(row):
+    return {**row["meter"], "required_scope": row["scope"]}
+
+
+def check_handoff_schemas(input_schema, output_schema, row):
+    metadata = operation_metadata(row)
+    assert input_schema.get("x-humaux-operation") == metadata, "coordinate.handoff: x-humaux-operation"
+    assert input_schema.get("additionalProperties") is False, "coordinate.handoff: additionalProperties"
+    assert output_schema.get("additionalProperties") is False, "coordinate.handoff: output additionalProperties"
+    assert digest(input_schema) == HANDOFF_INPUT_DIGEST, "coordinate.handoff: launch input differs from candidate contract"
+    required = ["handoff_id", "task_id", "project_id", "task_run_id", "fencing_token",
+                "idempotency_key", "intent_sha256", "created_at"]
+    assert output_schema.get("required") == required, "coordinate.handoff: output required fields"
+    assert digest(output_schema) == HANDOFF_OUTPUT_DIGEST, "coordinate.handoff: launch output differs from candidate contract"
+
+
+def check_acceptance_schemas(input_schema, output_schema, row):
+    metadata = operation_metadata(row)
+    properties = input_schema.get("properties") or {}
+    result_enum = (properties.get("result") or {}).get("enum") or []
+    gate_enum = (properties.get("gate_kind") or {}).get("enum") or []
+    assert input_schema.get("x-humaux-operation") == metadata, "coordinate.record_acceptance: x-humaux-operation"
+    assert input_schema.get("additionalProperties") is False, "coordinate.record_acceptance: additionalProperties"
+    assert "WAIVED" not in result_enum and "WAIVED" not in gate_enum, "coordinate.record_acceptance: WAIVED excluded"
+    assert "verifier" not in properties and "verifier_kind" not in properties, (
+        "coordinate.record_acceptance: client verifier spoof"
+    )
+    assert input_schema.get("if") == {"properties": {"gate_kind": {"const": "INDEPENDENT_REVIEW"}},
+                                      "required": ["gate_kind"]}, (
+        "coordinate.record_acceptance: INDEPENDENT_REVIEW condition"
+    )
+    assert input_schema.get("then") == {"required": ["reviewer_instance_id"]}, (
+        "coordinate.record_acceptance: INDEPENDENT_REVIEW reviewer_instance_id"
+    )
+    assert digest(input_schema) == ACCEPTANCE_INPUT_DIGEST, (
+        "coordinate.record_acceptance: launch input differs from candidate contract"
+    )
+    required = ["acceptance_id", "task_id", "candidate_id", "gate_kind", "verifier_kind",
+                "evidence_origin", "result", "receipt_head_sha", "receipt_environment",
+                "receipt_attempt", "job_idempotency_key"]
+    assert output_schema.get("additionalProperties") is False, "coordinate.record_acceptance: output additionalProperties"
+    assert output_schema.get("required") == required, "coordinate.record_acceptance: output required fields"
+    assert digest(output_schema) == ACCEPTANCE_OUTPUT_DIGEST, (
+        "coordinate.record_acceptance: launch output differs from candidate contract"
+    )
+
+
 def launch_contract(adr, v2):
     revision = adr.split("## 首发范围修订", 1)[1].split("## 一页结论", 1)[0]
     summary = adr.split("## 一页结论", 1)[1].split("## 1.", 1)[0]
@@ -275,7 +367,8 @@ def launch_contract(adr, v2):
     assert relay_key in removed and v2[relay_key]["relay_critical"], "ADR-0143 relay lock requires M26 disposition"
     retired = {
         key: {"anchor": f"{ADR}#1-操作对账与兼容",
-              "locator": locator, "reason": reason, **({"freeze": PENDING} if key == relay_key else {})}
+              "locator": locator, "reason": reason,
+              **({"freeze": LOCK_RELEASE_FREEZE} if key == relay_key else {})}
         for rows, locator in ((removed, "Memory 管理 action"), (deferred, "M16 后置")) for key, reason in rows.items()
     }
     return ({key: aliases.get(key, key) for key in sorted(targets)}, changed, inputs, new_scopes,
@@ -294,6 +387,9 @@ def reconcile_launch(candidate, v2, contract, *, freeze=False):
         raise ValueError(f"unexpected launch action: {', '.join(sorted(extra))}")
     if candidate["default_exposure"] is not False:
         raise ValueError("candidate default exposure is forbidden")
+    release = (candidate.get("retired") or {}).get("coordinate.lock_release")
+    if not isinstance(release, dict) or release.get("freeze") != LOCK_RELEASE_FREEZE:
+        raise ValueError("coordinate.lock_release retirement disposition missing or drifted")
     assert candidate["v2_only"] == v2_only, "ADR-0143 §1 v2-only dispositions or optional aliases changed"
     assert candidate["retired"] == retired, "ADR-0143 §1 retirement reasons or source anchors changed"
     mapped = {source: target for target, source in actions.items() if source is not None}
@@ -312,11 +408,24 @@ def reconcile_launch(candidate, v2, contract, *, freeze=False):
             behavior, schema = inputs[action]
             prior = {**prior, "input_schema": schema}
         assert row["behavior"] == behavior, f"{action}: ADR-0143 behavior"
+        resolved = RESOLVED_LAUNCH.get(action)
         for field in ("input_schema", "output_schema", "confirmation", "meter"):
-            expected = PENDING if action in changed else prior[field]
+            expected = resolved[field] if resolved else prior[field]
+            if resolved and pending_in(row.get(field)):
+                raise ValueError(f"{action}: PENDING_M26 regression on {field}")
             assert row[field] == expected, f"{action}: {field} changed, expected {expected}"
-        if legacy is None:
-            assert row["verifier_authorization"] == PENDING, f"{action}: M26 verifier authorization"
+        if action == "coordinate.record_acceptance":
+            if "verifier_authorization" not in row or row["verifier_authorization"] in (None, PENDING):
+                raise ValueError("coordinate.record_acceptance: missing verifier_authorization")
+            if pending_in(row["verifier_authorization"]):
+                raise ValueError("coordinate.record_acceptance: PENDING_M26 regression on verifier_authorization")
+            assert row["verifier_authorization"] == VERIFIER_AUTHORIZATION, (
+                f"{action}: M26 verifier authorization"
+            )
+        elif legacy is None:
+            raise ValueError(f"{action}: unexpected launch action without v2 alias")
+    if pending_in(launch) or pending_in(candidate["retired"]):
+        raise ValueError("PENDING_M26 is forbidden in the reconciled launch fixture")
     review = {
         key: {"confirmation": v2[key]["confirmation"], "transaction": f"{v2[key]['action']}_candidate_atomically",
               "meter": v2[key]["meter"]}
@@ -324,10 +433,12 @@ def reconcile_launch(candidate, v2, contract, *, freeze=False):
     }
     if candidate["review_candidate"] != review:
         raise ValueError("review_candidate must preserve original confirmation, transaction and meter identities")
-    pending = {action for action, row in launch.items() if PENDING in row.values()}
-    pending.update(key for key, row in retired.items() if row.get("freeze") == PENDING)
+    pending = {action for action, row in launch.items() if pending_in(row)}
+    pending.update(key for key, row in retired.items() if pending_in(row))
     if freeze and pending:
         raise ValueError(f"{PENDING}: cannot freeze {', '.join(sorted(pending))}")
+    if freeze:
+        raise ValueError("L3_OWNER_APPROVAL_REQUIRED: cannot freeze without owner approval")
     inventory = {}
     for key, op in v2.items():
         disposition, target = ("launch", mapped[key]) if key in mapped else excluded[key]
@@ -346,8 +457,14 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
     contract = launch_contract(ADR.read_text(), v2)
     status = json.loads((CONTRACT / STATUS_INPUT).read_text())
     check_status_input(status, v2["artifact.status"])
+    handoff_input = json.loads((CONTRACT / HANDOFF_INPUT).read_text())
+    handoff_output = json.loads((CONTRACT / HANDOFF_OUTPUT).read_text())
+    acceptance_input = json.loads((CONTRACT / ACCEPTANCE_INPUT).read_text())
+    acceptance_output = json.loads((CONTRACT / ACCEPTANCE_OUTPUT).read_text())
     candidate = json.loads((HERE / "launch_ops.json").read_text())
     launch = candidate["launch"]
+    check_handoff_schemas(handoff_input, handoff_output, launch["coordinate.handoff"])
+    check_acceptance_schemas(acceptance_input, acceptance_output, launch["coordinate.record_acceptance"])
 
     class LaunchReconciliation(unittest.TestCase):
         def test_rejects_status_input_from_other_version(self):
@@ -419,8 +536,88 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
                 reconcile_launch({**candidate, "default_exposure": True}, v2, contract)
 
         def test_rejects_freeze_with_pending_m26(self):
-            with self.assertRaisesRegex(ValueError, r"PENDING_M26: cannot freeze .*handoff.*lock_release.*record_acceptance"):
+            pending_candidate = json.loads(json.dumps(candidate))
+            pending_candidate["launch"]["coordinate.handoff"]["input_schema"] = PENDING
+            pending_candidate["launch"]["coordinate.record_acceptance"]["meter"] = PENDING
+            pending_candidate["retired"]["coordinate.lock_release"]["freeze"] = PENDING
+            with self.assertRaisesRegex(ValueError, r"PENDING_M26|retirement disposition"):
+                reconcile_launch(pending_candidate, v2, contract, freeze=True)
+
+        def test_rejects_freeze_without_owner_approval(self):
+            with self.assertRaisesRegex(ValueError, r"L3_OWNER_APPROVAL_REQUIRED: cannot freeze without owner approval"):
                 reconcile_launch(candidate, v2, contract, freeze=True)
+
+        def test_rejects_handoff_schema_meter_or_pending_regression(self):
+            key = "coordinate.handoff"
+            row = launch[key]
+            for field, value, reason in (
+                ("input_schema", "coordinate.schema.json#/oneOf/8", "input_schema"),
+                ("output_schema", "coordinate.output.schema.json", "output_schema"),
+                ("meter", {**row["meter"], "meter_kind": "zeroControl"}, "meter"),
+                ("input_schema", PENDING, "PENDING_M26"),
+            ):
+                invalid = {**launch, key: {**row, field: value}}
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(
+                    (AssertionError, ValueError), reason
+                ):
+                    reconcile_launch({**candidate, "launch": invalid}, v2, contract)
+
+        def test_rejects_acceptance_schema_waived_verifier_or_pending_regression(self):
+            key = "coordinate.record_acceptance"
+            row = launch[key]
+            for field, value, reason in (
+                ("input_schema", "coordinate.schema.json#/oneOf/0", "input_schema"),
+                ("output_schema", "coordinate.output.schema.json", "output_schema"),
+                ("meter", PENDING, "PENDING_M26"),
+            ):
+                invalid = {**launch, key: {**row, field: value}}
+                with self.subTest(field=field), self.assertRaisesRegex((AssertionError, ValueError), reason):
+                    reconcile_launch({**candidate, "launch": invalid}, v2, contract)
+            missing = {k: v for k, v in row.items() if k != "verifier_authorization"}
+            with self.assertRaisesRegex(ValueError, "missing verifier_authorization"):
+                reconcile_launch({**candidate, "launch": {**launch, key: missing}}, v2, contract)
+            waived = {**acceptance_input, "properties": {
+                **acceptance_input["properties"],
+                "result": {**acceptance_input["properties"]["result"],
+                           "enum": [*acceptance_input["properties"]["result"]["enum"], "WAIVED"]},
+            }}
+            with self.assertRaisesRegex(AssertionError, "WAIVED excluded"):
+                check_acceptance_schemas(waived, acceptance_output, row)
+            spoof = {**acceptance_input, "properties": {
+                **acceptance_input["properties"],
+                "verifier": {"type": "string"},
+                "verifier_kind": {"type": "string"},
+            }}
+            with self.assertRaisesRegex(AssertionError, "client verifier spoof"):
+                check_acceptance_schemas(spoof, acceptance_output, row)
+
+        def test_rejects_lock_release_retirement_drift_or_omission(self):
+            drifted = {**candidate["retired"], "coordinate.lock_release": {
+                **candidate["retired"]["coordinate.lock_release"], "freeze": PENDING,
+            }}
+            with self.assertRaisesRegex(ValueError, "PENDING_M26|retirement disposition"):
+                reconcile_launch({**candidate, "retired": drifted}, v2, contract)
+            omitted = {key: row for key, row in candidate["retired"].items() if key != "coordinate.lock_release"}
+            with self.assertRaisesRegex(ValueError, "retirement disposition missing or drifted"):
+                reconcile_launch({**candidate, "retired": omitted}, v2, contract)
+            missing_freeze = {**candidate["retired"], "coordinate.lock_release": {
+                key: value for key, value in candidate["retired"]["coordinate.lock_release"].items()
+                if key != "freeze"
+            }}
+            with self.assertRaisesRegex(ValueError, "retirement disposition missing or drifted"):
+                reconcile_launch({**candidate, "retired": missing_freeze}, v2, contract)
+
+        def test_rejects_handoff_and_acceptance_schema_drift(self):
+            with self.assertRaisesRegex(AssertionError, "coordinate.handoff: additionalProperties"):
+                check_handoff_schemas({**handoff_input, "additionalProperties": True}, handoff_output,
+                                      launch["coordinate.handoff"])
+            with self.assertRaisesRegex(AssertionError, "coordinate.handoff: x-humaux-operation"):
+                check_handoff_schemas({**handoff_input, "x-humaux-operation": {
+                    **handoff_input["x-humaux-operation"], "meter_kind": "zeroControl",
+                }}, handoff_output, launch["coordinate.handoff"])
+            with self.assertRaisesRegex(AssertionError, "coordinate.record_acceptance: INDEPENDENT_REVIEW"):
+                check_acceptance_schemas({**acceptance_input, "then": {"required": []}},
+                                         acceptance_output, launch["coordinate.record_acceptance"])
 
     inventory = reconcile_launch(candidate, v2, contract)
     cases = unittest.defaultTestLoader.loadTestsFromTestCase(LaunchReconciliation)
@@ -429,7 +626,7 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
         reconcile_launch(candidate, v2, contract, freeze=True)
     print(f"M00-PRELOCK launch reconciliation pass: v2=9/{len(inventory)} "
           f"launch={len({action.split('.')[0] for action in launch})}/{len(launch)} "
-          f"retired={len(candidate['retired'])} default_exposure=false freeze=PENDING_M26 "
+          f"retired={len(candidate['retired'])} default_exposure=false freeze={FREEZE_GATE} "
           f"inventory_sha256={digest(inventory)} candidate_sha256={digest(candidate)}", flush=True)
     return manifest_hash, inventory
 

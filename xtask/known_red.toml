@@ -20,24 +20,9 @@
 # --- dod -------------------------------------------------------------------
 
 [[dod]]
-id = "DOD-008"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; completeness block exists in retrieval/src/envelope.rs"
-
-[[dod]]
-id = "DOD-009"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; FreshnessClass exists in retrieval/src/completeness.rs"
-
-[[dod]]
 id = "DOD-011"
 owner = "M19"
 reason = "no verifier registered in crates/testkit/src/dod.rs; tombstone/purge has no production caller yet (card 43)"
-
-[[dod]]
-id = "DOD-014"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; adapters/tests/projection_lag.rs exists (ADR-0057)"
 
 [[dod]]
 id = "DOD-015"
@@ -53,11 +38,6 @@ reason = "no verifier registered in crates/testkit/src/dod.rs; no rerank stage y
 id = "DOD-018"
 owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; ProfileFingerprint exists but no benchmark runner uses it"
-
-[[dod]]
-id = "DOD-019"
-owner = "M13"
-reason = "no verifier registered in crates/testkit/src/dod.rs; envelope completeness block and excluded counts exist"
 
 [[dod]]
 id = "DOD-021"
@@ -90,11 +70,6 @@ owner = "M02"
 reason = "no verifier registered in crates/testkit/src/dod.rs; session_still_valid exists, no browser session path (card 55)"
 
 [[dod]]
-id = "DOD-041"
-owner = "M02"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (ADR-0033, security epoch), only the verifier is missing"
-
-[[dod]]
 id = "DOD-042"
 owner = "M02"
 reason = "no verifier registered in crates/testkit/src/dod.rs; notification record separate from email delivery, partial (card 55)"
@@ -103,11 +78,6 @@ reason = "no verifier registered in crates/testkit/src/dod.rs; notification reco
 id = "DOD-043"
 owner = "M26"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no OAuth/PKCE/CIMD code (card 50)"
-
-[[dod]]
-id = "DOD-044"
-owner = "M02"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (migrations 0037/0039), only the verifier is missing"
 
 [[dod]]
 id = "DOD-045"
@@ -125,11 +95,6 @@ owner = "M04"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no billing inbox (card 56)"
 
 [[dod]]
-id = "DOD-048"
-owner = "M04"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (adapters/tests/quota_and_rate.rs), only the verifier is missing"
-
-[[dod]]
 id = "DOD-049"
 owner = "M04"
 reason = "no verifier registered in crates/testkit/src/dod.rs; referral/credit ledgers are not wired to a runtime flow (card 56)"
@@ -140,19 +105,9 @@ owner = "M24"
 reason = "verifier is an #[ignore] lane test needing the a:mechanism_fixture database (HUMAUX_MECHANISM_FIXTURE, role_admin DSNs): the serial-lane job provides it, the lint job does not, so G80-33 rule 5 cannot execute it here"
 
 [[dod]]
-id = "DOD-056"
-owner = "M04"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (model_call_ledger, ADR-0042), only the verifier is missing"
-
-[[dod]]
 id = "DOD-057"
 owner = "M11"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no max_rerank_tokens config and no rerank stage (card 52)"
-
-[[dod]]
-id = "DOD-058"
-owner = "M11"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (retrieval-provider admission, provider_budget), only the verifier is missing"
 
 [[dod]]
 id = "DOD-059"
@@ -195,24 +150,9 @@ reason = "not yet due (Phase 14); the G5 recovery gate reads a live target"
 deferred_past_go_live = "D318: needs a live target with production observations"
 
 [[dod]]
-id = "DOD-086"
-owner = "M24"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (G80-11, processing_runs_fingerprint_rerun.rs), only the verifier is missing"
-
-[[dod]]
 id = "DOD-087"
 owner = "M24-9"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no CounterfactualExperimentManifest check yet (G80-35 lands in M24-9)"
-
-[[dod]]
-id = "DOD-091"
-owner = "M11"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (g20_2_no_hidden_generative_recall), only the verifier is missing"
-
-[[dod]]
-id = "DOD-092"
-owner = "M07"
-reason = "no verifier registered in crates/testkit/src/dod.rs; capability implemented (domain/src/grounding.rs), only the verifier is missing"
 
 [[dod]]
 id = "DOD-095"

@@ -1194,7 +1194,9 @@ may_depend_on = [
 
 [[module]]
 id = "knowledge_association"
-files = []
+files = [
+  "crates/adapters/src/evidence_mention_repo.rs",
+]
 kind = "core"
 legacy_m = ["M28"]
 owned_tables = [
@@ -1278,6 +1280,7 @@ files = [
   "crates/retrieval/src/rerank.rs",
   "crates/retrieval/src/signals.rs",
   "crates/retrieval/tests/freshness.rs",
+  "crates/retrieval/tests/m13_dod.rs",
   "crates/retrieval/tests/planner_predicate_eval.rs",
   "crates/retrieval/tests/rerank_provenance_constructor.rs",
 ]
