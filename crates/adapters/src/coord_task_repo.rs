@@ -1,10 +1,12 @@
 //! `adapters::coord_task_repo` — M18's task→project authority: the one writer of `coord.tasks.project_id`, which in the
 //!   same transaction closes and opens the Project CONTAINS Task revisions that mirror it (ADR-0102 D-A, D-C).
+//!   Also the ADR-0109 `run_yield(HANDOFF)` door: one transaction seals `coord.handoffs`, publishes M14 facets and
+//!   ends the yielded run.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[control.private_reasoning_domains, private.project_task_relations]
-//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[coord.customer_binding_confirmation,
+//!   services=[PostgreSQL(role_gateway) r=[control.private_reasoning_domains, coord.handoffs, coord.task_runs, coord.tasks, private.project_task_relations]
+//!   w=[coord.handoffs, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects] x=[coord.customer_binding_confirmation,
 //!   coord.revoke_moved_task_customer_binding, private.declared_project_visible, private.register_continuity_project]];
-//!   env=[]; modules=[adapters::evidence_repo, adapters::postgres, adapters::relation_repo, application::coordination,
+//!   env=[]; modules=[adapters::context_repo, adapters::continuity_repo, adapters::evidence_repo, adapters::postgres, adapters::relation_repo, application::coordination,
 //!   domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence,
 //!   domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::coord_repo, tests]
@@ -14,9 +16,11 @@
 //!   every CONTAINS revision goes through relation_repo::append_contains_revision from one call site (xtask
 //!   m18_task_project_sole_writer); an Unfiled project carries no CONTAINS edge (N09 R3, never a default); provenance
 //!   (decided_by, factual and authorization Evidence) is the caller's on a move; Owner confirmation commits
-//!   its Evidence with the consumed receipt and bindings; every rejection is an
-//!   existing ErrorCode]
-//! Spec: Baseline §6.1.4; §30; §52; ADR-0078 D-C; ADR-0101 D-B; ADR-0102 D-A; ADR-0102 D-C; ADR-0102 D-D; ADR-0141
+//!   its Evidence with the consumed receipt and bindings; a hand-off looks up `(tenant_id, idempotency_key)` before
+//!   judging the live run, seals only an open unexpired lease whose fence equals `coord.tasks.fencing_seq`, publishes
+//!   facets through `publish_facets_in_txn`, ends the run with `finished_at` and leaves the task CLAIMED or WORKING;
+//!   every rejection is an existing ErrorCode]
+//! Spec: Baseline §6.1.4; §30; §52; ADR-0078 D-C; ADR-0094 D-A; ADR-0101 D-B; ADR-0102 D-A; ADR-0102 D-C; ADR-0102 D-D; ADR-0109; ADR-0141; ADR-0143 §3
 //!
 //! Both doors run in the caller's transaction, under the caller's role (`role_gateway`) and RLS: the caller has already
 //! installed `humaux.tenant_id` and `humaux.user_id` (`coord_repo::submit` does, through `set_authorization_local`),
@@ -33,14 +37,14 @@
 //! - a relation write the kernel refuses (0249, 0253): [`ErrorCode::InvalidInput`] / [`ErrorCode::Conflict`];
 //! - PG failure: [`ErrorCode::DependencyUnavailable`].
 
-use std::{ops::Bound, time::Duration};
+use std::{ops::Bound, str::FromStr, time::Duration};
 
 use humaux_application::coordination::{
     CustomerBindingCommit, CustomerBindingDraft, CustomerBindingPreview, CustomerBindingReceipt,
-    CustomerBindingSession, TaskCustomerConfirmationPort,
+    CustomerBindingSession, HandoffCommand, HandoffReceipt, TaskCustomerConfirmationPort,
 };
-use humaux_domain::continuity::ProjectId;
-use humaux_domain::coordination::{TaskKind, TaskState};
+use humaux_domain::continuity::{ContinuityFacetKind, ContinuityPublishState, ProjectId};
+use humaux_domain::coordination::{FencingToken, TaskKind, TaskRunId, TaskState};
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
@@ -49,9 +53,16 @@ use humaux_domain::ids::{TaskId, WorkspaceId};
 use humaux_domain::relation::{
     DecidedBy, RawRange, RelationEdge, RelationId, RelationKind, RelationPair, Timestamp, Validity,
 };
+use sqlx::Row;
 use sqlx::types::Uuid;
+use sqlx::types::time::OffsetDateTime;
 
 use crate::{
+    context_repo::set_authorization_local,
+    continuity_repo::{
+        ContinuityEvidenceSource, ContinuityMemorySource, PublishContinuityFacet,
+        PublishFacetOutcome, publish_facets_in_txn,
+    },
     evidence_repo::{NewEvidence, OccurredAt, insert_evidence_in_txn},
     postgres::RuntimeDbPool,
     relation_repo::{self, Provenance},
@@ -589,4 +600,360 @@ async fn project_visible(
         .fetch_one(&mut **txn)
         .await
         .map_err(db_error)
+}
+
+fn handoff_db_error(error: sqlx::Error) -> ErrorCode {
+    match error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+    {
+        Some("23505" | "40001" | "40P01" | "23514") => ErrorCode::Conflict,
+        Some("23503" | "22023") => ErrorCode::InvalidInput,
+        Some("42501") => ErrorCode::Forbidden,
+        _ => ErrorCode::DependencyUnavailable,
+    }
+}
+
+fn receipt_from_row(row: &sqlx::postgres::PgRow) -> Result<HandoffReceipt, ErrorCode> {
+    Ok(HandoffReceipt {
+        handoff_id: row.try_get("handoff_id").map_err(handoff_db_error)?,
+        task_id: TaskId(row.try_get("task_id").map_err(handoff_db_error)?),
+        project_id: row.try_get("project_id").map_err(handoff_db_error)?,
+        task_run_id: TaskRunId(row.try_get("task_run_id").map_err(handoff_db_error)?),
+        fencing_token: FencingToken(row.try_get("fencing_token").map_err(handoff_db_error)?),
+        idempotency_key: row.try_get("idempotency_key").map_err(handoff_db_error)?,
+        intent_sha256: row.try_get("intent_sha256").map_err(handoff_db_error)?,
+        created_at: row
+            .try_get::<OffsetDateTime, _>("created_at")
+            .map_err(handoff_db_error)?,
+    })
+}
+
+async fn existing_handoff(
+    txn: &mut Txn<'_>,
+    tenant: Uuid,
+    key: &str,
+) -> Result<Option<HandoffReceipt>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT handoff_id, task_id, project_id, task_run_id, fencing_token, idempotency_key, \
+                intent_sha256, created_at \
+         FROM coord.handoffs WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(tenant)
+    .bind(key)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(handoff_db_error)?;
+    row.as_ref().map(receipt_from_row).transpose()
+}
+
+struct LockedHandoffTask {
+    task_project_version: i64,
+    customer_binding_version: i64,
+    authorization_epoch: i64,
+}
+
+enum SealInsert {
+    Inserted(HandoffReceipt),
+    Replay(HandoffReceipt),
+}
+
+async fn replay_matching_handoff(
+    txn: &mut Txn<'_>,
+    tenant: Uuid,
+    key: &str,
+    intent: &str,
+) -> Result<Option<HandoffReceipt>, ErrorCode> {
+    match existing_handoff(txn, tenant, key).await? {
+        Some(existing) if existing.intent_sha256 == intent => Ok(Some(existing)),
+        Some(_) => Err(ErrorCode::Conflict),
+        None => Ok(None),
+    }
+}
+
+async fn lock_handoff_task(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+) -> Result<LockedHandoffTask, ErrorCode> {
+    let task = sqlx::query(
+        "SELECT project_id, task_project_version, customer_binding_version, authorization_epoch, \
+                fencing_seq, state \
+         FROM coord.tasks WHERE task_id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(command.task_id.0)
+    .bind(scope.tenant_id().0)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(handoff_db_error)?
+    .ok_or(ErrorCode::NotFound)?;
+    let project_id: Uuid = task.try_get("project_id").map_err(handoff_db_error)?;
+    if project_id != command.project_id {
+        return Err(ErrorCode::NotFound);
+    }
+    let workspaces: Vec<Uuid> = scope
+        .allowed_workspace_ids()
+        .iter()
+        .map(|workspace| workspace.0)
+        .collect();
+    if !project_visible(txn, scope.tenant_id().0, project_id, &workspaces).await? {
+        return Err(ErrorCode::NotFound);
+    }
+    // role_gateway cannot SELECT private.continuity_projects; declared_project_visible is the
+    // workspace bind. A facet workspace outside the scope, or a project that is not visible
+    // there, is the same NotFound as an unknown task (0254 ②).
+    if !workspaces.contains(&command.facet.workspace_id.0)
+        || !project_visible(
+            txn,
+            scope.tenant_id().0,
+            project_id,
+            &[command.facet.workspace_id.0],
+        )
+        .await?
+    {
+        return Err(ErrorCode::NotFound);
+    }
+    verify_handoff_run(txn, scope, command, &task).await?;
+    Ok(LockedHandoffTask {
+        task_project_version: task
+            .try_get("task_project_version")
+            .map_err(handoff_db_error)?,
+        customer_binding_version: task
+            .try_get("customer_binding_version")
+            .map_err(handoff_db_error)?,
+        authorization_epoch: task
+            .try_get("authorization_epoch")
+            .map_err(handoff_db_error)?,
+    })
+}
+
+async fn verify_handoff_run(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+    task: &sqlx::postgres::PgRow,
+) -> Result<(), ErrorCode> {
+    let run = sqlx::query(
+        "SELECT task_id, lease_owner, fencing_token, \
+                finished_at IS NOT NULL AS finished, \
+                lease_expires_at > clock_timestamp() AS live \
+         FROM coord.task_runs WHERE task_run_id = $1 AND tenant_id = $2",
+    )
+    .bind(command.task_run_id.0)
+    .bind(scope.tenant_id().0)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(handoff_db_error)?
+    .ok_or(ErrorCode::NotFound)?;
+    let run_task: Uuid = run.try_get("task_id").map_err(handoff_db_error)?;
+    if run_task != command.task_id.0 {
+        return Err(ErrorCode::NotFound);
+    }
+    let lease_owner: Option<Uuid> = run.try_get("lease_owner").map_err(handoff_db_error)?;
+    if lease_owner != Some(scope.principal().0) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let finished: bool = run.try_get("finished").map_err(handoff_db_error)?;
+    let live: Option<bool> = run.try_get("live").map_err(handoff_db_error)?;
+    let run_token: Option<i64> = run.try_get("fencing_token").map_err(handoff_db_error)?;
+    let fencing_seq: i64 = task.try_get("fencing_seq").map_err(handoff_db_error)?;
+    if finished || live != Some(true) {
+        return Err(ErrorCode::Conflict);
+    }
+    if run_token != Some(command.fencing_token.0) || fencing_seq != command.fencing_token.0 {
+        return Err(ErrorCode::Conflict);
+    }
+    let state = TaskState::from_db_str(
+        task.try_get::<String, _>("state")
+            .map_err(handoff_db_error)?
+            .as_str(),
+    )
+    .ok_or(ErrorCode::Internal)?;
+    match state {
+        TaskState::Claimed | TaskState::Working => Ok(()),
+        _ => Err(ErrorCode::Conflict),
+    }
+}
+
+async fn insert_handoff_seal(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+    intent: &str,
+    locked: &LockedHandoffTask,
+) -> Result<SealInsert, ErrorCode> {
+    sqlx::query("SAVEPOINT handoff_insert")
+        .execute(&mut **txn)
+        .await
+        .map_err(handoff_db_error)?;
+    let inserted = sqlx::query(
+        "INSERT INTO coord.handoffs ( \
+            tenant_id, task_id, project_id, task_run_id, fencing_token, idempotency_key, \
+            intent_sha256, task_project_version, customer_binding_version, authorization_epoch, \
+            remaining_items, original_receipts, artifact_pointers, summary) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+         RETURNING handoff_id, task_id, project_id, task_run_id, fencing_token, idempotency_key, \
+                   intent_sha256, created_at",
+    )
+    .bind(scope.tenant_id().0)
+    .bind(command.task_id.0)
+    .bind(command.project_id)
+    .bind(command.task_run_id.0)
+    .bind(command.fencing_token.0)
+    .bind(&command.idempotency_key)
+    .bind(intent)
+    .bind(locked.task_project_version)
+    .bind(locked.customer_binding_version)
+    .bind(locked.authorization_epoch)
+    .bind(sqlx::types::Json(&command.remaining_items))
+    .bind(sqlx::types::Json(&command.original_receipts))
+    .bind(sqlx::types::Json(&command.artifact_pointers))
+    .bind(&command.summary)
+    .fetch_one(&mut **txn)
+    .await;
+    match inserted {
+        Ok(row) => {
+            sqlx::query("RELEASE SAVEPOINT handoff_insert")
+                .execute(&mut **txn)
+                .await
+                .map_err(handoff_db_error)?;
+            Ok(SealInsert::Inserted(receipt_from_row(&row)?))
+        }
+        Err(error)
+            if error
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref()
+                == Some("23505") =>
+        {
+            sqlx::query("ROLLBACK TO SAVEPOINT handoff_insert")
+                .execute(&mut **txn)
+                .await
+                .map_err(handoff_db_error)?;
+            replay_matching_handoff(txn, scope.tenant_id().0, &command.idempotency_key, intent)
+                .await?
+                .map(SealInsert::Replay)
+                .ok_or(ErrorCode::Conflict)
+        }
+        Err(error) => Err(handoff_db_error(error)),
+    }
+}
+
+async fn publish_handoff_facets(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+    facet_kind: ContinuityFacetKind,
+) -> Result<(), ErrorCode> {
+    let memories: Vec<ContinuityMemorySource> = command
+        .facet
+        .memories
+        .iter()
+        .map(|source| ContinuityMemorySource {
+            memory_id: source.memory_id,
+            content_sha256: source.content_sha256,
+        })
+        .collect();
+    let evidence: Vec<ContinuityEvidenceSource> = command
+        .facet
+        .evidence
+        .iter()
+        .map(|source| ContinuityEvidenceSource {
+            evidence_id: source.evidence_id,
+            payload_sha256: source.payload_sha256,
+        })
+        .collect();
+    let published = publish_facets_in_txn(
+        txn,
+        scope,
+        &PublishContinuityFacet {
+            list_merge_attempts: command.facet.list_merge_attempts,
+            workspace_id: command.facet.workspace_id,
+            project_id: ProjectId(command.project_id),
+            facet_kind,
+            published_state: ContinuityPublishState::Current,
+            body: &command.facet.body,
+            memories: &memories,
+            evidence: &evidence,
+            removals: &command.facet.removals,
+        },
+    )
+    .await?;
+    if matches!(published, PublishFacetOutcome::Published(_)) {
+        Ok(())
+    } else {
+        Err(ErrorCode::Conflict)
+    }
+}
+
+async fn yield_handoff_run(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+) -> Result<(), ErrorCode> {
+    let ended = sqlx::query(
+        "UPDATE coord.task_runs SET finished_at = clock_timestamp() \
+         WHERE task_run_id = $1 AND tenant_id = $2 AND finished_at IS NULL \
+           AND fencing_token = $3 AND lease_expires_at > clock_timestamp()",
+    )
+    .bind(command.task_run_id.0)
+    .bind(scope.tenant_id().0)
+    .bind(command.fencing_token.0)
+    .execute(&mut **txn)
+    .await
+    .map_err(handoff_db_error)?;
+    if ended.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(ErrorCode::Conflict)
+    }
+}
+
+/// ADR-0109 / ADR-0143 §3: seal the current run, publish facets and yield the lease in one transaction.
+pub async fn handoff(
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    command: &HandoffCommand,
+) -> Result<HandoffReceipt, ErrorCode> {
+    let intent = command.intent_sha256()?;
+    let facet_kind = ContinuityFacetKind::from_str(&command.facet.facet_kind)?;
+
+    // dep: PostgreSQL(role_gateway) — ADR-0143 §3 hand-off transaction
+    let mut txn = pool.pool().begin().await.map_err(handoff_db_error)?;
+    set_authorization_local(&mut txn, scope).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "handoff:{}:{}",
+            scope.tenant_id().0,
+            command.idempotency_key
+        ))
+        .execute(&mut *txn)
+        .await
+        .map_err(handoff_db_error)?;
+
+    if let Some(existing) = replay_matching_handoff(
+        &mut txn,
+        scope.tenant_id().0,
+        &command.idempotency_key,
+        &intent,
+    )
+    .await?
+    {
+        txn.commit().await.map_err(handoff_db_error)?;
+        return Ok(existing);
+    }
+
+    let locked = lock_handoff_task(&mut txn, scope, command).await?;
+    let receipt = match insert_handoff_seal(&mut txn, scope, command, &intent, &locked).await? {
+        SealInsert::Replay(existing) => {
+            txn.commit().await.map_err(handoff_db_error)?;
+            return Ok(existing);
+        }
+        SealInsert::Inserted(receipt) => receipt,
+    };
+    publish_handoff_facets(&mut txn, scope, command, facet_kind).await?;
+    yield_handoff_run(&mut txn, scope, command).await?;
+    txn.commit().await.map_err(handoff_db_error)?;
+    Ok(receipt)
 }

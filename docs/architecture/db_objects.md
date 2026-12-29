@@ -4337,6 +4337,7 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::enumerate_scale`
@@ -7087,6 +7088,7 @@ written by:
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
@@ -7712,6 +7714,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
@@ -8016,13 +8019,24 @@ foreign keys (outgoing):
 - fk: tenant_id, task_id -> coord.tasks (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
+- process(cargo-xtask): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 
@@ -8228,21 +8242,28 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -8253,10 +8274,15 @@ written by:
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::coord_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 
@@ -8292,24 +8318,30 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::context_repo`
+- process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::context_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::context_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::context_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
@@ -12621,6 +12653,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::continuity_publish`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `gateway::tests::mcp_gateway`
@@ -14169,6 +14202,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::disclosure_ledger`
@@ -15213,6 +15247,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
@@ -15630,6 +15665,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
@@ -16644,11 +16680,15 @@ executed by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::continuity_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 
 ### `private.purge_document_version`
 - kind: function
@@ -16706,6 +16746,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -16713,10 +16754,13 @@ executed by:
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `maintenance::migrate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::continuity_repo`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 
 ### `private.read_project_rollup`
 - kind: function (SECURITY DEFINER)
@@ -16836,14 +16880,18 @@ executed by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
+- process(cargo-xtask): `adapters::continuity_repo`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `adapters::continuity_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::continuity_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::continuity_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 ### `private.reject_document_history_update`
