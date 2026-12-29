@@ -14383,6 +14383,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::evidence_mention_repo`
 - (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
@@ -17910,11 +17911,21 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -18055,6 +18066,11 @@ read by:
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -18141,6 +18157,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`

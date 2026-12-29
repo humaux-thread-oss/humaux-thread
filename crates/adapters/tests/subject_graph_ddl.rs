@@ -1,11 +1,21 @@
-//! `adapters::tests::subject_graph_ddl` — M28-A1a checks migration 0371 subject-key equality, alias homonyms, resolution-event replay, DOCUMENT merge exclusion, and evidence-mention payload binding.
-//! Depends-on: crates=[humaux-domain, postgres, uuid]; services=[PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, private.evidence_mentions, private.evidence_objects, private.subject_aliases, private.subject_keys, private.subject_resolution_events, private.subjects] x=[private.normalize_subject_key], PostgreSQL(role_gateway) r=[private.evidence_mentions, private.subject_aliases, private.subject_resolution_events] w=[private.evidence_mentions, private.subject_aliases, private.subject_keys, private.subject_resolution_events]]; env=[HUMAUX_TEST_PG_DSN]; modules=[domain::lifecycle_types]
+//! `adapters::tests::subject_graph_ddl` — M28-A1 checks migration 0371 subject-key equality, alias homonyms, resolution-event replay, DOCUMENT merge exclusion, evidence-mention payload binding, and the subject_repo adapter doors.
+//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.subject_aliases] w=[control.private_reasoning_domains, control.tenants, control.users, private.evidence_mentions, private.evidence_objects, private.subject_aliases, private.subject_keys, private.subject_resolution_events, private.subjects] x=[private.normalize_subject_key], PostgreSQL(role_gateway) r=[private.evidence_mentions, private.subject_aliases, private.subject_resolution_events, private.subjects] w=[private.evidence_mentions, private.subject_aliases, private.subject_keys, private.subject_resolution_events]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::evidence_mention_repo, adapters::subject_repo, domain::error, domain::subject]
 //! Called-by: [cargo-test]
 //! Invariants: [the fixture refuses the shared humaux_thread_dev database; each case uses its own tenant; CRM keys keep the caller bytes required by current writers]
 //! Spec: ADR-0145 D2; ADR-0145 D3; ADR-0145 D4; Baseline §6.2.2; §78.2
 
-use humaux_domain::{EvidenceMentionStatus, SubjectResolutionEventKind};
+use humaux_adapters::evidence_mention_repo::record_evidence_mention_in_txn;
+use humaux_adapters::subject_repo::{
+    add_subject_alias_in_txn, find_alias_candidates_in_txn, record_resolution_event_in_txn,
+};
+use humaux_domain::error::ErrorCode;
+use humaux_domain::subject::EvidenceId;
+use humaux_domain::subject::{
+    EvidenceMentionInput, EvidenceMentionStatus, MAX_ALIAS_CANDIDATES, SubjectAliasInput,
+    SubjectId, SubjectResolutionEventInput, SubjectResolutionEventKind,
+};
 use postgres::{Client, NoTls, error::SqlState};
+use sqlx::{Connection, PgConnection};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -434,4 +444,442 @@ fn enum_contracts_match_pg_catalog() {
         .map(str::to_owned)
         .collect();
     assert_eq!(statuses, expected_statuses);
+}
+
+fn digest32(bytes: &[u8]) -> [u8; 32] {
+    bytes.try_into().expect("payload_sha256 is 32 bytes")
+}
+
+fn seed_other_subject_and_evidence(admin: &mut Client, tenant: Uuid) -> (Uuid, Uuid, [u8; 32]) {
+    let user: Uuid = admin
+        .query_one(
+            "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+            &[],
+        )
+        .expect("other user")
+        .get(0);
+    let domain: Uuid = admin
+        .query_one(
+            "INSERT INTO control.private_reasoning_domains(tenant_id,name,owner_user_id,status) \
+             VALUES ($1,'m28-a1b-b',$2,'ACTIVE') RETURNING reasoning_domain_id",
+            &[&tenant, &user],
+        )
+        .expect("other domain")
+        .get(0);
+    let subject = insert_subject(admin, tenant, "PERSON", "Other");
+    let payload_text = "Other tenant mention";
+    let evidence: Uuid = admin
+        .query_one(
+            "INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,reasoning_domain_id) \
+             VALUES ($1,'EVENT',sha256(convert_to($2,'UTF8')),'PRIVATE','DirectUserInput','TENANT_SHARED',$3) \
+             RETURNING evidence_id",
+            &[&tenant, &payload_text, &domain],
+        )
+        .expect("other evidence")
+        .get(0);
+    let payload: Vec<u8> = admin
+        .query_one(
+            "SELECT payload_sha256 FROM private.evidence_objects WHERE tenant_id = $1 AND evidence_id = $2",
+            &[&tenant, &evidence],
+        )
+        .expect("other payload")
+        .get(0);
+    (subject, evidence, digest32(&payload))
+}
+
+async fn gateway_txn(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+) -> sqlx::Transaction<'_, sqlx::Postgres> {
+    // dep: PostgreSQL(any) — pool/txn query execution
+    let mut txn = conn.begin().await.expect("begin gateway txn");
+    // dep: PostgreSQL(role_gateway) — test switches PG role to exercise RLS
+    sqlx::query("SET LOCAL ROLE role_gateway")
+        .execute(&mut *txn)
+        .await
+        .expect("set role_gateway");
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *txn)
+        .await
+        .expect("tenant guc");
+    txn
+}
+
+fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(fut)
+}
+
+async fn rollback_txn(txn: sqlx::Transaction<'_, sqlx::Postgres>) {
+    txn.rollback().await.expect("rollback gateway txn");
+}
+
+#[test]
+fn subject_repo_aliases_homonyms_duplicates_and_bounded_candidates() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().expect("dsn");
+    block_on(async {
+        // dep: PostgreSQL(owner) — open a connection on the disposable HUMAUX_TEST_PG_DSN database
+        let mut conn = PgConnection::connect(&dsn).await.expect("sqlx conn");
+        let alias_a = SubjectAliasInput::new(
+            SubjectId(world.subject_a),
+            "Ada Lovelace",
+            "en",
+            "m28-a1b",
+            EvidenceId(world.evidence),
+        )
+        .unwrap();
+        let alias_b = SubjectAliasInput::new(
+            SubjectId(world.subject_b),
+            "Ada Lovelace",
+            "en",
+            "m28-a1b",
+            EvidenceId(world.evidence),
+        )
+        .unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant).await;
+        add_subject_alias_in_txn(&mut txn, world.tenant, &alias_a)
+            .await
+            .expect("alias a");
+        add_subject_alias_in_txn(&mut txn, world.tenant, &alias_b)
+            .await
+            .expect("homonym alias b");
+        txn.commit().await.expect("commit aliases");
+
+        let mut dup_txn = gateway_txn(&mut conn, world.tenant).await;
+        let dup = add_subject_alias_in_txn(&mut dup_txn, world.tenant, &alias_a)
+            .await
+            .expect_err("duplicate alias");
+        assert_eq!(dup, ErrorCode::Conflict);
+        rollback_txn(dup_txn).await;
+
+        let mut search = gateway_txn(&mut conn, world.tenant).await;
+        assert_eq!(
+            find_alias_candidates_in_txn(&mut search, world.tenant, "Ada Lovelace", 0)
+                .await
+                .unwrap_err(),
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            find_alias_candidates_in_txn(
+                &mut search,
+                world.tenant,
+                "Ada Lovelace",
+                MAX_ALIAS_CANDIDATES + 1
+            )
+            .await
+            .unwrap_err(),
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            find_alias_candidates_in_txn(&mut search, world.tenant, "   ", 5)
+                .await
+                .unwrap_err(),
+            ErrorCode::InvalidInput
+        );
+        let hits = find_alias_candidates_in_txn(&mut search, world.tenant, "  ADA LOVELACE ", 20)
+            .await
+            .expect("candidates");
+        assert!(hits.len() >= 2);
+        assert!(hits.len() <= MAX_ALIAS_CANDIDATES);
+        for pair in hits.windows(2) {
+            assert!(
+                pair[0].similarity > pair[1].similarity
+                    || (pair[0].similarity == pair[1].similarity
+                        && pair[0].alias_id <= pair[1].alias_id)
+            );
+        }
+        rollback_txn(search).await;
+
+        let mut other = gateway_txn(&mut conn, world.other).await;
+        let hidden = find_alias_candidates_in_txn(&mut other, world.other, "Ada Lovelace", 20)
+            .await
+            .expect("tenant b search");
+        assert!(hidden.is_empty(), "tenant B sees 0 of tenant A aliases");
+        other.rollback().await.expect("rollback tenant b");
+        conn.close().await.expect("close sqlx conn");
+    });
+}
+
+#[test]
+fn subject_repo_resolution_events_replay_and_document_exclusion() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().expect("dsn");
+    let digest = digest32(&world.payload);
+    block_on(async {
+        // dep: PostgreSQL(owner) — open a connection on the disposable HUMAUX_TEST_PG_DSN database
+        let mut conn = PgConnection::connect(&dsn).await.expect("sqlx conn");
+        let mut txn = gateway_txn(&mut conn, world.tenant).await;
+        for (kind, source, target, key) in [
+            (
+                SubjectResolutionEventKind::Merge,
+                world.subject_a,
+                Some(world.subject_b),
+                "merge-ok",
+            ),
+            (
+                SubjectResolutionEventKind::KeyLink,
+                world.subject_a,
+                None,
+                "key-ok",
+            ),
+            (
+                SubjectResolutionEventKind::AliasAdd,
+                world.subject_b,
+                None,
+                "alias-ok",
+            ),
+        ] {
+            let input = SubjectResolutionEventInput::new(
+                kind,
+                SubjectId(source),
+                target.map(SubjectId),
+                key,
+                digest,
+                EvidenceId(world.evidence),
+            )
+            .unwrap();
+            record_resolution_event_in_txn(&mut txn, world.tenant, &input)
+                .await
+                .unwrap_or_else(|_| panic!("{key}"));
+        }
+        txn.commit().await.expect("commit events");
+        conn.close().await.expect("close sqlx conn");
+    });
+}
+
+#[test]
+fn subject_repo_resolution_events_reject_replay_and_document_merge() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().expect("dsn");
+    let digest = digest32(&world.payload);
+    block_on(async {
+        // dep: PostgreSQL(owner) — open a connection on the disposable HUMAUX_TEST_PG_DSN database
+        let mut conn = PgConnection::connect(&dsn).await.expect("sqlx conn");
+        let merge = SubjectResolutionEventInput::new(
+            SubjectResolutionEventKind::Merge,
+            SubjectId(world.subject_a),
+            Some(SubjectId(world.subject_b)),
+            "merge-ok",
+            digest,
+            EvidenceId(world.evidence),
+        )
+        .unwrap();
+        let mut seed_txn = gateway_txn(&mut conn, world.tenant).await;
+        record_resolution_event_in_txn(&mut seed_txn, world.tenant, &merge)
+            .await
+            .expect("seed merge");
+        seed_txn.commit().await.expect("commit seed merge");
+
+        let replay = SubjectResolutionEventInput::new(
+            SubjectResolutionEventKind::Merge,
+            SubjectId(world.subject_a),
+            Some(SubjectId(world.subject_b)),
+            "merge-ok",
+            digest,
+            EvidenceId(world.evidence),
+        )
+        .unwrap();
+        let mut replay_txn = gateway_txn(&mut conn, world.tenant).await;
+        assert_eq!(
+            record_resolution_event_in_txn(&mut replay_txn, world.tenant, &replay)
+                .await
+                .unwrap_err(),
+            ErrorCode::Conflict
+        );
+        rollback_txn(replay_txn).await;
+        for (kind, source, target, key) in [
+            (
+                SubjectResolutionEventKind::Merge,
+                world.document,
+                Some(world.subject_a),
+                "doc-source-merge",
+            ),
+            (
+                SubjectResolutionEventKind::Merge,
+                world.subject_a,
+                Some(world.document),
+                "doc-target-merge",
+            ),
+            (
+                SubjectResolutionEventKind::Unmerge,
+                world.document,
+                Some(world.subject_a),
+                "doc-source-unmerge",
+            ),
+            (
+                SubjectResolutionEventKind::Unmerge,
+                world.subject_a,
+                Some(world.document),
+                "doc-target-unmerge",
+            ),
+        ] {
+            let input = SubjectResolutionEventInput::new(
+                kind,
+                SubjectId(source),
+                target.map(SubjectId),
+                key,
+                digest,
+                EvidenceId(world.evidence),
+            )
+            .unwrap();
+            let mut doc_txn = gateway_txn(&mut conn, world.tenant).await;
+            let err = record_resolution_event_in_txn(&mut doc_txn, world.tenant, &input)
+                .await
+                .expect_err(key);
+            assert!(
+                matches!(err, ErrorCode::Conflict | ErrorCode::InvalidInput),
+                "{key}: {err:?}"
+            );
+            rollback_txn(doc_txn).await;
+        }
+        conn.close().await.expect("close sqlx conn");
+    });
+}
+
+#[test]
+fn subject_repo_evidence_mentions_payload_span_and_cross_tenant() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().expect("dsn");
+    let digest = digest32(&world.payload);
+    block_on(async {
+        // dep: PostgreSQL(owner) — open a connection on the disposable HUMAUX_TEST_PG_DSN database
+        let mut conn = PgConnection::connect(&dsn).await.expect("sqlx conn");
+        let mut txn = gateway_txn(&mut conn, world.tenant).await;
+        let resolved = EvidenceMentionInput::new(
+            EvidenceId(world.evidence),
+            digest,
+            (0, 3),
+            "ada",
+            Some(SubjectId(world.subject_a)),
+            "m28-a1b",
+            EvidenceMentionStatus::Resolved,
+        )
+        .unwrap();
+        record_evidence_mention_in_txn(&mut txn, world.tenant, &resolved)
+            .await
+            .expect("resolved mention");
+        let unresolved = EvidenceMentionInput::new(
+            EvidenceId(world.evidence),
+            digest,
+            (4, 12),
+            "lovelace",
+            None,
+            "m28-a1b",
+            EvidenceMentionStatus::Unresolved,
+        )
+        .unwrap();
+        record_evidence_mention_in_txn(&mut txn, world.tenant, &unresolved)
+            .await
+            .expect("unresolved mention");
+        txn.commit().await.expect("commit mentions");
+        conn.close().await.expect("close sqlx conn");
+    });
+}
+
+#[test]
+fn subject_repo_evidence_mentions_reject_forged_payload_and_cross_tenant() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let (other_subject, other_evidence, other_payload) =
+        seed_other_subject_and_evidence(&mut admin, world.other);
+    let dsn = dsn().expect("dsn");
+    let digest = digest32(&world.payload);
+    block_on(async {
+        // dep: PostgreSQL(owner) — open a connection on the disposable HUMAUX_TEST_PG_DSN database
+        let mut conn = PgConnection::connect(&dsn).await.expect("sqlx conn");
+        let forged = EvidenceMentionInput::new(
+            EvidenceId(world.evidence),
+            [0x22; 32],
+            (0, 3),
+            "ada",
+            None,
+            "m28-a1b",
+            EvidenceMentionStatus::Unresolved,
+        )
+        .unwrap();
+        let mut forged_txn = gateway_txn(&mut conn, world.tenant).await;
+        let forged_err = record_evidence_mention_in_txn(&mut forged_txn, world.tenant, &forged)
+            .await
+            .expect_err("forged payload");
+        assert!(matches!(
+            forged_err,
+            ErrorCode::Conflict | ErrorCode::InvalidInput
+        ));
+        rollback_txn(forged_txn).await;
+        assert!(
+            EvidenceMentionInput::new(
+                EvidenceId(world.evidence),
+                digest,
+                (3, 3),
+                "ada",
+                None,
+                "m28-a1b",
+                EvidenceMentionStatus::Unresolved,
+            )
+            .is_err()
+        );
+        let cross_subject = EvidenceMentionInput::new(
+            EvidenceId(world.evidence),
+            digest,
+            (0, 3),
+            "ada",
+            Some(SubjectId(other_subject)),
+            "m28-a1b",
+            EvidenceMentionStatus::Resolved,
+        )
+        .unwrap();
+        let mut cross_subject_txn = gateway_txn(&mut conn, world.tenant).await;
+        let cross_subject_err =
+            record_evidence_mention_in_txn(&mut cross_subject_txn, world.tenant, &cross_subject)
+                .await
+                .expect_err("cross-tenant subject");
+        assert!(matches!(
+            cross_subject_err,
+            ErrorCode::TenantBoundary | ErrorCode::InvalidInput | ErrorCode::Forbidden
+        ));
+        rollback_txn(cross_subject_txn).await;
+        let cross_evidence = EvidenceMentionInput::new(
+            EvidenceId(other_evidence),
+            other_payload,
+            (0, 3),
+            "ada",
+            None,
+            "m28-a1b",
+            EvidenceMentionStatus::Unresolved,
+        )
+        .unwrap();
+        let mut cross_evidence_txn = gateway_txn(&mut conn, world.tenant).await;
+        let cross_evidence_err =
+            record_evidence_mention_in_txn(&mut cross_evidence_txn, world.tenant, &cross_evidence)
+                .await
+                .expect_err("cross-tenant evidence");
+        assert!(matches!(
+            cross_evidence_err,
+            ErrorCode::Conflict
+                | ErrorCode::TenantBoundary
+                | ErrorCode::InvalidInput
+                | ErrorCode::Forbidden
+        ));
+        rollback_txn(cross_evidence_txn).await;
+        conn.close().await.expect("close sqlx conn");
+    });
 }
