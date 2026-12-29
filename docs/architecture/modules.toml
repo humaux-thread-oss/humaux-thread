@@ -2202,7 +2202,15 @@ path = "bins/retrieval-worker/src/lib.rs"
 contexts = ["provider_execution", "retrieval_read_model"]
 
 [[shared_file]]
+path = "bins/retrieval-worker/src/local_embed.rs"
+contexts = ["provider_execution", "retrieval_read_model"]
+
+[[shared_file]]
 path = "bins/retrieval-worker/src/main.rs"
+contexts = ["provider_execution", "retrieval_read_model"]
+
+[[shared_file]]
+path = "bins/retrieval-worker/src/ort_runtime.rs"
 contexts = ["provider_execution", "retrieval_read_model"]
 
 [[shared_file]]
@@ -2994,6 +3002,8 @@ worker = "inbound"
 "bins/gateway/src/cached_embedding.rs" = "outbound"
 "bins/gateway/src/rerank_client.rs" = "outbound"
 "bins/gateway/src/retrieval_embedding_client.rs" = "outbound"
+"bins/retrieval-worker/src/local_embed.rs" = "outbound"
+"bins/retrieval-worker/src/ort_runtime.rs" = "outbound"
 "bins/retrieval-worker/src/rerank.rs" = "outbound"
 "crates/public-pool/src/admission/deid.rs" = "pure"
 "crates/public-pool/src/admission/mod.rs" = "pure"

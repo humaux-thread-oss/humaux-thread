@@ -6,8 +6,8 @@
 //!   HUMAUX_RETRIEVAL_WORKER_RERANK_REPO, HUMAUX_RETRIEVAL_WORKER_RERANK_REVISION,
 //!   HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_PATH, HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_ENABLED, HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_THREADS];
-//!   modules=[application::recall_read, contracts::retrieval_config]
-//! Called-by: [retrieval-worker::main, tests]
+//!   modules=[application::recall_read, contracts::retrieval_config, retrieval-worker::ort_runtime]
+//! Called-by: [retrieval-worker::local_embed, retrieval-worker::main, tests]
 //! Invariants: [the model and tokenizer files are sha256-checked against the deployment pin before ONNX Runtime is
 //!   loaded, and a mismatch is an error that names the object (G-RET-14); one session sits behind one mutex; a score is
 //!   the raw logit, one per document in request order, and a call returns every score or an error; no request text
@@ -338,17 +338,8 @@ impl Reranker {
         let pad_id = tokenizer
             .token_to_id("<pad>")
             .ok_or_else(|| "rerank tokenizer: the vocabulary has no <pad> token".to_owned())?;
-        let environment = ort::init_from(&config.onnxruntime_path)
-            .map_err(|error| {
-                format!(
-                    "onnxruntime library {}: {error}",
-                    config.onnxruntime_path.display()
-                )
-            })?
-            .with_name("humaux-rerank")
-            .with_telemetry(false)
-            .build()
-            .map_err(ort_error)?;
+        crate::ort_runtime::init_once(&config.onnxruntime_path)?;
+        let environment = crate::ort_runtime::environment()?;
         let mut builder = Session::builder(&environment)
             .map_err(ort_error)?
             .with_intra_threads(threads)
