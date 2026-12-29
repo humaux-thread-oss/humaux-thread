@@ -4053,6 +4053,7 @@ foreign keys (outgoing):
 - fk: drop_policy_id -> control.retention_policies (NULL)
 
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -5071,6 +5072,7 @@ foreign keys (outgoing):
 - fk: tenant_id, profile_id -> control.user_reasoning_profiles (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::artifact_intake`
 
 written by:
 

@@ -1,8 +1,8 @@
 //! `domain::lifecycle_types` — shared lifecycle identifiers (§49) and subject kinds (§6.1.3, ADR-0078).
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error]
-//! Called-by: [domain::context::budget_views]
-//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds]
-//! Spec: Baseline §6.1.3; §49; §59; ADR-0130
+//! Called-by: [domain::context::budget_views, tests]
+//! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds and 0349/0350 labels]
+//! Spec: Baseline §6.1.3; §49; §59; §78.2; ADR-0130
 //! §59 freezes the seven scope ids in `domain::ids`; lifecycle and subject ids live on separate axes.
 
 use crate::error::ErrorCode;
@@ -73,29 +73,371 @@ pub enum SubjectKind {
 }
 
 impl SubjectKind {
-    pub const ALL: [SubjectKind; 7] = [
-        SubjectKind::Person,
-        SubjectKind::Organisation,
-        SubjectKind::Business,
-        SubjectKind::Brand,
-        SubjectKind::Product,
-        SubjectKind::Website,
-        SubjectKind::Document,
+    pub const ALL: [Self; 7] = [
+        Self::Person,
+        Self::Organisation,
+        Self::Business,
+        Self::Brand,
+        Self::Product,
+        Self::Website,
+        Self::Document,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            SubjectKind::Person => "PERSON",
-            SubjectKind::Organisation => "ORGANISATION",
-            SubjectKind::Business => "BUSINESS",
-            SubjectKind::Brand => "BRAND",
-            SubjectKind::Product => "PRODUCT",
-            SubjectKind::Website => "WEBSITE",
-            SubjectKind::Document => "DOCUMENT",
+            Self::Person => "PERSON",
+            Self::Organisation => "ORGANISATION",
+            Self::Business => "BUSINESS",
+            Self::Brand => "BRAND",
+            Self::Product => "PRODUCT",
+            Self::Website => "WEBSITE",
+            Self::Document => "DOCUMENT",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// `private.upload_sessions.state` (migration 0349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadSessionState {
+    Pending,
+    Accepted,
+    Processing,
+    Published,
+    PartialAccepted,
+    Waiting,
+    Rejected,
+    Expired,
+}
+
+impl UploadSessionState {
+    pub const ALL: [Self; 8] = [
+        Self::Pending,
+        Self::Accepted,
+        Self::Processing,
+        Self::Published,
+        Self::PartialAccepted,
+        Self::Waiting,
+        Self::Rejected,
+        Self::Expired,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "PENDING",
+            Self::Accepted => "ACCEPTED",
+            Self::Processing => "PROCESSING",
+            Self::Published => "PUBLISHED",
+            Self::PartialAccepted => "PARTIAL_ACCEPTED",
+            Self::Waiting => "WAITING",
+            Self::Rejected => "REJECTED",
+            Self::Expired => "EXPIRED",
+        }
+    }
+}
+
+/// `private.upload_sessions.media_kind` (migration 0349). Labels match [`crate::source::UploadMediaKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadSessionMediaKind {
+    Image,
+    Pdf,
+    Docx,
+    Pptx,
+    Xlsx,
+    Email,
+    Audio,
+    Zip,
+    Markdown,
+    Text,
+}
+
+impl UploadSessionMediaKind {
+    pub const ALL: [Self; 10] = [
+        Self::Image,
+        Self::Pdf,
+        Self::Docx,
+        Self::Pptx,
+        Self::Xlsx,
+        Self::Email,
+        Self::Audio,
+        Self::Zip,
+        Self::Markdown,
+        Self::Text,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "IMAGE",
+            Self::Pdf => "PDF",
+            Self::Docx => "DOCX",
+            Self::Pptx => "PPTX",
+            Self::Xlsx => "XLSX",
+            Self::Email => "EMAIL",
+            Self::Audio => "AUDIO",
+            Self::Zip => "ZIP",
+            Self::Markdown => "MARKDOWN",
+            Self::Text => "TEXT",
+        }
+    }
+}
+
+/// `private.upload_sessions.visibility_class` (migration 0349). Labels match [`crate::vocab::VisibilityClass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadSessionVisibilityClass {
+    UserPrivate,
+    WorkspaceShared,
+    TenantShared,
+}
+
+impl UploadSessionVisibilityClass {
+    pub const ALL: [Self; 3] = [Self::UserPrivate, Self::WorkspaceShared, Self::TenantShared];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserPrivate => "USER_PRIVATE",
+            Self::WorkspaceShared => "WORKSPACE_SHARED",
+            Self::TenantShared => "TENANT_SHARED",
+        }
+    }
+}
+
+/// `control.reasoning_capability_probes.modality` (migration 0349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningProbeModality {
+    Image,
+    Pdf,
+    Audio,
+}
+
+impl ReasoningProbeModality {
+    pub const ALL: [Self; 3] = [Self::Image, Self::Pdf, Self::Audio];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "IMAGE",
+            Self::Pdf => "PDF",
+            Self::Audio => "AUDIO",
+        }
+    }
+}
+
+/// `control.reasoning_capability_probes.level` (migration 0349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningProbeLevel {
+    Documented,
+    Probed,
+    LimitChecked,
+}
+
+impl ReasoningProbeLevel {
+    pub const ALL: [Self; 3] = [Self::Documented, Self::Probed, Self::LimitChecked];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Documented => "DOCUMENTED",
+            Self::Probed => "PROBED",
+            Self::LimitChecked => "LIMIT_CHECKED",
+        }
+    }
+}
+
+/// `control.reasoning_capability_probes.result` (migration 0349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningProbeResult {
+    Ok,
+    Unsupported,
+    Unknown,
+}
+
+impl ReasoningProbeResult {
+    pub const ALL: [Self; 3] = [Self::Ok, Self::Unsupported, Self::Unknown];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Unsupported => "UNSUPPORTED",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+/// `control.quota_leases.kind` (migration 0350).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaLeaseKind {
+    Period,
+    Batch,
+}
+
+impl QuotaLeaseKind {
+    pub const ALL: [Self; 2] = [Self::Period, Self::Batch];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Period => "PERIOD",
+            Self::Batch => "BATCH",
+        }
+    }
+}
+
+/// `control.quota_leases.state` (migration 0350).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaLeaseState {
+    Active,
+    Sealed,
+    Settled,
+}
+
+impl QuotaLeaseState {
+    pub const ALL: [Self; 3] = [Self::Active, Self::Sealed, Self::Settled];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Sealed => "SEALED",
+            Self::Settled => "SETTLED",
+        }
+    }
+}
+
+/// `control.partition_registry.table_key` after migration 0350 added `USAGE_JOURNAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionRegistryKey {
+    ModelCallLedger,
+    StageRuns,
+    Messages,
+    MaintenanceReceipts,
+    Events,
+    AuditEvents,
+    RetrievalQueryLog,
+    UsageJournal,
+}
+
+impl PartitionRegistryKey {
+    pub const ALL: [Self; 8] = [
+        Self::ModelCallLedger,
+        Self::StageRuns,
+        Self::Messages,
+        Self::MaintenanceReceipts,
+        Self::Events,
+        Self::AuditEvents,
+        Self::RetrievalQueryLog,
+        Self::UsageJournal,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelCallLedger => "MODEL_CALL_LEDGER",
+            Self::StageRuns => "STAGE_RUNS",
+            Self::Messages => "MESSAGES",
+            Self::MaintenanceReceipts => "MAINTENANCE_RECEIPTS",
+            Self::Events => "EVENTS",
+            Self::AuditEvents => "AUDIT_EVENTS",
+            Self::RetrievalQueryLog => "RETRIEVAL_QUERY_LOG",
+            Self::UsageJournal => "USAGE_JOURNAL",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subject_kind_self_mapping_keeps_the_seven_database_labels() {
+        let labels: Vec<_> = SubjectKind::ALL.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "PERSON",
+                "ORGANISATION",
+                "BUSINESS",
+                "BRAND",
+                "PRODUCT",
+                "WEBSITE",
+                "DOCUMENT"
+            ]
+        );
+        for kind in SubjectKind::ALL {
+            assert_eq!(SubjectKind::parse(kind.as_str()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn migration_0349_and_0350_closed_sets_keep_distinct_database_labels() {
+        fn assert_labels<T: Copy>(all: &[T], label: impl Fn(T) -> &'static str, expected: &[&str]) {
+            let got: Vec<_> = all.iter().copied().map(label).collect();
+            assert_eq!(got, expected);
+            let unique: std::collections::BTreeSet<_> = got.iter().copied().collect();
+            assert_eq!(unique.len(), expected.len());
+        }
+
+        assert_labels(
+            &UploadSessionState::ALL,
+            UploadSessionState::as_str,
+            &[
+                "PENDING",
+                "ACCEPTED",
+                "PROCESSING",
+                "PUBLISHED",
+                "PARTIAL_ACCEPTED",
+                "WAITING",
+                "REJECTED",
+                "EXPIRED",
+            ],
+        );
+        assert_labels(
+            &UploadSessionMediaKind::ALL,
+            UploadSessionMediaKind::as_str,
+            &[
+                "IMAGE", "PDF", "DOCX", "PPTX", "XLSX", "EMAIL", "AUDIO", "ZIP", "MARKDOWN", "TEXT",
+            ],
+        );
+        assert_labels(
+            &UploadSessionVisibilityClass::ALL,
+            UploadSessionVisibilityClass::as_str,
+            &["USER_PRIVATE", "WORKSPACE_SHARED", "TENANT_SHARED"],
+        );
+        assert_labels(
+            &ReasoningProbeModality::ALL,
+            ReasoningProbeModality::as_str,
+            &["IMAGE", "PDF", "AUDIO"],
+        );
+        assert_labels(
+            &ReasoningProbeLevel::ALL,
+            ReasoningProbeLevel::as_str,
+            &["DOCUMENTED", "PROBED", "LIMIT_CHECKED"],
+        );
+        assert_labels(
+            &ReasoningProbeResult::ALL,
+            ReasoningProbeResult::as_str,
+            &["OK", "UNSUPPORTED", "UNKNOWN"],
+        );
+        assert_labels(
+            &QuotaLeaseKind::ALL,
+            QuotaLeaseKind::as_str,
+            &["PERIOD", "BATCH"],
+        );
+        assert_labels(
+            &QuotaLeaseState::ALL,
+            QuotaLeaseState::as_str,
+            &["ACTIVE", "SEALED", "SETTLED"],
+        );
+        assert_labels(
+            &PartitionRegistryKey::ALL,
+            PartitionRegistryKey::as_str,
+            &[
+                "MODEL_CALL_LEDGER",
+                "STAGE_RUNS",
+                "MESSAGES",
+                "MAINTENANCE_RECEIPTS",
+                "EVENTS",
+                "AUDIT_EVENTS",
+                "RETRIEVAL_QUERY_LOG",
+                "USAGE_JOURNAL",
+            ],
+        );
     }
 }

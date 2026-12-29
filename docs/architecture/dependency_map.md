@@ -8363,6 +8363,7 @@ executed by:
 
 ### `control.partition_registry`
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -8823,6 +8824,14 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.reasoning_capability_probes`
+read by:
+- (no process): `adapters::tests::artifact_intake`
+
+written by:
+
+executed by:
 
 ### `control.reasoning_credential_accounts`
 read by:
