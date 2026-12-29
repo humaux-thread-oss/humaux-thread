@@ -18469,6 +18469,7 @@ modules naming it:
 - `adapters::tests::jobs_claim`
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
+- `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`

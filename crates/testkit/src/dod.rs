@@ -58,16 +58,54 @@ pub const PHASE_0: &[DodVerifier] = &[
     },
 ];
 
-pub const PHASE_3: &[DodVerifier] = &[DodVerifier {
-    id: "DOD-090",
-    phase: 3,
-    // The G32-1 scheduler verifier (§32.1, §57.1 / §80.1 G80-38) needs a real DB with `HUMAUX_REQUIRE_DB=1` so a fixture skip fails CI (ADR-0005).
-    fault: "g32_1_fault_injection_unique_constraint_is_the_final_arbiter",
-    kind: "test",
-    verifier_ref: "test-bin::humaux-adapters::scheduler_exactly_once::g32_1_exactly_once_enqueue_survives_concurrent_replicas_and_leader_failover",
-}];
+pub const PHASE_3: &[DodVerifier] = &[
+    DodVerifier {
+        id: "DOD-041",
+        phase: 3,
+        fault: "dod_041_fault_epoch_bump_failure_rolls_back_membership_state",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::membership_lifecycle::dod_041_",
+    },
+    DodVerifier {
+        id: "DOD-044",
+        phase: 3,
+        fault: "missing_unknown_scopes_and_workspace_expansion_fail_closed",
+        kind: "test",
+        verifier_ref: "test-ignored-bin::humaux-gateway::service_credentials",
+    },
+    DodVerifier {
+        id: "DOD-048",
+        phase: 3,
+        fault: "mismatched_replay_and_invalid_inputs_fail_closed",
+        kind: "test",
+        verifier_ref: "test-ignored-bin::humaux-adapters::quota_and_rate::concurrent_capacity_one_creates_one_and_same_request_is_idempotent",
+    },
+    DodVerifier {
+        id: "DOD-090",
+        phase: 3,
+        // The G32-1 scheduler verifier (§32.1, §57.1 / §80.1 G80-38) needs a real DB with `HUMAUX_REQUIRE_DB=1` so a fixture skip fails CI (ADR-0005).
+        fault: "g32_1_fault_injection_unique_constraint_is_the_final_arbiter",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::scheduler_exactly_once::g32_1_exactly_once_enqueue_survives_concurrent_replicas_and_leader_failover",
+    },
+];
 
-pub const PHASE_4: &[DodVerifier] = &[];
+pub const PHASE_4: &[DodVerifier] = &[
+    DodVerifier {
+        id: "DOD-086",
+        phase: 4,
+        fault: "g16_4_injection_record_context_snapshot_seq_removed_from_encoding_is_insensitive",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::processing_runs_fingerprint_rerun::fingerprint",
+    },
+    DodVerifier {
+        id: "DOD-092",
+        phase: 4,
+        fault: "g80_43_red_on_hand_settable_stale_flag",
+        kind: "test",
+        verifier_ref: "test-lib::humaux-domain::grounding::tests",
+    },
+];
 
 pub const PHASE_6: &[DodVerifier] = &[
     DodVerifier {
@@ -134,6 +172,13 @@ pub const PHASE_6: &[DodVerifier] = &[
         kind: "test",
         verifier_ref: "test-bin::humaux-retrieval::m13_dod::dod_014_gap_waiting_key_and_projection_lag_never_false_green",
     },
+    DodVerifier {
+        id: "DOD-091",
+        phase: 6,
+        fault: "g20_2_fault_complete_structured_call_before_recall_is_red",
+        kind: "gate",
+        verifier_ref: "architecture-check::§20#G20-2 / G80-39 (online recall 无隐藏生成调用)",
+    },
 ];
 
 pub const PHASE_8: &[DodVerifier] = &[DodVerifier {
@@ -168,6 +213,20 @@ pub const PHASE_7: &[DodVerifier] = &[
         fault: "g80_2_fails_with_second_construction_site_in_real_evals_dir",
         kind: "gate",
         verifier_ref: "architecture-check::§55.1 G80-2 (build_request sole construction point)",
+    },
+    DodVerifier {
+        id: "DOD-056",
+        phase: 7,
+        fault: "purpose_outside_the_closed_set_is_rejected_by_the_database",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::model_call_ledger::cost",
+    },
+    DodVerifier {
+        id: "DOD-058",
+        phase: 7,
+        fault: "burst_cap_is_floored_at_head_cost_so_an_expensive_item_still_clears",
+        kind: "test",
+        verifier_ref: "test-lib::humaux-retrieval-provider::admission::tests",
     },
 ];
 
