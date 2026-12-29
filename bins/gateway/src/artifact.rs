@@ -1,5 +1,5 @@
 //! `gateway::artifact` — Converts admitted MCP/HTTP requests into document upload commands.
-//! Depends-on: crates=[axum, hex, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, uuid]; services=[]; env=[]; modules=[application::document_upload, domain::error, domain::identity, domain::ids, gateway::guard, protocol::error_map, protocol::mcp]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::document_upload, domain::error, domain::identity, domain::ids, gateway::guard, protocol::error_map, protocol::mcp]
 //! Called-by: [gateway::mcp_application]
 //! Invariants: [transfer routes forward the authenticated scope and never expose an original digest; artifact.status narrows to one workspace before any session lookup and returns only state plus deadline_at]
 //! Spec: ADR-0115 D-A/D-D/D-E/D-F; ADR-0143; Baseline §28; §29

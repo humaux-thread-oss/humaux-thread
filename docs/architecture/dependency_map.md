@@ -21302,6 +21302,7 @@ modules naming it:
 why: object-safe async traits for ports and transports
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::cached_embedding`
@@ -21472,6 +21473,7 @@ why: async runtime
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -21568,6 +21570,7 @@ why: freeze the production limiter clock for exact hierarchy/restart assertions
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
