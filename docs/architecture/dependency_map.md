@@ -581,8 +581,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -2707,8 +2710,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -3886,8 +3892,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -5359,8 +5368,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -6417,8 +6429,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::subject_repo`
 - reads `private.memory_subjects`
+- reads `private.subject_aliases`
 - writes `private.evidence_subjects`
+- writes `private.subject_aliases`
 - writes `private.subject_keys`
+- writes `private.subject_resolution_events`
 - writes `private.subject_roles`
 - writes `private.subjects`
 - executes `private.link_memory_subjects`
@@ -13166,6 +13181,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::evidence_mention_repo`
 - (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
@@ -15118,11 +15134,21 @@ executed by:
 ### `private.subject_aliases`
 read by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -15186,6 +15212,11 @@ read by:
 
 written by:
 - (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `adapters::subject_repo`
+- process(humaux-gateway): `adapters::subject_repo`
+- process(humaux-maintenance): `adapters::subject_repo`
+- process(humaux-private-worker): `adapters::subject_repo`
+- process(humaux-retrieval-worker): `adapters::subject_repo`
 
 executed by:
 
@@ -15219,6 +15250,7 @@ executed by:
 ### `private.subjects`
 read by:
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -17202,6 +17234,7 @@ executed by:
 - `adapters::coord_tree_repo`
 - `adapters::document_repo`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::grep_repo`
 - `adapters::ingest_ticket_repo`
 - `adapters::maintenance_repo`
@@ -17970,6 +18003,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -18021,6 +18055,7 @@ modules naming it:
 - `adapters::egress_policy`
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
@@ -18152,6 +18187,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::g8031_snapshot_fixture`
@@ -18206,6 +18242,7 @@ modules naming it:
 - `adapters::document_repo`
 - `adapters::egress_policy`
 - `adapters::entitlement_repo`
+- `adapters::evidence_mention_repo`
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
@@ -19237,6 +19274,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -19759,6 +19797,7 @@ modules naming it:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -20202,6 +20241,7 @@ modules naming it:
 - `domain::reasoning_types`
 - `domain::relation`
 - `domain::selection`
+- `domain::subject`
 - `tests`
 
 ### humaux-domain → `sha2` (normal)

@@ -62,6 +62,7 @@ pub use document_repo::{
 pub mod egress_policy;
 pub mod email;
 pub mod entitlement_repo;
+pub mod evidence_mention_repo;
 pub mod evidence_repo;
 pub mod exact_census;
 pub mod forget_repo;
