@@ -9987,6 +9987,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `gateway::tests::auth_pages`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -12093,6 +12094,7 @@ written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12643,6 +12645,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12663,6 +12666,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12675,6 +12679,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -12702,6 +12707,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
 executed by:
@@ -14368,6 +14374,7 @@ written by:
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::evidence_repo`
@@ -14392,6 +14399,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `adapters::tests::reasoning_route_runtime`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -15035,6 +15043,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::artifact_intake`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 - (no process): `worker::tests::sandbox`
 - process(humaux-gateway): `adapters::document_repo`
@@ -25716,9 +25725,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4816` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4821` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4826` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4822` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4827` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4832` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/tests/mcp_gateway.rs:1207` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1213` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/gateway/tests/mcp_gateway.rs:1365` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL

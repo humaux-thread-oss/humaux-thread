@@ -33,11 +33,6 @@ use uuid::Uuid;
 use crate::guard::GatewayGuard;
 
 /// Admit `artifact.search` arguments, narrow an optional workspace, and read published hits.
-/// MCP dispatch stays unwired until the contract card; this helper is the admission door.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "wired by M17-SEARCH-2 MCP artifact.search card")
-)]
 pub(crate) async fn search(
     port: &dyn DocumentSearchPort,
     scope: &AuthorizationScope,
@@ -72,10 +67,6 @@ pub(crate) async fn search(
     }))
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "wired by M17-SEARCH-2 MCP artifact.search card")
-)]
 fn hit_json(hit: &DocumentSearchHit) -> Value {
     json!({
         "artifact_id": hit.artifact_id,
@@ -537,5 +528,7 @@ mod tests {
         assert!(!crate::mcp_application::SUPPORTED_OPERATION_KEYS.contains(&"artifact.status"));
         let dispatch = include_str!("mcp_application.rs");
         assert!(!dispatch.contains("\"artifact.status\" =>"));
+        assert!(crate::mcp_application::SUPPORTED_OPERATION_KEYS.contains(&"artifact.search"));
+        assert!(dispatch.contains("\"artifact.search\" =>"));
     }
 }

@@ -3107,6 +3107,12 @@ impl ContextRecallReadWiring {
         self.pool.as_ref()
     }
 
+    pub(crate) fn document_searcher(
+        &self,
+    ) -> &dyn humaux_application::document_read::DocumentSearchPort {
+        self.pool.as_ref()
+    }
+
     pub(crate) fn document_upload_port(
         &self,
         root: std::path::PathBuf,
