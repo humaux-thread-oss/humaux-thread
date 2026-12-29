@@ -167,7 +167,7 @@ fn sp3_bundle_cipher_layout_and_manifest_repo_get() {
     );
 }
 
-/// SP-4: the pinned build: version, every option of pgbackrest.conf accepted, zst used; 2.59.3 in trixie-pgdg.
+/// SP-4: the pinned build: version, every option of pgbackrest.conf accepted, zst used; 2.60.2 in trixie-pgdg.
 #[test]
 #[ignore = "lane(c) ADR-0064 10.6 spike, run once and pasted into the ADR as its MEASURE line; never in the chain or the lane: run once with HUMAUX_REQUIRE_DOCKER=1 -- --ignored --nocapture"]
 fn sp4_pinned_build_options_and_zst() {
@@ -190,13 +190,13 @@ fn sp4_pinned_build_options_and_zst() {
         &v,
         &format!(
             "check exit={}; conf options reported invalid={}; zst files in the set's pg_data={zst}; \
-                  2.59.3-1.pgdg13+1 installed from trixie-pgdg, so O2 pins it",
+                  2.60.2-1.pgdg13+1 installed from trixie-pgdg, so O2 pins it",
             check.status.code().unwrap_or(-1),
             log.matches("invalid option").count()
         ),
     );
     assert!(
-        check.status.success() && !log.contains("invalid option") && dpkg == "2.59.3-1.pgdg13+1"
+        check.status.success() && !log.contains("invalid option") && dpkg == "2.60.2-1.pgdg13+1"
     );
 }
 
