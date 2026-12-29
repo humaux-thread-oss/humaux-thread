@@ -4378,6 +4378,7 @@ written by:
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -7156,6 +7157,7 @@ written by:
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
@@ -7543,6 +7545,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -14316,6 +14319,44 @@ written by:
 
 executed by:
 
+### `private.evidence_mentions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: INSERT
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, subject_id -> private.subjects (NULL)
+
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
+executed by:
+
 ### `private.evidence_objects`
 - kind: table
 - owner: role_migration_owner
@@ -14517,6 +14558,7 @@ written by:
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::selection_snapshot`
 - (no process): `adapters::tests::stream_repo`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
@@ -14844,12 +14886,44 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.guard_evidence_mention_insert`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.guard_run_acceptance_insert`
 - kind: function
 - owner: role_migration_owner
 - RLS: —
 - FORCE: —
 - created in: 0370_coord_acceptance_foundation
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.guard_subject_resolution_event`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0371_subject_key_normalization_aliases
 
 grants (runtime roles):
 - role_migration_owner: EXECUTE
@@ -16522,6 +16596,25 @@ written by:
 
 executed by:
 
+### `private.normalize_subject_key`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+- role_private_worker: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
 ### `private.note_heads`
 - kind: table
 - owner: role_migration_owner
@@ -17253,6 +17346,22 @@ written by:
 
 executed by:
 
+### `private.reject_subject_graph_mutation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.relation_principal_is_member`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -17736,6 +17845,44 @@ executed by:
 - process(humaux-private-worker): `adapters::contribution_execution_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_execution_repo`
 
+### `private.subject_aliases`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: INSERT
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, subject_id -> private.subjects (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
+
+executed by:
+
 ### `private.subject_keys`
 - kind: table
 - owner: role_migration_owner
@@ -17771,6 +17918,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::memory_subjects_link`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
@@ -17834,6 +17982,44 @@ written by:
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-private-worker): `adapters::relation_repo`
 - process(humaux-retrieval-worker): `adapters::relation_repo`
+
+executed by:
+
+### `private.subject_resolution_events`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_consolidation_worker: SELECT
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, source_subject_id -> private.subjects (NOT NULL)
+- fk: tenant_id, target_subject_id -> private.subjects (NULL)
+
+read by:
+- (no process): `adapters::tests::subject_graph_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
 
@@ -17951,6 +18137,7 @@ written by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`

@@ -6820,6 +6820,7 @@ modules:
 - `adapters::tests::selection_snapshot`
 - `adapters::tests::serving_repo`
 - `adapters::tests::stream_repo`
+- `adapters::tests::subject_graph_ddl`
 - `adapters::tests::subject_keys_converge`
 - `adapters::tests::subject_registry_rls`
 - `adapters::tests::support::a2_fixture`

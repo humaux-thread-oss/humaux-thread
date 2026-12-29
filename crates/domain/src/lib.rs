@@ -78,9 +78,9 @@ pub mod ledger;
 pub mod lifecycle;
 mod lifecycle_types;
 pub use lifecycle_types::{
-    PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState, ReasoningProbeLevel,
-    ReasoningProbeModality, ReasoningProbeResult, UploadSessionMediaKind, UploadSessionState,
-    UploadSessionVisibilityClass,
+    EvidenceMentionStatus, PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState,
+    ReasoningProbeLevel, ReasoningProbeModality, ReasoningProbeResult, SubjectResolutionEventKind,
+    UploadSessionMediaKind, UploadSessionState, UploadSessionVisibilityClass,
 };
 pub mod memory;
 mod memory_vocab;

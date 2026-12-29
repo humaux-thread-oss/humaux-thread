@@ -1122,6 +1122,11 @@ class = "KNOWLEDGE"
 owner = "M07"
 basis = "M07:46; D1"
 
+["private.evidence_mentions"]
+class = "KNOWLEDGE"
+owner = "M28"
+basis = "created-in 0371_subject_key_normalization_aliases; ADR-0145 D4; D1 principle"
+
 ["private.evidence_objects"]
 class = "KNOWLEDGE"
 owner = "M07"
@@ -1289,6 +1294,11 @@ class = "KNOWLEDGE"
 owner = "M18"
 basis = "created-in 0370_coord_acceptance_foundation; ADR-0106 D-D single acceptance store; D1 principle"
 
+["private.subject_aliases"]
+class = "KNOWLEDGE"
+owner = "M07"
+basis = "created-in 0371_subject_key_normalization_aliases; ADR-0145 D3; D1 principle"
+
 ["private.subject_keys"]
 class = "KNOWLEDGE"
 owner = "M07"
@@ -1298,6 +1308,11 @@ basis = "M07:47; D1"
 class = "KNOWLEDGE"
 owner = "M29"
 basis = "created-in 0249_relation_kernel (card M29 T05; module_design_M18.md:157 names M29 the owner); D1 private knowledge relations (0249:150 dynamic DDL; served 0271:63)"
+
+["private.subject_resolution_events"]
+class = "KNOWLEDGE"
+owner = "M07"
+basis = "created-in 0371_subject_key_normalization_aliases; ADR-0145 D3; D1 principle"
 
 ["private.subject_roles"]
 class = "KNOWLEDGE"
