@@ -2891,19 +2891,37 @@ fn assert_completion_fingerprint_faults(
     }
 }
 
-fn original_usage_dispatch(
+fn usage_workspace(h: &Handle) -> Option<humaux_domain::ids::WorkspaceId> {
+    Some(humaux_domain::ids::WorkspaceId(h.workspace_id))
+}
+
+fn minted_usage_dispatch(
+    h: &Handle,
+    rig: &Rig,
+    operation: &str,
+) -> humaux_adapters::quota_repo::ServerUsageDispatch {
+    humaux_adapters::quota_repo::ServerUsageDispatch::mint(
+        &matching_usage_scope(h, rig),
+        usage_workspace(h),
+        operation,
+    )
+    .unwrap()
+}
+
+fn recovered_usage_dispatch(
     h: &Handle,
     rig: &Rig,
     request: Uuid,
     operation: &str,
 ) -> humaux_adapters::quota_repo::ServerUsageDispatch {
-    humaux_adapters::quota_repo::ServerUsageDispatch {
-        request_id: request,
-        tenant_id: h.auth.tenant_id(),
-        principal_id: humaux_domain::identity::PrincipalId(rig.principal_id),
-        workspace_id: Some(humaux_domain::ids::WorkspaceId(h.workspace_id)),
-        operation: operation.to_owned(),
-    }
+    h.rt.block_on(humaux_adapters::quota_repo::ServerUsageDispatch::recover(
+        &h.runtime,
+        &matching_usage_scope(h, rig),
+        request,
+        usage_workspace(h),
+        operation,
+    ))
+    .unwrap()
 }
 
 fn matching_usage_scope(h: &Handle, rig: &Rig) -> humaux_domain::identity::AuthorizationScope {
@@ -2948,7 +2966,7 @@ fn assert_retired_reserve(h: &mut Handle, rig: &Rig, request: Uuid, fingerprint:
     use humaux_adapters::quota_repo::UsageRedispatch;
     use humaux_domain::error::ErrorCode;
     let matching = matching_usage_scope(h, rig);
-    let original = original_usage_dispatch(h, rig, request, "remember.put");
+    let original = recovered_usage_dispatch(h, rig, request, "remember.put");
     let different = "b".repeat(64);
     let before = usage_ledger_counts(h);
     for digest in [fingerprint, &different] {
@@ -2957,12 +2975,12 @@ fn assert_retired_reserve(h: &mut Handle, rig: &Rig, request: Uuid, fingerprint:
             Ok(UsageRedispatch::Retired)
         ));
     }
-    let foreign_principal = original_usage_dispatch(h, rig, request, "remember.put");
+    let foreign_principal = recovered_usage_dispatch(h, rig, request, "remember.put");
     assert_eq!(
         redispatch_usage(h, &h.auth, &foreign_principal, fingerprint).unwrap_err(),
         ErrorCode::Forbidden
     );
-    let wrong_operation = original_usage_dispatch(h, rig, request, "memory.note_put");
+    let wrong_operation = recovered_usage_dispatch(h, rig, request, "memory.note_put");
     assert!(matches!(
         redispatch_usage(h, &matching, &wrong_operation, fingerprint),
         Err(ErrorCode::Conflict)
@@ -2977,9 +2995,8 @@ fn assert_internal_usage_redispatch(h: &mut Handle, rig: &Rig, retired: Uuid, fi
         ids::TenantId,
     };
     let matching = matching_usage_scope(h, rig);
-    let occupied = original_usage_dispatch(h, rig, retired, "remember.put");
-    let unoccupied_id = Uuid::now_v7();
-    let unoccupied = original_usage_dispatch(h, rig, unoccupied_id, "remember.put");
+    let occupied = recovered_usage_dispatch(h, rig, retired, "remember.put");
+    let unoccupied = minted_usage_dispatch(h, rig, "remember.put");
     let before = usage_ledger_counts(h);
 
     let foreign_tenant = AuthorizationScope::new(
@@ -3029,25 +3046,58 @@ fn assert_internal_usage_redispatch(h: &mut Handle, rig: &Rig, retired: Uuid, fi
     locked.rollback().unwrap();
     assert_eq!(usage_ledger_counts(h), before);
 
-    let http_src = include_str!("../../../crates/protocol/src/mcp.rs");
-    let guard_src = include_str!("../src/guard.rs");
-    assert!(
-        !http_src.contains("redispatch_usage_key") && !guard_src.contains("redispatch_usage_key"),
-        "HTTP admission must not call the internal usage-key redispatch entry"
-    );
+    assert_gateway_src_cannot_redispatch();
+}
+
+fn assert_gateway_src_cannot_redispatch() {
+    let root = std::path::Path::new(file!())
+        .parent()
+        .and_then(|tests| tests.parent())
+        .map(|pkg| pkg.join("src"))
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from("src"));
+    let mut stack = vec![root];
+    let mut scanned = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            scanned += 1;
+            assert!(
+                !src.contains("redispatch_usage_key") && !src.contains("ServerUsageDispatch"),
+                "HTTP/gateway production code must not call redispatch_usage_key or construct ServerUsageDispatch: {}",
+                path.display()
+            );
+        }
+    }
+    assert!(scanned > 0, "gateway src scan found no Rust files");
 }
 
 fn assert_active_usage_redispatch(h: &mut Handle, rig: &Rig) {
     use humaux_adapters::quota_repo::{UsageRedispatch, finish_reservation};
     let matching = matching_usage_scope(h, rig);
-    let fresh = Uuid::now_v7();
-    let active = original_usage_dispatch(h, rig, fresh, "remember.put");
+    let active = minted_usage_dispatch(h, rig, "remember.put");
     let created = redispatch_usage(h, &matching, &active, &"a".repeat(64)).unwrap();
     let UsageRedispatch::Created(lease) = created else {
         panic!("active usage key must reserve once: {created:?}");
     };
+    let recovered = humaux_adapters::quota_repo::ServerUsageDispatch::from_reservation(
+        &matching,
+        &lease,
+        usage_workspace(h),
+        "remember.put",
+    )
+    .unwrap();
+    assert_eq!(recovered.request_id(), active.request_id());
     assert!(matches!(
-        redispatch_usage(h, &matching, &active, &"a".repeat(64)),
+        redispatch_usage(h, &matching, &recovered, &"a".repeat(64)),
         Ok(UsageRedispatch::Existing(_))
     ));
     h.rt.block_on(finish_reservation(&h.runtime, &matching, &lease, false))
