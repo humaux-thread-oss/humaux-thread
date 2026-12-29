@@ -1415,6 +1415,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::dod_check`
 - env `CARGO_MANIFEST_DIR`
+- env `HUMAUX_REQUIRE_DB`
 - service `subprocess(cargo)`
 
 #### `xtask::e2e_onboard`
@@ -18576,6 +18577,7 @@ modules naming it:
 - `adapters::tests::jobs_claim`
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
+- `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`

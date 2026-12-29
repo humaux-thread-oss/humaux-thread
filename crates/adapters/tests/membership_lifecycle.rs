@@ -1,9 +1,11 @@
 //! `adapters::tests::membership_lifecycle` — §6.3 membership lifecycle admin path (ADR-0033, card 12): live-DB
 //!   acceptance for `adapters::membership_repo` under the real `role_maintenance` login.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, uuid];
 //!   services=[PostgreSQL(any) r=[public.humaux_test_membership_fault_] w=[control.audit_events,
-//!   control.memberships, control.tenants, control.users]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::membership_repo,
-//!   adapters::tests::support::operation_receipt_fixture, domain::identity, domain::ids, humaux-testkit]
+//!   control.memberships, control.tenants, control.users]]; env=[HUMAUX_TEST_PG_DSN];
+//!   modules=[adapters::membership_repo, adapters::tests::support::operation_receipt_fixture,
+//!   application::auth, application::session, domain::billing, domain::identity, domain::ids,
+//!   humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [removing the last ACTIVE OWNER is Conflict(LastOwner) with only a DENIED row; the state change and
 //!   security-epoch bump commit together (injected trigger faults roll both back); every request writes its §77 audit
@@ -24,7 +26,12 @@
 //!   Sensitive-Admin-Action fields (actor / reason / ticket→request_id / trace_id /
 //!   step_up_auth_context); an empty field is `InvalidInput` and writes nothing.
 
+use std::time::{Duration, SystemTime};
+
 use humaux_adapters::membership_repo::{self, AdminAction, MembershipRepoError, MembershipRequest};
+use humaux_application::auth::{AuthConfig, SessionSnapshot, session_still_valid};
+use humaux_application::session::{SessionId, SessionPolicy, SessionRecord, verify};
+use humaux_domain::billing::{SubscriptionState, keeps_paid_entitlement};
 use humaux_domain::identity::{
     MembershipConflict, MembershipMutation, MembershipRole, MembershipState,
 };
@@ -699,6 +706,144 @@ fn membership_lifecycle_last_owner_atomic_epoch_bump_and_typed_edges() {
                 .admin
                 .execute("DELETE FROM control.users WHERE user_id=$1", &[&invitee])
                 .expect("cleanup invitee user");
+        },
+    );
+}
+
+fn identity_states(handle: &mut Handle, user_id: Uuid) -> (String, String, String, i64) {
+    let tenant_state: String = handle
+        .admin
+        .query_one(
+            "SELECT state FROM control.tenants WHERE tenant_id=$1",
+            &[&handle.tenant_id],
+        )
+        .expect("read tenant state")
+        .get(0);
+    let user_row = handle
+        .admin
+        .query_one(
+            "SELECT state, security_epoch FROM control.users WHERE user_id=$1",
+            &[&user_id],
+        )
+        .expect("read user state");
+    let membership_state: String = handle
+        .admin
+        .query_one(
+            "SELECT state FROM control.memberships WHERE tenant_id=$1 AND user_id=$2",
+            &[&handle.tenant_id, &user_id],
+        )
+        .expect("read membership state")
+        .get(0);
+    (
+        tenant_state,
+        user_row.get(0),
+        membership_state,
+        user_row.get(1),
+    )
+}
+
+fn session_record(
+    user_id: Uuid,
+    session_epoch: i64,
+    current_epoch: i64,
+    now: SystemTime,
+) -> SessionRecord {
+    SessionRecord {
+        session_id: SessionId(Uuid::now_v7()),
+        user_id: UserId(user_id),
+        snapshot: SessionSnapshot {
+            session_epoch,
+            expires_at: now + Duration::from_secs(3600),
+            revoked_at: None,
+        },
+        current_epoch,
+        last_seen_at: now,
+    }
+}
+
+#[test]
+fn dod_041_identity_membership_state_separated_from_subscription_and_epoch_revokes() {
+    run_db_fixture::<Fixture, _>(
+        "dod_041_identity_membership_state_separated_from_subscription_and_epoch_revokes",
+        |mut handle| {
+            let peer = handle.seed_peer_user();
+            let before = identity_states(&mut handle, peer);
+            assert_eq!(
+                before,
+                ("ACTIVE".into(), "ACTIVE".into(), "ACTIVE".into(), 0)
+            );
+
+            let sub_cols: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM information_schema.columns \
+                     WHERE table_schema = 'control' \
+                       AND table_name IN ('tenants', 'users', 'memberships') \
+                       AND column_name LIKE '%subscription%'",
+                    &[],
+                )
+                .expect("check separation of identity/membership tables from subscription state")
+                .get(0);
+            assert_eq!(sub_cols, 0);
+            assert!(keeps_paid_entitlement(SubscriptionState::Active));
+            assert!(!keeps_paid_entitlement(SubscriptionState::Canceled));
+            assert_eq!(SubscriptionState::ALL.len(), 8);
+            assert_eq!(MembershipState::ALL.len(), 4);
+            assert_eq!(identity_states(&mut handle, peer), before);
+
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let policy = SessionPolicy::from(&AuthConfig::default());
+            let initial_epoch = epoch(&mut handle, peer);
+            let before_bump = session_record(peer, initial_epoch, initial_epoch, now);
+            assert!(verify(&before_bump, &policy, now).is_some());
+            assert!(session_still_valid(
+                before_bump.snapshot,
+                initial_epoch,
+                now
+            ));
+
+            let suspended =
+                mutate(&mut handle, peer, MembershipMutation::Suspend).expect("suspend peer");
+            let bumped_epoch = epoch(&mut handle, peer);
+            assert_eq!(suspended.user_security_epoch, Some(initial_epoch + 1));
+            assert_eq!(bumped_epoch, initial_epoch + 1);
+
+            let after_bump = session_record(peer, initial_epoch, bumped_epoch, now);
+            assert_eq!(verify(&after_bump, &policy, now), None);
+            assert!(!session_still_valid(after_bump.snapshot, bumped_epoch, now));
+        },
+    );
+}
+
+#[test]
+fn dod_041_fault_epoch_bump_failure_rolls_back_membership_state() {
+    run_db_fixture::<Fixture, _>(
+        "dod_041_fault_epoch_bump_failure_rolls_back_membership_state",
+        |mut handle| {
+            let peer = handle.seed_peer_user();
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let policy = SessionPolicy::from(&AuthConfig::default());
+            let initial_epoch = epoch(&mut handle, peer);
+
+            {
+                let _fault = FaultTrigger::install(
+                    &mut handle,
+                    "control.users",
+                    "UPDATE OF security_epoch",
+                    ("user_id", peer),
+                );
+                let refused = mutate(&mut handle, peer, MembershipMutation::Suspend);
+                assert!(matches!(refused, Err(MembershipRepoError::Db(_))));
+                assert_eq!(row(&mut handle, peer).map(|r| r.0), Some("ACTIVE".into()));
+                assert_eq!(epoch(&mut handle, peer), initial_epoch);
+            }
+
+            let suspended =
+                mutate(&mut handle, peer, MembershipMutation::Suspend).expect("suspend succeeds");
+            let bumped_epoch = epoch(&mut handle, peer);
+            assert_eq!(suspended.user_security_epoch, Some(initial_epoch + 1));
+            let stale = session_record(peer, initial_epoch, bumped_epoch, now);
+            assert_eq!(verify(&stale, &policy, now), None);
         },
     );
 }
