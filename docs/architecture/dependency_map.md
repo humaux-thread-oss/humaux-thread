@@ -20430,6 +20430,7 @@ modules naming it:
 why: SHA256 digest for the page@1 args hash
 
 modules naming it:
+- `protocol::mcp_catalog`
 - `protocol::page`
 - `protocol::tests::mcp_http`
 - `tests`
