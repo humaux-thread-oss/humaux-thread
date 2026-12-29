@@ -5,7 +5,8 @@
 //! Called-by: [adapters::remember]
 //! Invariants: [the only writer of private.ingest_tickets batch rows, on BatchIssuerDbPool (role_batch_issuer) only,
 //!   declared_count is taken as given (§15.6.1); redemption uses the caller's transaction and never commits;
-//!   begin_batch never falls back to RuntimeDbPool; batch_status is a read-only SELECT]
+//!   begin_batch never falls back to RuntimeDbPool; batch_status is a read-only SELECT;
+//!   put_batch lookup is tenant- and workspace-scoped and never inserts tickets (§34.2)]
 //! Spec: Baseline §34.2; §60.1; §15.6.1; §15.6; §15.2
 //!
 //! Separate issuer credentials prevent one role from both minting tickets and writing Evidence (§34.2, §60.1).
@@ -164,6 +165,7 @@ pub(crate) async fn redeem_ticket(
           WHERE ticket_id = ( \
                   SELECT ticket_id FROM private.ingest_tickets \
                    WHERE batch_id = $1 AND state = 'ISSUED' \
+                     AND expires_at > clock_timestamp() \
                    ORDER BY ordinal ASC \
                    FOR UPDATE SKIP LOCKED \
                    LIMIT 1 \
@@ -264,6 +266,73 @@ impl BatchStatusReadPort for PostgresBatchStatus {
     ) -> Result<BatchStatus, ErrorCode> {
         batch_status(self.pool.as_ref(), authorization, batch_id).await
     }
+}
+
+/// Authorized batch locator used by `remember.put_batch` before the Evidence write (§34.2).
+#[derive(Debug, Clone, Copy)]
+pub struct AuthorizedBatch {
+    /// Workspace that owns the issued tickets.
+    pub scope_id: Uuid,
+    /// Tickets still `ISSUED`.
+    pub remaining: i64,
+    /// Batch window from the issued rows.
+    pub expires_at: OffsetDateTime,
+}
+
+/// Load one authorized workspace batch inside the caller's runtime transaction (§34.2 / §60).
+pub(crate) async fn authorized_batch_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    authorization: &AuthorizationScope,
+    batch_id: Uuid,
+) -> Result<AuthorizedBatch, ErrorCode> {
+    let allowed_workspaces = allowed_batch_workspace_ids(authorization);
+    if allowed_workspaces.is_empty() {
+        return Err(ErrorCode::NotFound);
+    }
+    let tenant_id = authorization.tenant_id().0;
+    sqlx::query(&format!("SET LOCAL humaux.tenant_id = '{tenant_id}'"))
+        .execute(&mut **txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    let row = sqlx::query(
+        "SELECT min(scope_id::text) AS scope_id, \
+                count(*)::bigint AS expected, \
+                count(*) FILTER (WHERE state = 'ISSUED')::bigint AS remaining, \
+                min(expires_at) AS expires_at \
+           FROM private.ingest_tickets \
+          WHERE tenant_id = $1 AND batch_id = $2 \
+            AND scope_kind = 'workspace' AND scope_id = ANY($3)",
+    )
+    .bind(tenant_id)
+    .bind(batch_id)
+    .bind(&allowed_workspaces)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    let expected: i64 = row
+        .try_get("expected")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    if expected == 0 {
+        return Err(ErrorCode::NotFound);
+    }
+    let scope_id = row
+        .try_get::<String, _>("scope_id")
+        .ok()
+        .and_then(|value| Uuid::parse_str(&value).ok())
+        .ok_or(ErrorCode::NotFound)?;
+    let remaining: i64 = row
+        .try_get("remaining")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let expires_at: OffsetDateTime = row
+        .try_get("expires_at")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    Ok(AuthorizedBatch {
+        scope_id,
+        remaining,
+        expires_at,
+    })
 }
 
 /// Workspace ids the caller may read. Empty means `batch_status` must refuse without querying.

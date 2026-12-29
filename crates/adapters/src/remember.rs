@@ -10,7 +10,8 @@
 //!   attribution_repo consumes a DeclaredProject by value for the project carrier;
 //!   evidence_repo writes the source identity after remember_in_txn, so a
 //!   sourced write is the unsourced write plus one row (ADR-0098); the dedupe read [`find_source_in_txn`] runs only under
-//!   the identity's advisory lock, taken by operation_receipt (M06-1b)]
+//!   the identity's advisory lock, taken by operation_receipt (M06-1b);
+//!   PostgresPutBatch redeems on RuntimeDbPool only and never holds BatchIssuerDbPool (§34.2)]
 //! Spec: Baseline §34.2; §60.1; §60; §34.1; §30.2; §6.1.4
 //!
 //! [`remember`] is `role_gateway`'s single write path for Evidence acceptance. It runs against
@@ -642,6 +643,111 @@ impl humaux_application::remember::RememberStore for PostgresRememberStore<'_> {
         .await?;
         quota.publish_after_commit(authorization);
         Ok(outcome)
+    }
+}
+
+fn map_put_batch_error(error: RememberError) -> ErrorCode {
+    match error {
+        RememberError::BatchExhausted => ErrorCode::Conflict,
+        RememberError::ConsistencyTokenExpiryNotFuture => ErrorCode::InvalidInput,
+        RememberError::Subject(code)
+        | RememberError::Affect(code)
+        | RememberError::Note(code)
+        | RememberError::Source(code) => code,
+        RememberError::ReasoningDomainUnresolved | RememberError::TokenKeysUnset => {
+            ErrorCode::DependencyUnavailable
+        }
+        RememberError::EvidenceClassOutsideSet { .. } => ErrorCode::Internal,
+        RememberError::Db(_) => ErrorCode::DependencyUnavailable,
+    }
+}
+
+/// Runtime-pool [`humaux_application::remember::PutBatchPort`]. Never holds the issuer pool.
+pub struct PostgresPutBatch {
+    pool: std::sync::Arc<RuntimeDbPool>,
+}
+
+impl PostgresPutBatch {
+    /// Bind the runtime pool used for ticket redemption and Evidence writes.
+    pub fn new(pool: RuntimeDbPool) -> Self {
+        Self {
+            pool: std::sync::Arc::new(pool),
+        }
+    }
+
+    /// Share the gateway runtime pool. The issuer pool cannot be substituted (§34.2).
+    pub fn from_shared(pool: std::sync::Arc<RuntimeDbPool>) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait::async_trait]
+impl humaux_application::remember::PutBatchPort for PostgresPutBatch {
+    async fn authorized_workspace(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<Uuid, ErrorCode> {
+        if authorization.user_id().is_none() {
+            return Err(ErrorCode::Forbidden);
+        }
+        // dep: PostgreSQL(role_gateway) — opens a read-only PostgreSQL transaction
+        let mut txn = self
+            .pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *txn)
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        let batch =
+            ingest_ticket_repo::authorized_batch_in_txn(&mut txn, authorization, batch_id).await?;
+        txn.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(batch.scope_id)
+    }
+
+    async fn write(
+        &self,
+        authorization: &AuthorizationScope,
+        cmd: RememberCommand,
+    ) -> Result<RememberAccepted, ErrorCode> {
+        if authorization.user_id().is_none() {
+            return Err(ErrorCode::Forbidden);
+        }
+        let batch_id = cmd.batch_id.ok_or(ErrorCode::InvalidInput)?;
+        if cmd.consistency_token_expires_at <= OffsetDateTime::now_utc() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        // dep: PostgreSQL(role_gateway) — transaction B for remember.put_batch
+        let mut txn = self
+            .pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        let batch =
+            ingest_ticket_repo::authorized_batch_in_txn(&mut txn, authorization, batch_id).await?;
+        if cmd.scope_kind != "workspace" || cmd.scope_id != batch.scope_id {
+            return Err(ErrorCode::NotFound);
+        }
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        if batch.expires_at <= now || batch.remaining == 0 {
+            return Err(ErrorCode::Conflict);
+        }
+        let pending = remember_in_txn(&mut txn, cmd)
+            .await
+            .map_err(map_put_batch_error)?;
+        txn.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(pending.into_accepted())
     }
 }
 

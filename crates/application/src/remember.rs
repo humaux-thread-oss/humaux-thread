@@ -3,7 +3,8 @@
 //!   env=[]; modules=[application::lifecycle_execution, domain::affect, domain::audit, domain::authority, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject]
 //! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::ingest_ticket_repo, adapters::operation_receipt, adapters::quota_repo, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
 //! Invariants: [one port call owns the complete PG transaction; no transaction handles cross this boundary;
-//!   BeginBatchService holds only BatchIssuerPort; RememberStore holds no BatchIssuerPort; batch_status is read-only]
+//!   BeginBatchService holds only BatchIssuerPort; RememberStore holds no BatchIssuerPort; batch_status is read-only;
+//!   PutBatchPort writes on the runtime pool and never holds BatchIssuerPort]
 //! Spec: §8.5.1; §34.0.1; §34.2; §58; §60
 
 use crate::lifecycle_execution::LifecycleConfirmation;
@@ -374,6 +375,67 @@ pub trait BatchStatusReadPort: Send + Sync {
         authorization: &AuthorizationScope,
         batch_id: Uuid,
     ) -> Result<BatchStatus, ErrorCode>;
+}
+
+/// Transaction B write for `remember.put_batch` (§34.2 / §60). Implementations use the runtime
+/// pool only and never mint tickets.
+#[async_trait::async_trait]
+pub trait PutBatchPort: Send + Sync {
+    /// Resolve the authorized workspace for this batch. Unknown, cross-tenant and
+    /// out-of-grant batches share one refusal so existence is not leaked.
+    async fn authorized_workspace(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<Uuid, ErrorCode>;
+
+    /// Redeem one ticket and write Evidence in one runtime transaction.
+    async fn write(
+        &self,
+        authorization: &AuthorizationScope,
+        command: RememberCommand,
+    ) -> Result<RememberAccepted, ErrorCode>;
+}
+
+/// Application service for `remember.put_batch`. Holds only [`PutBatchPort`].
+pub struct PutBatchService {
+    writer: Arc<dyn PutBatchPort>,
+}
+
+impl PutBatchService {
+    /// Wire the runtime-pool write capability. The issuer pool is not accepted here.
+    pub fn new(writer: Arc<dyn PutBatchPort>) -> Self {
+        Self { writer }
+    }
+
+    /// Resolve the batch workspace from the trusted grant, without writing.
+    pub async fn authorized_workspace(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<Uuid, ErrorCode> {
+        if authorization.user_id().is_none() {
+            return Err(ErrorCode::Forbidden);
+        }
+        self.writer
+            .authorized_workspace(authorization, batch_id)
+            .await
+    }
+
+    /// Write one batched Evidence row. The command must already carry `batch_id`.
+    pub async fn write(
+        &self,
+        authorization: &AuthorizationScope,
+        command: RememberCommand,
+    ) -> Result<RememberAccepted, ErrorCode> {
+        if authorization.user_id().is_none() {
+            return Err(ErrorCode::Forbidden);
+        }
+        if command.batch_id.is_none() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        self.writer.write(authorization, command).await
+    }
 }
 
 /// Application service for `remember.begin_batch` (§34.2). Holds only [`BatchIssuerPort`].
