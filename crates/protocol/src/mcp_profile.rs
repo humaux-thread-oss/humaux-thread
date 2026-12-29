@@ -30,8 +30,8 @@ use humaux_domain::error::ErrorCode;
 use jsonschema::Validator;
 use serde_json::{Map, Value, json};
 
-use crate::mcp::ToolName;
-use crate::mcp_catalog::{CanonicalCatalog, Operation, validator_for};
+use crate::mcp::{LAUNCH_TOOL_SET, LaunchToolName, ToolName};
+use crate::mcp_catalog::{CanonicalCatalog, LaunchCatalog, Operation, validator_for};
 
 /// Keywords that annotate but never constrain; ignored when two field schemas are compared (M26 ruling 1').
 const ANNOTATIONS: [&str; 6] = [
@@ -108,6 +108,8 @@ struct Field {
 
 // ponytail: compiled once per process; the registry is embedded at build time, so the cache never goes stale.
 static PROFILES: OnceLock<Result<BTreeMap<ToolName, ToolProfile>, ProfileError>> = OnceLock::new();
+static LAUNCH_PROFILES: OnceLock<Result<BTreeMap<LaunchToolName, ToolProfile>, ProfileError>> =
+    OnceLock::new();
 
 /// Generates the flat profile of `tool`: `{type: object, properties: {action: enum, ..union}, required: [action],
 /// additionalProperties: false}`. Deterministic (actions in registry order, fields sorted) and fail-closed when two
@@ -123,7 +125,7 @@ pub fn flat_profile(tool: ToolName) -> Result<Value, ProfileError> {
         "action".to_owned(),
         json!({ "type": "string", "enum": names }),
     );
-    for (name, field) in merge_fields(tool, actions)? {
+    for (name, field) in merge_fields(tool.as_str(), actions)? {
         properties.insert(name, field.schema);
     }
     Ok(json!({
@@ -138,8 +140,45 @@ pub fn flat_profile(tool: ToolName) -> Result<Value, ProfileError> {
 /// a discriminator that contradicts it, a non-null field the action does not define, null for a required field and
 /// anything the action's own schema refuses. Null placeholders for known fields carry no data and are dropped.
 pub fn validate(tool: ToolName, args: &Value) -> Result<ValidatedCall, ProfileError> {
-    let profile = tool_profile(tool)?;
-    let reject = |why: &str| ProfileError::new(format!("{}: {why}", tool.as_str()));
+    admit_flat_call(tool.as_str(), tool_profile(tool)?, args)
+}
+
+/// Flat launch-candidate profile for one of the 13 ADR-0143 tools. Same merge and discriminator
+/// rules as [`flat_profile`]; locked v2 profiles stay unchanged.
+pub fn flat_launch_profile(tool: LaunchToolName) -> Result<Value, ProfileError> {
+    let actions = &launch_tool_profile(tool)?.actions;
+    let names: Vec<&str> = actions
+        .iter()
+        .map(|action| action.action.as_str())
+        .collect();
+    let mut properties = Map::new();
+    properties.insert(
+        "action".to_owned(),
+        json!({ "type": "string", "enum": names }),
+    );
+    for (name, field) in merge_fields(tool.as_str(), actions)? {
+        properties.insert(name, field.schema);
+    }
+    Ok(json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["action"],
+        "additionalProperties": false,
+    }))
+}
+
+/// Decodes a flat launch call with the same null, discriminator, and per-action schema rules as
+/// [`validate`].
+pub fn validate_launch(tool: LaunchToolName, args: &Value) -> Result<ValidatedCall, ProfileError> {
+    admit_flat_call(tool.as_str(), launch_tool_profile(tool)?, args)
+}
+
+fn admit_flat_call(
+    tool: &str,
+    profile: &ToolProfile,
+    args: &Value,
+) -> Result<ValidatedCall, ProfileError> {
+    let reject = |why: &str| ProfileError::new(format!("{tool}: {why}"));
     let object = args
         .as_object()
         .ok_or_else(|| reject("arguments must be a JSON object"))?;
@@ -152,8 +191,6 @@ pub fn validate(tool: ToolName, args: &Value) -> Result<ValidatedCall, ProfileEr
         .iter()
         .find(|candidate| candidate.action == name)
         .ok_or_else(|| reject("`action` is not a registry action of this tool"))?;
-    // Hosts may fill unused fields from the flat profile with null. A field outside the
-    // tool's union has no such meaning and must still satisfy additionalProperties: false.
     if object.iter().any(|(name, value)| {
         value.is_null()
             && !profile.actions.iter().any(|action| {
@@ -169,8 +206,8 @@ pub fn validate(tool: ToolName, args: &Value) -> Result<ValidatedCall, ProfileEr
 }
 
 impl ActionSchema {
-    fn new(tool: ToolName, action: &str, branch: &Value) -> Result<Self, ProfileError> {
-        let fail = |why: &str| ProfileError::new(format!("{}.{action}: {why}", tool.as_str()));
+    fn new(tool: &str, action: &str, branch: &Value) -> Result<Self, ProfileError> {
+        let fail = |why: &str| ProfileError::new(format!("{tool}.{action}: {why}"));
         let properties = branch
             .get("properties")
             .and_then(Value::as_object)
@@ -210,9 +247,8 @@ impl ActionSchema {
     }
 
     /// Builds the wire arguments of this action from a flat object, or names the first offending field.
-    fn admit(&self, tool: ToolName, object: &Map<String, Value>) -> Result<Value, ProfileError> {
-        let reject =
-            |why: String| ProfileError::new(format!("{}.{}: {why}", tool.as_str(), self.action));
+    fn admit(&self, tool: &str, object: &Map<String, Value>) -> Result<Value, ProfileError> {
+        let reject = |why: String| ProfileError::new(format!("{tool}.{}: {why}", self.action));
         let mut args = Map::new();
         for (name, value) in object {
             if name == "action" {
@@ -254,7 +290,7 @@ impl Field {
     /// Folds another action's schema for the same field name into the carried one (M26 ruling 1').
     fn absorb(
         &mut self,
-        tool: ToolName,
+        tool: &str,
         name: &str,
         action: &str,
         incoming: &Value,
@@ -267,8 +303,7 @@ impl Field {
             }
             None => {
                 return Err(ProfileError::new(format!(
-                    "{}: field `{name}` has incompatible schemas in actions `{}` and `{action}`",
-                    tool.as_str(),
+                    "{tool}: field `{name}` has incompatible schemas in actions `{}` and `{action}`",
                     self.owner
                 )));
             }
@@ -279,7 +314,7 @@ impl Field {
 
 /// Union of every action's non-discriminator fields, reconciled per ruling 1'; the first conflict aborts.
 fn merge_fields(
-    tool: ToolName,
+    tool: &str,
     actions: &[ActionSchema],
 ) -> Result<BTreeMap<String, Field>, ProfileError> {
     let mut merged: BTreeMap<String, Field> = BTreeMap::new();
@@ -382,7 +417,7 @@ fn build_profiles() -> Result<BTreeMap<ToolName, ToolProfile>, ProfileError> {
     for op in catalog.operations().values() {
         let tool = op.tool_name().map_err(|_| unresolved(op))?;
         let (index, branch) = op.input_branch().map_err(|_| unresolved(op))?;
-        let schema = ActionSchema::new(tool, &op.action, &branch)?;
+        let schema = ActionSchema::new(tool.as_str(), &op.action, &branch)?;
         by_tool.entry(tool).or_default().push((index, schema));
     }
     Ok(by_tool
@@ -399,6 +434,37 @@ fn unresolved(op: &Operation) -> ProfileError {
     ProfileError::new(format!("{}: input schema does not resolve", op.op))
 }
 
+fn launch_tool_profile(tool: LaunchToolName) -> Result<&'static ToolProfile, ProfileError> {
+    LAUNCH_PROFILES
+        .get_or_init(build_launch_profiles)
+        .as_ref()
+        .map_err(ProfileError::clone)?
+        .get(&tool)
+        .ok_or_else(|| ProfileError::new(format!("{}: no registry action", tool.as_str())))
+}
+
+fn build_launch_profiles() -> Result<BTreeMap<LaunchToolName, ToolProfile>, ProfileError> {
+    let catalog = LaunchCatalog::load()
+        .map_err(|_| ProfileError::new("launch catalog does not load".to_owned()))?;
+    let mut by_tool: BTreeMap<LaunchToolName, Vec<ActionSchema>> = BTreeMap::new();
+    for op in catalog.operations() {
+        let branch = op
+            .input_branch()
+            .map_err(|_| ProfileError::new(format!("{}: input schema does not resolve", op.key)))?;
+        let schema = ActionSchema::new(op.tool.as_str(), op.action, &branch)?;
+        by_tool.entry(op.tool).or_default().push(schema);
+    }
+    if by_tool.len() != LAUNCH_TOOL_SET.len() {
+        return Err(ProfileError::new(
+            "launch catalog does not cover 13 tools".to_owned(),
+        ));
+    }
+    Ok(by_tool
+        .into_iter()
+        .map(|(tool, actions)| (tool, ToolProfile { actions }))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,7 +472,7 @@ mod tests {
     fn action(name: &str, properties: &Value) -> ActionSchema {
         let branch =
             json!({ "properties": properties, "required": [], "additionalProperties": false });
-        ActionSchema::new(ToolName::Memory, name, &branch).unwrap()
+        ActionSchema::new("memory", name, &branch).unwrap()
     }
 
     fn lookup_arguments() -> Value {
@@ -481,7 +547,7 @@ mod tests {
             "b",
             &json!({ "x": { "type": "string", "description": "second" } }),
         );
-        let merged = merge_fields(ToolName::Memory, &[a, b]).unwrap();
+        let merged = merge_fields("memory", &[a, b]).unwrap();
         assert_eq!(merged["x"].schema["description"], "first");
     }
 
@@ -491,7 +557,7 @@ mod tests {
         let strict = json!({ "x": { "type": "array", "minItems": 1 } });
         for (first, second) in [(&loose, &strict), (&strict, &loose)] {
             let actions = [action("a", first), action("b", second)];
-            let merged = merge_fields(ToolName::Memory, &actions).unwrap();
+            let merged = merge_fields("memory", &actions).unwrap();
             assert_eq!(merged["x"].schema, json!({ "type": "array" }));
         }
     }
@@ -500,7 +566,7 @@ mod tests {
     fn incompatible_field_schemas_fail_closed_naming_tool_field_and_both_actions() {
         let a = action("a", &json!({ "x": { "type": "string" } }));
         let b = action("b", &json!({ "x": { "type": "integer" } }));
-        let error = merge_fields(ToolName::Memory, &[a, b]).err().unwrap();
+        let error = merge_fields("memory", &[a, b]).err().unwrap();
         for needle in ["memory", "`x`", "`a`", "`b`"] {
             assert!(error.reason().contains(needle), "{error:?}");
         }
@@ -512,6 +578,177 @@ mod tests {
         let nested = |kind: &str| json!({ "x": { "type": "object", "properties": { "title": { "type": kind } } } });
         let a = action("a", &nested("string"));
         let b = action("b", &nested("integer"));
-        assert!(merge_fields(ToolName::Memory, &[a, b]).is_err());
+        assert!(merge_fields("memory", &[a, b]).is_err());
+    }
+
+    #[test]
+    fn every_launch_tool_builds_a_flat_profile_without_root_combinators() {
+        for tool in LAUNCH_TOOL_SET {
+            let profile = flat_launch_profile(tool).unwrap();
+            assert_eq!(profile["type"], "object");
+            assert!(profile.get("oneOf").is_none(), "{}", tool.as_str());
+            assert!(profile.get("anyOf").is_none(), "{}", tool.as_str());
+            assert_eq!(profile["additionalProperties"], false);
+            assert_eq!(profile["required"], json!(["action"]));
+            let names: Vec<_> = profile["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted);
+        }
+        let coordinate = flat_launch_profile(LaunchToolName::Coordinate).unwrap();
+        assert_eq!(
+            coordinate["properties"]["action"]["enum"],
+            json!([
+                "task_submit",
+                "task_claim",
+                "task_heartbeat",
+                "task_complete",
+                "task_fail",
+                "handoff",
+                "record_acceptance"
+            ])
+        );
+    }
+
+    #[test]
+    fn launch_validate_accepts_handoff_and_record_acceptance_and_rejects_leakage() {
+        let uuid = "018f0000-0000-7000-8000-000000000001";
+        let uuid_b = "018f0000-0000-7000-8000-000000000002";
+        let uuid_c = "018f0000-0000-7000-8000-000000000003";
+        let uuid_d = "018f0000-0000-7000-8000-000000000004";
+        let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let handoff = json!({
+            "action": "handoff",
+            "task_id": uuid,
+            "project_id": uuid_b,
+            "task_run_id": uuid_c,
+            "fencing_token": 1,
+            "idempotency_key": "handoff-1",
+            "summary": "seal the run",
+            "remaining_items": [{"id": "item-1"}],
+            "original_receipts": [{"receipt": "r1"}],
+            "artifact_pointers": [{"artifact_id": uuid_d}],
+            "facet": {
+                "facet_kind": "continuity",
+                "body": {"note": "sealed"},
+                "memories": [{"memory_id": uuid_b, "content_sha256": sha}],
+                "evidence": [{"evidence_id": uuid_c, "payload_sha256": sha}],
+                "removals": ["slot-a"],
+                "list_merge_attempts": 1
+            }
+        });
+        assert_eq!(
+            validate_launch(LaunchToolName::Coordinate, &handoff)
+                .unwrap()
+                .action,
+            "handoff"
+        );
+        let acceptance = json!({
+            "action": "record_acceptance",
+            "task_id": uuid,
+            "candidate_id": uuid_b,
+            "task_run_id": uuid_c,
+            "gate_kind": "STRUCTURE",
+            "evidence_id": uuid_d,
+            "receipt_head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "receipt_environment": "ci",
+            "receipt_attempt": 1,
+            "criterion_id": "structure.schema",
+            "criterion_version": "1"
+        });
+        assert_eq!(
+            validate_launch(LaunchToolName::Coordinate, &acceptance)
+                .unwrap()
+                .action,
+            "record_acceptance"
+        );
+        let mut leaked = json!({"action":"get","memory_id": uuid, "pattern": "secret"});
+        assert_eq!(
+            validate_launch(LaunchToolName::Memory, &leaked)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidInput
+        );
+        leaked = json!({"action":"status","session_id": uuid, "artifact_id": uuid});
+        assert_eq!(
+            validate_launch(LaunchToolName::Artifact, &leaked)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidInput
+        );
+        let mut waived = acceptance.clone();
+        waived["result"] = json!("WAIVED");
+        assert_eq!(
+            validate_launch(LaunchToolName::Coordinate, &waived)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidInput
+        );
+        let mut spoof = acceptance;
+        spoof["verifier"] = json!("CI");
+        assert_eq!(
+            validate_launch(LaunchToolName::Coordinate, &spoof)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidInput
+        );
+        let unknown = json!({"action":"assemble","not_a_field": true});
+        assert_eq!(
+            validate_launch(LaunchToolName::Context, &unknown)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn launch_incompatible_field_merge_fails_closed() {
+        let a = ActionSchema::new(
+            "coordinate",
+            "a",
+            &json!({ "properties": { "x": { "type": "string" } }, "required": [], "additionalProperties": false }),
+        )
+        .unwrap();
+        let b = ActionSchema::new(
+            "coordinate",
+            "b",
+            &json!({ "properties": { "x": { "type": "integer" } }, "required": [], "additionalProperties": false }),
+        )
+        .unwrap();
+        let error = merge_fields("coordinate", &[a, b]).err().unwrap();
+        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert!(error.reason().contains("coordinate"));
+    }
+
+    #[test]
+    fn locked_v2_flat_profile_and_validate_stay_unchanged_for_artifact_status() {
+        let profile = flat_profile(ToolName::Artifact).unwrap();
+        assert!(profile["properties"].get("artifact_id").is_some());
+        assert!(profile["properties"].get("session_id").is_none());
+        let uuid = "018f0000-0000-7000-8000-000000000001";
+        assert!(
+            validate(
+                ToolName::Artifact,
+                &json!({"action":"status","artifact_id":uuid})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate(
+                ToolName::Artifact,
+                &json!({"action":"status","session_id":uuid})
+            )
+            .is_err()
+        );
     }
 }

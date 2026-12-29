@@ -151,6 +151,99 @@ impl ToolName {
     }
 }
 
+/// Catalog identity is independent of the MCP protocol revision (ADR-0143 §1 / §5).
+/// Native `2026-07-28` and Legacy `2025-06-18` share one business inventory per catalog version.
+/// Default exposure stays locked v2 until K4/K5 and L3 Owner sign-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CatalogVersion {
+    V2,
+    LaunchCandidate,
+}
+
+impl CatalogVersion {
+    /// Canonical wire identifier. `launch-candidate-2026-12` is the ADR-0143 launch-candidate tag.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V2 => "v2",
+            Self::LaunchCandidate => "launch-candidate-2026-12",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "v2" => Some(Self::V2),
+            "launch-candidate-2026-12" => Some(Self::LaunchCandidate),
+            _ => None,
+        }
+    }
+}
+
+/// MCP protocol revisions that publish a catalog. Both revisions share one business inventory.
+pub const MCP_NATIVE_PROTOCOL: &str = "2026-07-28";
+pub const MCP_LEGACY_PROTOCOL: &str = "2025-06-18";
+
+/// ADR-0143 launch-candidate tools in deterministic declaration order. Canvas, `code`, and lock
+/// tools stay excluded.
+pub const LAUNCH_TOOL_SET: [LaunchToolName; 13] = [
+    LaunchToolName::Context,
+    LaunchToolName::Continuity,
+    LaunchToolName::ContinuityPublish,
+    LaunchToolName::Remember,
+    LaunchToolName::IngestStatus,
+    LaunchToolName::Recall,
+    LaunchToolName::Memory,
+    LaunchToolName::ExperienceLookup,
+    LaunchToolName::MemoryManage,
+    LaunchToolName::MemoryForget,
+    LaunchToolName::Artifact,
+    LaunchToolName::ArtifactUpload,
+    LaunchToolName::Coordinate,
+];
+
+/// Closed launch-candidate tool identities (ADR-0143 §1). Distinct from locked v2 [`ToolName`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LaunchToolName {
+    Context,
+    Continuity,
+    ContinuityPublish,
+    Remember,
+    IngestStatus,
+    Recall,
+    Memory,
+    ExperienceLookup,
+    MemoryManage,
+    MemoryForget,
+    Artifact,
+    ArtifactUpload,
+    Coordinate,
+}
+
+impl LaunchToolName {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Context => "context",
+            Self::Continuity => "continuity",
+            Self::ContinuityPublish => "continuity_publish",
+            Self::Remember => "remember",
+            Self::IngestStatus => "ingest_status",
+            Self::Recall => "recall",
+            Self::Memory => "memory",
+            Self::ExperienceLookup => "experience_lookup",
+            Self::MemoryManage => "memory_manage",
+            Self::MemoryForget => "memory_forget",
+            Self::Artifact => "artifact",
+            Self::ArtifactUpload => "artifact_upload",
+            Self::Coordinate => "coordinate",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        LAUNCH_TOOL_SET
+            .into_iter()
+            .find(|tool| tool.as_str() == value)
+    }
+}
+
 /// A trusted registry item.  It is intentionally SDK-neutral; this module
 /// converts it to rmcp's wire `Tool` only at the transport boundary.
 #[derive(Clone, Debug, PartialEq)]
