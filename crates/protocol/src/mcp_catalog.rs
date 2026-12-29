@@ -1,5 +1,5 @@
 //! `protocol::mcp_catalog` — Canonical MCP tool schema and operation registry (§33.1 / §33.10).
-//! Depends-on: crates=[humaux-domain, jsonschema, serde, serde_json]; services=[];
+//! Depends-on: crates=[humaux-domain, jsonschema, serde, serde_json, sha2]; services=[];
 //!   env=[]; modules=[domain::confirm, domain::error, protocol::mcp, protocol::mcp_profile]
 //! Called-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, protocol::mcp, protocol::mcp_profile, protocol::page, tests, xtask::architecture_check]
 //! Invariants: [registry.scope == branch.required_scope; roles equal scope presets (§33); the registry holds exactly the `DestructiveOp`s whose `wire()` is `Mcp`, destructive effect (G-M26-1); every operation's budget_bytes is non-zero and at most the manifest's budget_cap_bytes, which `budget_cap_bytes()` hands to protocol::page]
@@ -20,8 +20,12 @@ use humaux_domain::{
 use jsonschema::Validator;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
-use crate::mcp::{McpToolSchema, TOOL_SET, ToolName, TrustedMcpCatalog};
+use crate::mcp::{
+    CatalogVersion, LAUNCH_TOOL_SET, LaunchToolName, MCP_LEGACY_PROTOCOL, MCP_NATIVE_PROTOCOL,
+    McpToolSchema, TOOL_SET, ToolName, TrustedMcpCatalog,
+};
 
 const MANIFEST: &str = include_str!("../../../contracts/mcp/manifest.json");
 const OUTPUT_SCHEMA: &str = include_str!("../../../contracts/mcp/output.schema.json");
@@ -66,6 +70,16 @@ impl Scope {
             Self::MemoryWrite | Self::ArtifactManage | Self::CodeManage => {
                 &[Role::Agent, Role::Coordinator, Role::Verifier]
             }
+        }
+    }
+
+    fn wire_label(self) -> &'static str {
+        match self {
+            Self::ContextRead => "context:read",
+            Self::MemoryWrite => "memory:write",
+            Self::ArtifactManage => "artifact:manage",
+            Self::CodeManage => "code:manage",
+            Self::CoordinationManage => "coordination:manage",
         }
     }
 }
@@ -497,6 +511,22 @@ fn schema_source(name: &str) -> Option<&'static str> {
         "experience_lookup.output.schema.json" => Some(include_str!(
             "../../../contracts/mcp/experience_lookup.output.schema.json"
         )),
+        "output.schema.json" => Some(OUTPUT_SCHEMA),
+        "launch-candidate/artifact-status.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/launch-candidate/artifact-status.schema.json"
+        )),
+        "launch-candidate/coordinate-handoff.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/launch-candidate/coordinate-handoff.schema.json"
+        )),
+        "launch-candidate/coordinate-handoff.output.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/launch-candidate/coordinate-handoff.output.schema.json"
+        )),
+        "launch-candidate/coordinate-record-acceptance.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/launch-candidate/coordinate-record-acceptance.schema.json"
+        )),
+        "launch-candidate/coordinate-record-acceptance.output.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/launch-candidate/coordinate-record-acceptance.output.schema.json"
+        )),
         _ => None,
     }
 }
@@ -645,6 +675,754 @@ fn resolve_canonical_envelope(value: &mut Value) -> Result<(), ErrorCode> {
         _ => {}
     }
     Ok(())
+}
+
+/// One ADR-0143 launch operation. `key` is the launch `tool.action`; `v2_operation_key` is the
+/// locked v2 identity, or `None` for `coordinate.record_acceptance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchOperation {
+    pub key: &'static str,
+    pub tool: LaunchToolName,
+    pub action: &'static str,
+    pub v2_operation_key: Option<&'static str>,
+    pub required_scope: &'static str,
+    pub feature_key: &'static str,
+    pub meter_kind: MeterKind,
+    pub effect: Effect,
+    pub confirmation: Option<&'static str>,
+    pub input_schema: &'static str,
+    pub output_schema: &'static str,
+}
+
+impl LaunchOperation {
+    /// Resolves the launch input document or `#/oneOf/N` branch.
+    pub fn input_branch(&self) -> Result<Value, ErrorCode> {
+        resolve_schema_ref(self.input_schema)
+    }
+}
+
+/// Schema-validated launch operation. Callers cannot construct it from unchecked metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchOperationDescriptor {
+    tool: LaunchToolName,
+    operation_key: String,
+    v2_operation_key: Option<String>,
+    required_scope: String,
+    feature_key: String,
+    meter_kind: MeterKind,
+    confirmation: Option<String>,
+}
+
+impl LaunchOperationDescriptor {
+    pub const fn tool(&self) -> LaunchToolName {
+        self.tool
+    }
+
+    pub fn operation_key(&self) -> &str {
+        &self.operation_key
+    }
+
+    pub fn v2_operation_key(&self) -> Option<&str> {
+        self.v2_operation_key.as_deref()
+    }
+
+    pub fn required_scope(&self) -> &str {
+        &self.required_scope
+    }
+
+    pub fn feature_key(&self) -> &str {
+        &self.feature_key
+    }
+
+    pub const fn meter_kind(&self) -> MeterKind {
+        self.meter_kind
+    }
+
+    pub fn confirmation(&self) -> Option<&str> {
+        self.confirmation.as_deref()
+    }
+}
+
+struct LaunchCompiledOp {
+    spec: LaunchOperation,
+    input_validator: Validator,
+    output_validator: Validator,
+}
+
+/// Compile-time embedded ADR-0143 launch-candidate catalog. Independent of locked v2
+/// [`CanonicalCatalog`]; Gateway default exposure stays v2 until K4/K5.
+pub struct LaunchCatalog {
+    operations: Vec<LaunchCompiledOp>,
+}
+
+/// Closed 13-tool launch registry derived from [`LaunchCatalog`]. Not published by Gateway yet.
+#[derive(Clone, Debug)]
+pub struct TrustedLaunchCatalog {
+    tools: BTreeMap<LaunchToolName, Value>,
+}
+
+const LAUNCH_FEATURE_KEY: &str = FEATURE_KEY;
+const LAUNCH_EXCLUDED: [&str; 6] = [
+    "coordinate_board",
+    "code",
+    "canvas_get",
+    "canvas_update",
+    "lock_acquire",
+    "lock_release",
+];
+
+macro_rules! launch_op {
+    (
+        $key:literal, $tool:expr, $action:literal, $v2:expr, $scope:literal, $meter:expr, $effect:expr,
+        $confirmation:expr, $input:literal, $output:literal $(,)?
+    ) => {
+        LaunchOperation {
+            key: $key,
+            tool: $tool,
+            action: $action,
+            v2_operation_key: $v2,
+            required_scope: $scope,
+            feature_key: LAUNCH_FEATURE_KEY,
+            meter_kind: $meter,
+            effect: $effect,
+            confirmation: $confirmation,
+            input_schema: $input,
+            output_schema: $output,
+        }
+    };
+}
+
+const LAUNCH_OPS: [LaunchOperation; 26] = [
+    launch_op!(
+        "context.assemble",
+        LaunchToolName::Context,
+        "assemble",
+        Some("context.assemble"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "context.schema.json#/oneOf/0",
+        "context.output.schema.json",
+    ),
+    launch_op!(
+        "continuity.get",
+        LaunchToolName::Continuity,
+        "get",
+        Some("continuity.get"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "continuity.schema.json#/oneOf/0",
+        "continuity.output.schema.json",
+    ),
+    launch_op!(
+        "continuity_publish.publish",
+        LaunchToolName::ContinuityPublish,
+        "publish",
+        Some("continuity.publish"),
+        "memory:write",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "continuity.schema.json#/oneOf/1",
+        "continuity.output.schema.json",
+    ),
+    launch_op!(
+        "remember.put",
+        LaunchToolName::Remember,
+        "put",
+        Some("remember.put"),
+        "memory:write",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "remember.schema.json#/oneOf/0",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "remember.begin_batch",
+        LaunchToolName::Remember,
+        "begin_batch",
+        Some("remember.begin_batch"),
+        "memory:write",
+        MeterKind::BatchReservation,
+        Effect::Write,
+        None,
+        "remember.schema.json#/oneOf/2",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "remember.put_batch",
+        LaunchToolName::Remember,
+        "put_batch",
+        Some("remember.put_batch"),
+        "memory:write",
+        MeterKind::BatchConsumption,
+        Effect::Write,
+        None,
+        "remember.schema.json#/oneOf/1",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "ingest_status.batch_status",
+        LaunchToolName::IngestStatus,
+        "batch_status",
+        Some("remember.batch_status"),
+        "memory:write",
+        MeterKind::Zero,
+        Effect::Read,
+        None,
+        "remember.schema.json#/oneOf/3",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "recall.search",
+        LaunchToolName::Recall,
+        "search",
+        Some("recall.search"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "recall.schema.json#/oneOf/0",
+        "recall.output.schema.json",
+    ),
+    launch_op!(
+        "memory.get",
+        LaunchToolName::Memory,
+        "get",
+        Some("memory.get"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "memory.schema.json#/oneOf/0",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "memory.enumerate",
+        LaunchToolName::Memory,
+        "enumerate",
+        Some("memory.enumerate"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "memory.schema.json#/oneOf/1",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "memory.grep",
+        LaunchToolName::Memory,
+        "grep",
+        Some("memory.grep"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "memory.schema.json#/oneOf/17",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "experience_lookup.lookup",
+        LaunchToolName::ExperienceLookup,
+        "lookup",
+        Some("experience_lookup.lookup"),
+        "context:read",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "experience_lookup.schema.json",
+        "experience_lookup.output.schema.json",
+    ),
+    launch_op!(
+        "memory_manage.correct",
+        LaunchToolName::MemoryManage,
+        "correct",
+        Some("memory.correct"),
+        "memory:write",
+        MeterKind::Ordinary,
+        Effect::Destructive,
+        Some("memory.correct"),
+        "memory.schema.json#/oneOf/2",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "memory_manage.supersede",
+        LaunchToolName::MemoryManage,
+        "supersede",
+        Some("memory.supersede"),
+        "memory:write",
+        MeterKind::Ordinary,
+        Effect::Destructive,
+        Some("memory.supersede"),
+        "memory.schema.json#/oneOf/3",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "memory_forget.forget",
+        LaunchToolName::MemoryForget,
+        "forget",
+        Some("memory.forget"),
+        "memory:write",
+        MeterKind::Ordinary,
+        Effect::Destructive,
+        Some("memory.forget"),
+        "memory.schema.json#/oneOf/18",
+        "memory.output.schema.json",
+    ),
+    launch_op!(
+        "artifact.status",
+        LaunchToolName::Artifact,
+        "status",
+        Some("artifact.status"),
+        "artifact:manage",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "launch-candidate/artifact-status.schema.json",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "artifact.get",
+        LaunchToolName::Artifact,
+        "get",
+        Some("artifact.get"),
+        "artifact:manage",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "artifact.schema.json#/oneOf/2",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "artifact.search",
+        LaunchToolName::Artifact,
+        "search",
+        Some("artifact.search"),
+        "artifact:manage",
+        MeterKind::Ordinary,
+        Effect::Read,
+        None,
+        "artifact.schema.json#/oneOf/4",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "artifact_upload.create_upload",
+        LaunchToolName::ArtifactUpload,
+        "create_upload",
+        Some("artifact.create_upload"),
+        "artifact:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "artifact.schema.json#/oneOf/0",
+        "output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.task_submit",
+        LaunchToolName::Coordinate,
+        "task_submit",
+        Some("coordinate.task_submit"),
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "coordinate.schema.json#/oneOf/0",
+        "coordinate.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.task_claim",
+        LaunchToolName::Coordinate,
+        "task_claim",
+        Some("coordinate.task_claim"),
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "coordinate.schema.json#/oneOf/1",
+        "coordinate.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.task_heartbeat",
+        LaunchToolName::Coordinate,
+        "task_heartbeat",
+        Some("coordinate.task_heartbeat"),
+        "coordination:manage",
+        MeterKind::Zero,
+        Effect::Write,
+        None,
+        "coordinate.schema.json#/oneOf/2",
+        "coordinate.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.task_complete",
+        LaunchToolName::Coordinate,
+        "task_complete",
+        Some("coordinate.task_complete"),
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "coordinate.schema.json#/oneOf/3",
+        "coordinate.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.task_fail",
+        LaunchToolName::Coordinate,
+        "task_fail",
+        Some("coordinate.task_fail"),
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "coordinate.schema.json#/oneOf/4",
+        "coordinate.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.handoff",
+        LaunchToolName::Coordinate,
+        "handoff",
+        Some("coordinate.handoff"),
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "launch-candidate/coordinate-handoff.schema.json",
+        "launch-candidate/coordinate-handoff.output.schema.json",
+    ),
+    launch_op!(
+        "coordinate.record_acceptance",
+        LaunchToolName::Coordinate,
+        "record_acceptance",
+        None,
+        "coordination:manage",
+        MeterKind::Ordinary,
+        Effect::Write,
+        None,
+        "launch-candidate/coordinate-record-acceptance.schema.json",
+        "launch-candidate/coordinate-record-acceptance.output.schema.json",
+    ),
+];
+
+impl LaunchCatalog {
+    /// Loads the closed launch-candidate catalog from compile-time embedded schemas.
+    pub fn load() -> Result<Self, ErrorCode> {
+        Self::from_ops(&LAUNCH_OPS)
+    }
+
+    /// Native and Legacy MCP revisions share this catalog; unknown revisions fail closed.
+    pub fn load_for_protocol(protocol: &str) -> Result<Self, ErrorCode> {
+        if protocol != MCP_NATIVE_PROTOCOL && protocol != MCP_LEGACY_PROTOCOL {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Self::load()
+    }
+
+    pub const fn version(&self) -> CatalogVersion {
+        CatalogVersion::LaunchCandidate
+    }
+
+    pub fn operations(&self) -> impl Iterator<Item = &LaunchOperation> {
+        self.operations.iter().map(|operation| &operation.spec)
+    }
+
+    pub fn tools(&self) -> [LaunchToolName; 13] {
+        LAUNCH_TOOL_SET
+    }
+
+    /// Stable lowercase SHA-256 of the canonical launch inventory.
+    pub fn catalog_fingerprint(&self) -> String {
+        let mut inventory = Vec::new();
+        inventory.push(self.version().as_str().to_owned());
+        for tool in LAUNCH_TOOL_SET {
+            inventory.push(tool.as_str().to_owned());
+        }
+        for operation in self.operations() {
+            inventory.push(launch_fingerprint_row(operation));
+        }
+        hex_digest(&Sha256::digest(inventory.join("\n").as_bytes()))
+    }
+
+    /// Validates wire arguments against exactly one launch operation of `tool`.
+    pub fn validate(
+        &self,
+        tool: LaunchToolName,
+        arguments: &Value,
+    ) -> Result<LaunchOperationDescriptor, ErrorCode> {
+        let mut matches = self.operations.iter().filter(|operation| {
+            operation.spec.tool == tool && operation.input_validator.is_valid(arguments)
+        });
+        let operation = matches.next().ok_or(ErrorCode::InvalidInput)?;
+        if matches.next().is_some() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(descriptor_from(&operation.spec))
+    }
+
+    /// Checks successful output against the operation's advertised output schema.
+    pub fn validate_output(&self, operation_key: &str, output: &Value) -> Result<(), ErrorCode> {
+        let operation = self
+            .operations
+            .iter()
+            .find(|operation| operation.spec.key == operation_key)
+            .ok_or(ErrorCode::Internal)?;
+        operation
+            .output_validator
+            .validate(output)
+            .map_err(|_| ErrorCode::Internal)
+    }
+
+    pub fn trusted_catalog(&self) -> Result<TrustedLaunchCatalog, ErrorCode> {
+        let mut tools = BTreeMap::new();
+        for tool in LAUNCH_TOOL_SET {
+            let profile =
+                crate::mcp_profile::flat_launch_profile(tool).map_err(|error| error.code())?;
+            if tools.insert(tool, profile).is_some() {
+                return Err(ErrorCode::InvalidInput);
+            }
+        }
+        if tools.len() != LAUNCH_TOOL_SET.len() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(TrustedLaunchCatalog { tools })
+    }
+
+    fn from_ops(ops: &[LaunchOperation]) -> Result<Self, ErrorCode> {
+        reject_launch_inventory(ops)?;
+        let v2 = CanonicalCatalog::load()?;
+        let mut compiled = Vec::with_capacity(ops.len());
+        for spec in ops {
+            compiled.push(compile_launch_op(spec, &v2)?);
+        }
+        Ok(Self {
+            operations: compiled,
+        })
+    }
+}
+
+impl TrustedLaunchCatalog {
+    pub fn tool_profile(&self, tool: LaunchToolName) -> Option<&Value> {
+        self.tools.get(&tool)
+    }
+
+    pub fn len(&self) -> usize {
+        self.tools.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+}
+
+fn descriptor_from(spec: &LaunchOperation) -> LaunchOperationDescriptor {
+    LaunchOperationDescriptor {
+        tool: spec.tool,
+        operation_key: spec.key.to_owned(),
+        v2_operation_key: spec.v2_operation_key.map(str::to_owned),
+        required_scope: spec.required_scope.to_owned(),
+        feature_key: spec.feature_key.to_owned(),
+        meter_kind: spec.meter_kind,
+        confirmation: spec.confirmation.map(str::to_owned),
+    }
+}
+
+fn launch_fingerprint_row(operation: &LaunchOperation) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
+        operation.key,
+        operation.tool.as_str(),
+        operation.action,
+        operation.v2_operation_key.unwrap_or(""),
+        operation.required_scope,
+        operation.feature_key,
+        operation.meter_kind,
+        operation.effect,
+        operation.confirmation.unwrap_or(""),
+        operation.input_schema,
+        operation.output_schema
+    )
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn reject_launch_inventory(ops: &[LaunchOperation]) -> Result<(), ErrorCode> {
+    if ops.len() != 26 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let mut keys = BTreeSet::new();
+    let mut tools = BTreeSet::new();
+    for spec in ops {
+        reject_launch_identity(spec)?;
+        if !keys.insert(spec.key) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        tools.insert(spec.tool);
+    }
+    if tools.len() != 13 || LAUNCH_TOOL_SET.iter().any(|tool| !tools.contains(tool)) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(())
+}
+
+fn reject_launch_identity(spec: &LaunchOperation) -> Result<(), ErrorCode> {
+    let expected = format!("{}.{}", spec.tool.as_str(), spec.action);
+    if spec.key != expected {
+        return Err(ErrorCode::InvalidInput);
+    }
+    if LAUNCH_EXCLUDED
+        .iter()
+        .any(|name| spec.tool.as_str() == *name || spec.action == *name || spec.key.contains(name))
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    reject_launch_confirmation(spec)
+}
+
+fn reject_launch_confirmation(spec: &LaunchOperation) -> Result<(), ErrorCode> {
+    match (spec.effect, spec.confirmation, spec.v2_operation_key) {
+        (Effect::Destructive, Some(token), Some(v2)) => {
+            let parsed = DestructiveOp::parse_operation_key(v2).ok_or(ErrorCode::InvalidInput)?;
+            if token != parsed.operation_key() || parsed.wire() != ConfirmWire::Mcp || token != v2 {
+                return Err(ErrorCode::InvalidInput);
+            }
+            Ok(())
+        }
+        (Effect::Destructive, _, _) => Err(ErrorCode::InvalidInput),
+        (_, None, _) => Ok(()),
+        (_, Some(_), _) => Err(ErrorCode::InvalidInput),
+    }
+}
+
+fn compile_launch_op(
+    spec: &LaunchOperation,
+    v2: &CanonicalCatalog,
+) -> Result<LaunchCompiledOp, ErrorCode> {
+    let input = spec.input_branch()?;
+    reject_external_references(&input)?;
+    match_launch_metadata(spec, &input, v2)?;
+    let mut output = resolve_schema_ref(spec.output_schema)?;
+    resolve_canonical_envelope(&mut output)?;
+    reject_external_references(&output)?;
+    Ok(LaunchCompiledOp {
+        spec: *spec,
+        input_validator: validator_for(&input)?,
+        output_validator: validator_for(&output)?,
+    })
+}
+
+fn match_launch_metadata(
+    spec: &LaunchOperation,
+    input: &Value,
+    v2: &CanonicalCatalog,
+) -> Result<(), ErrorCode> {
+    let expected_key = spec.v2_operation_key.unwrap_or(spec.key);
+    if let Some(metadata) = schema_operation_metadata(input)? {
+        if metadata.operation_key != expected_key
+            || metadata.required_scope != spec.required_scope
+            || metadata.feature_key != spec.feature_key
+            || MeterKind::parse(&metadata.meter_kind)? != spec.meter_kind
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+    } else if spec.v2_operation_key.is_none() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    match spec.v2_operation_key {
+        Some(v2_key) => match_v2_operation(spec, v2, v2_key),
+        None if spec.key == "coordinate.record_acceptance" => Ok(()),
+        None => Err(ErrorCode::InvalidInput),
+    }
+}
+
+fn match_v2_operation(
+    spec: &LaunchOperation,
+    v2: &CanonicalCatalog,
+    v2_key: &str,
+) -> Result<(), ErrorCode> {
+    let operation = v2.operations().get(v2_key).ok_or(ErrorCode::InvalidInput)?;
+    if operation.scope.wire_label() != spec.required_scope {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let metadata = v2_operation_metadata(v2_key)?;
+    if metadata.required_scope != spec.required_scope
+        || metadata.feature_key != spec.feature_key
+        || MeterKind::parse(&metadata.meter_kind)? != spec.meter_kind
+        || metadata.operation_key != v2_key
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(())
+}
+
+fn schema_operation_metadata(input: &Value) -> Result<Option<OperationMetadata>, ErrorCode> {
+    match input.get("x-humaux-operation") {
+        None => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|_| ErrorCode::InvalidInput),
+    }
+}
+
+fn v2_operation_metadata(v2_key: &str) -> Result<OperationMetadata, ErrorCode> {
+    let manifest: Value = json_document(MANIFEST)?;
+    if let Some(metadata) = manifest_schema_operation(&manifest, v2_key)? {
+        return Ok(metadata);
+    }
+    let operation = manifest["operations"]
+        .as_array()
+        .and_then(|operations| operations.iter().find(|item| item["op"] == v2_key))
+        .ok_or(ErrorCode::InvalidInput)?;
+    let reference = operation["input_schema"]
+        .as_str()
+        .ok_or(ErrorCode::InvalidInput)?;
+    let branch = resolve_schema_ref(reference)?;
+    schema_operation_metadata(&branch)?.ok_or(ErrorCode::InvalidInput)
+}
+
+fn manifest_schema_operation(
+    manifest: &Value,
+    v2_key: &str,
+) -> Result<Option<OperationMetadata>, ErrorCode> {
+    let Some(tools) = manifest["tools"].as_array() else {
+        return Err(ErrorCode::InvalidInput);
+    };
+    for tool in tools {
+        let Some(metadata) = tool.get("schema_operation") else {
+            continue;
+        };
+        if metadata["operation_key"] == v2_key {
+            return serde_json::from_value(metadata.clone())
+                .map(Some)
+                .map_err(|_| ErrorCode::InvalidInput);
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_schema_ref(reference: &str) -> Result<Value, ErrorCode> {
+    let Some((file, pointer)) = reference.split_once('#') else {
+        return json_document(schema_source(reference).ok_or(ErrorCode::InvalidInput)?);
+    };
+    let document = json_document(schema_source(file).ok_or(ErrorCode::InvalidInput)?)?;
+    document
+        .pointer(pointer)
+        .cloned()
+        .ok_or(ErrorCode::InvalidInput)
+}
+
+#[cfg(test)]
+fn launch_catalog_from_ops(ops: &[LaunchOperation]) -> Result<LaunchCatalog, ErrorCode> {
+    LaunchCatalog::from_ops(ops)
+}
+
+#[cfg(test)]
+fn launch_ops_table() -> [LaunchOperation; 26] {
+    LAUNCH_OPS
 }
 
 #[cfg(test)]
@@ -1864,5 +2642,314 @@ mod tests {
             resolve_canonical_envelope(&mut ambiguous),
             Err(ErrorCode::InvalidInput)
         ));
+    }
+
+    const LAUNCH_UUID: &str = "018f0000-0000-7000-8000-000000000001";
+    const LAUNCH_UUID_B: &str = "018f0000-0000-7000-8000-000000000002";
+    const LAUNCH_UUID_C: &str = "018f0000-0000-7000-8000-000000000003";
+    const LAUNCH_UUID_D: &str = "018f0000-0000-7000-8000-000000000004";
+    const LAUNCH_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LAUNCH_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn launch_handoff_input() -> Value {
+        json!({
+            "action": "handoff",
+            "task_id": LAUNCH_UUID,
+            "project_id": LAUNCH_UUID_B,
+            "task_run_id": LAUNCH_UUID_C,
+            "fencing_token": 1,
+            "idempotency_key": "handoff-1",
+            "summary": "seal the run",
+            "remaining_items": [{"id": "item-1"}],
+            "original_receipts": [{"receipt": "r1"}],
+            "artifact_pointers": [{"artifact_id": LAUNCH_UUID_D}],
+            "facet": {
+                "facet_kind": "continuity",
+                "body": {"note": "sealed"},
+                "memories": [{"memory_id": LAUNCH_UUID_B, "content_sha256": LAUNCH_SHA}],
+                "evidence": [{"evidence_id": LAUNCH_UUID_C, "payload_sha256": LAUNCH_SHA}],
+                "removals": ["slot-a"],
+                "list_merge_attempts": 1
+            }
+        })
+    }
+
+    fn launch_acceptance_input() -> Value {
+        json!({
+            "action": "record_acceptance",
+            "task_id": LAUNCH_UUID,
+            "candidate_id": LAUNCH_UUID_B,
+            "task_run_id": LAUNCH_UUID_C,
+            "gate_kind": "STRUCTURE",
+            "evidence_id": LAUNCH_UUID_D,
+            "receipt_head_sha": LAUNCH_HEAD,
+            "receipt_environment": "ci",
+            "receipt_attempt": 1,
+            "criterion_id": "structure.schema",
+            "criterion_version": "1"
+        })
+    }
+
+    #[test]
+    fn launch_catalog_loads_thirteen_tools_and_twenty_six_operations() {
+        let catalog = LaunchCatalog::load().unwrap();
+        assert_eq!(catalog.version(), CatalogVersion::LaunchCandidate);
+        assert_eq!(catalog.version().as_str(), "launch-candidate-2026-12");
+        assert_eq!(catalog.tools(), LAUNCH_TOOL_SET);
+        assert_eq!(catalog.operations().count(), 26);
+        let keys: Vec<_> = catalog.operations().map(|op| op.key).collect();
+        assert_eq!(keys[0], "context.assemble");
+        assert_eq!(keys[25], "coordinate.record_acceptance");
+        assert!(catalog.trusted_catalog().unwrap().len() == 13);
+        for name in ["coordinate_board", "code", "canvas_get", "lock_release"] {
+            assert_eq!(LaunchToolName::parse(name), None);
+        }
+        assert_eq!(CatalogVersion::parse("v2"), Some(CatalogVersion::V2));
+        assert_eq!(
+            CatalogVersion::parse("launch-candidate-2026-12"),
+            Some(CatalogVersion::LaunchCandidate)
+        );
+    }
+
+    #[test]
+    fn launch_catalog_fingerprint_is_stable_across_loads() {
+        let first = LaunchCatalog::load().unwrap().catalog_fingerprint();
+        let second = LaunchCatalog::load().unwrap().catalog_fingerprint();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        assert!(
+            first
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+    }
+
+    #[test]
+    fn native_and_legacy_protocols_share_the_launch_inventory() {
+        let native = LaunchCatalog::load_for_protocol(MCP_NATIVE_PROTOCOL).unwrap();
+        let legacy = LaunchCatalog::load_for_protocol(MCP_LEGACY_PROTOCOL).unwrap();
+        assert_eq!(native.catalog_fingerprint(), legacy.catalog_fingerprint());
+        assert_eq!(native.operations().count(), 26);
+        assert_eq!(legacy.tools().len(), 13);
+        assert_eq!(
+            LaunchCatalog::load_for_protocol("1999-01-01").err(),
+            Some(ErrorCode::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn launch_artifact_status_accepts_session_id_while_v2_keeps_artifact_id() {
+        let launch = LaunchCatalog::load().unwrap();
+        let v2 = CanonicalCatalog::load().unwrap();
+        let session = json!({"action":"status","session_id":LAUNCH_UUID});
+        let published = json!({"action":"status","artifact_id":LAUNCH_UUID});
+        assert_eq!(
+            launch
+                .validate(LaunchToolName::Artifact, &session)
+                .unwrap()
+                .operation_key(),
+            "artifact.status"
+        );
+        assert_eq!(
+            launch.validate(LaunchToolName::Artifact, &published).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            v2.validate(ToolName::Artifact, &published)
+                .unwrap()
+                .operation_key(),
+            "artifact.status"
+        );
+        assert_eq!(
+            v2.validate(ToolName::Artifact, &session).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn launch_handoff_and_record_acceptance_validate_input_and_output() {
+        let catalog = LaunchCatalog::load().unwrap();
+        let handoff = catalog
+            .validate(LaunchToolName::Coordinate, &launch_handoff_input())
+            .unwrap();
+        assert_eq!(handoff.operation_key(), "coordinate.handoff");
+        assert_eq!(handoff.v2_operation_key(), Some("coordinate.handoff"));
+        catalog
+            .validate_output(
+                "coordinate.handoff",
+                &json!({
+                    "handoff_id": LAUNCH_UUID,
+                    "task_id": LAUNCH_UUID,
+                    "project_id": LAUNCH_UUID_B,
+                    "task_run_id": LAUNCH_UUID_C,
+                    "fencing_token": 1,
+                    "idempotency_key": "handoff-1",
+                    "intent_sha256": LAUNCH_SHA,
+                    "created_at": "2026-12-29T07:00:00Z"
+                }),
+            )
+            .unwrap();
+        let acceptance = catalog
+            .validate(LaunchToolName::Coordinate, &launch_acceptance_input())
+            .unwrap();
+        assert_eq!(acceptance.operation_key(), "coordinate.record_acceptance");
+        assert_eq!(acceptance.v2_operation_key(), None);
+        catalog
+            .validate_output(
+                "coordinate.record_acceptance",
+                &json!({
+                    "acceptance_id": LAUNCH_UUID,
+                    "task_id": LAUNCH_UUID,
+                    "candidate_id": LAUNCH_UUID_B,
+                    "gate_kind": "STRUCTURE",
+                    "verifier_kind": "AGENT_CHECK",
+                    "evidence_origin": "AuthenticatedAgent",
+                    "result": "PASS",
+                    "receipt_head_sha": LAUNCH_HEAD,
+                    "receipt_environment": "ci",
+                    "receipt_attempt": 1,
+                    "job_idempotency_key": "accept-1"
+                }),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn split_launch_tools_preserve_v2_operation_scope_meter_and_confirmation() {
+        let catalog = LaunchCatalog::load().unwrap();
+        let cases = [
+            (
+                LaunchToolName::ContinuityPublish,
+                json!({
+                    "project_id": LAUNCH_UUID,
+                    "facet_kind": "DECISIONS",
+                    "body": {"note": "keep"},
+                    "sources": {"memories": [{"memory_id": LAUNCH_UUID_B, "content_sha256": LAUNCH_SHA}], "evidence": []}
+                }),
+                "continuity_publish.publish",
+                Some("continuity.publish"),
+                "memory:write",
+                MeterKind::Ordinary,
+                None,
+            ),
+            (
+                LaunchToolName::IngestStatus,
+                json!({"operation":"batch_status","batch_id":LAUNCH_UUID}),
+                "ingest_status.batch_status",
+                Some("remember.batch_status"),
+                "memory:write",
+                MeterKind::Zero,
+                None,
+            ),
+            (
+                LaunchToolName::MemoryManage,
+                json!({"action":"correct","memory_id":LAUNCH_UUID,"text":"fix"}),
+                "memory_manage.correct",
+                Some("memory.correct"),
+                "memory:write",
+                MeterKind::Ordinary,
+                Some("memory.correct"),
+            ),
+            (
+                LaunchToolName::MemoryManage,
+                json!({"action":"supersede","memory_id":LAUNCH_UUID,"replacement_memory_id":LAUNCH_UUID_B}),
+                "memory_manage.supersede",
+                Some("memory.supersede"),
+                "memory:write",
+                MeterKind::Ordinary,
+                Some("memory.supersede"),
+            ),
+            (
+                LaunchToolName::MemoryForget,
+                json!({"action":"forget","memory_id":LAUNCH_UUID}),
+                "memory_forget.forget",
+                Some("memory.forget"),
+                "memory:write",
+                MeterKind::Ordinary,
+                Some("memory.forget"),
+            ),
+            (
+                LaunchToolName::ArtifactUpload,
+                json!({"action":"create_upload","filename":"a.txt","content_type":"text/plain","size_bytes":1}),
+                "artifact_upload.create_upload",
+                Some("artifact.create_upload"),
+                "artifact:manage",
+                MeterKind::Ordinary,
+                None,
+            ),
+        ];
+        for (tool, args, key, v2, scope, meter, confirmation) in cases {
+            let descriptor = catalog.validate(tool, &args).unwrap();
+            assert_eq!(descriptor.operation_key(), key);
+            assert_eq!(descriptor.v2_operation_key(), v2);
+            assert_eq!(descriptor.required_scope(), scope);
+            assert_eq!(descriptor.meter_kind(), meter);
+            assert_eq!(descriptor.confirmation(), confirmation);
+        }
+    }
+
+    #[test]
+    fn launch_catalog_red_controls_fail_closed() {
+        let mut duplicate = launch_ops_table();
+        duplicate[1] = duplicate[0];
+        assert_eq!(
+            launch_catalog_from_ops(&duplicate).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+
+        let mut missing_tool = launch_ops_table();
+        missing_tool[0].tool = LaunchToolName::Continuity;
+        missing_tool[0].key = "continuity.assemble";
+        missing_tool[0].action = "assemble";
+        assert_eq!(
+            launch_catalog_from_ops(&missing_tool).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+
+        let mut bad_ref = launch_ops_table();
+        bad_ref[0].input_schema = "missing.schema.json";
+        assert_eq!(
+            launch_catalog_from_ops(&bad_ref).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+
+        let mut excluded = launch_ops_table();
+        excluded[25].action = "lock_release";
+        excluded[25].key = "coordinate.lock_release";
+        excluded[25].v2_operation_key = Some("coordinate.lock_release");
+        excluded[25].input_schema = "coordinate.schema.json#/oneOf/10";
+        excluded[25].output_schema = "coordinate.output.schema.json";
+        assert_eq!(
+            launch_catalog_from_ops(&excluded).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+
+        let catalog = LaunchCatalog::load().unwrap();
+        for args in [
+            json!({"action":"status","session_id":LAUNCH_UUID,"extra":true}),
+            json!({"action":"record_acceptance","result":"WAIVED"}),
+            json!({"action":"lock_release","resource":"x"}),
+            json!({"action":"canvas_get"}),
+        ] {
+            assert_eq!(
+                catalog
+                    .validate(LaunchToolName::Coordinate, &args)
+                    .err()
+                    .or_else(|| { catalog.validate(LaunchToolName::Artifact, &args).err() }),
+                Some(ErrorCode::InvalidInput)
+            );
+        }
+        let mut waived = launch_acceptance_input();
+        waived["result"] = json!("WAIVED");
+        assert_eq!(
+            catalog.validate(LaunchToolName::Coordinate, &waived).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        let mut spoof = launch_acceptance_input();
+        spoof["verifier"] = json!("CI");
+        assert_eq!(
+            catalog.validate(LaunchToolName::Coordinate, &spoof).err(),
+            Some(ErrorCode::InvalidInput)
+        );
     }
 }
