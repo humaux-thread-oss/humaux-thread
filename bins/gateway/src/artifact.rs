@@ -1,8 +1,8 @@
 //! `gateway::artifact` — Converts admitted MCP/HTTP requests into document upload commands.
-//! Depends-on: crates=[axum, hex, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, uuid]; services=[]; env=[]; modules=[application::document_upload, domain::error, domain::identity, domain::ids, gateway::guard, protocol::error_map, protocol::mcp]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::document_upload, domain::error, domain::identity, domain::ids, gateway::guard, protocol::error_map, protocol::mcp]
 //! Called-by: [gateway::mcp_application]
-//! Invariants: [transfer routes forward the authenticated scope and never expose an original digest]
-//! Spec: ADR-0115 D-A/D-D/D-E/D-F; Baseline §28; §29
+//! Invariants: [transfer routes forward the authenticated scope and never expose an original digest; artifact.status narrows to one workspace before any session lookup and returns only state plus deadline_at]
+//! Spec: ADR-0115 D-A/D-D/D-E/D-F; ADR-0143; Baseline §28; §29
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use axum::{
 };
 use humaux_application::document_upload::{
     CHUNK_BYTES, CreateDocumentUpload, DocumentUploadMedia, DocumentUploadPort,
-    DocumentUploadReceipt,
+    DocumentUploadReceipt, DocumentUploadSessionStatus,
 };
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope, ids::WorkspaceId};
 use humaux_protocol::{error_map, mcp::McpHttpContext};
@@ -70,6 +70,42 @@ fn receipt_json(receipt: &DocumentUploadReceipt, state: &'static str) -> Result<
         "state": state,
         "deadline_at": receipt.deadline_at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)?,
     }))
+}
+
+/// ADR-0143: after membership and credential binding, `artifact.status` needs one workspace.
+/// A missing user, an empty set, several remaining workspaces with no choice, or a choice
+/// outside the allowed set is `Forbidden` here — before any session row is read.
+/// v2 keeps `artifact.status` declared-only, so this helper is the launch-prep gate until
+/// the new catalog is wired.
+#[allow(dead_code)] // ADR-0143: v2 artifact.status stays unwired; launch catalog uses this next
+pub(crate) fn narrow_status_scope(
+    scope: &AuthorizationScope,
+    requested_workspace: Option<WorkspaceId>,
+) -> Result<AuthorizationScope, ErrorCode> {
+    if scope.user_id().is_none() {
+        return Err(ErrorCode::Forbidden);
+    }
+    let narrowed = match requested_workspace {
+        Some(workspace) => scope.narrow(workspace)?,
+        None => scope.clone(),
+    };
+    match narrowed.allowed_workspace_ids().len() {
+        1 => Ok(narrowed),
+        _ => Err(ErrorCode::Forbidden),
+    }
+}
+
+/// Reads one upload session by the receipt `session_id`. The lookup runs only after
+/// [`narrow_status_scope`] has produced a singleton user scope.
+#[allow(dead_code)] // ADR-0143: v2 artifact.status stays unwired; launch catalog uses this next
+pub(crate) async fn status_session(
+    upload: &dyn DocumentUploadPort,
+    scope: &AuthorizationScope,
+    session_id: Uuid,
+    requested_workspace: Option<WorkspaceId>,
+) -> Result<DocumentUploadSessionStatus, ErrorCode> {
+    let narrowed = narrow_status_scope(scope, requested_workspace)?;
+    upload.read_session(&narrowed, session_id).await
 }
 
 #[derive(Clone)]
@@ -155,4 +191,205 @@ fn refusal(error: ErrorCode) -> Response {
     let status = StatusCode::from_u16(error_map::lookup(error).http_status)
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({"code": error.as_str()}))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use humaux_application::document_upload::{CreateDocumentUpload, DocumentUploadReceipt};
+    use humaux_domain::identity::{BoundedSet, PrincipalId};
+    use humaux_domain::ids::{TenantId, UserId};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use time::OffsetDateTime;
+
+    struct CountingUpload {
+        reads: AtomicUsize,
+        state: &'static str,
+        deadline_at: OffsetDateTime,
+    }
+
+    impl CountingUpload {
+        fn new() -> Self {
+            Self {
+                reads: AtomicUsize::new(0),
+                state: "PENDING",
+                deadline_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentUploadPort for CountingUpload {
+        async fn create(
+            &self,
+            _scope: &AuthorizationScope,
+            _request: CreateDocumentUpload,
+        ) -> Result<DocumentUploadReceipt, ErrorCode> {
+            Err(ErrorCode::Internal)
+        }
+
+        async fn read_session(
+            &self,
+            scope: &AuthorizationScope,
+            _session_id: Uuid,
+        ) -> Result<DocumentUploadSessionStatus, ErrorCode> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(scope.allowed_workspace_ids().len(), 1);
+            assert!(scope.user_id().is_some());
+            Ok(DocumentUploadSessionStatus {
+                state: self.state.to_owned(),
+                deadline_at: self.deadline_at,
+            })
+        }
+
+        async fn put_chunk(
+            &self,
+            _scope: &AuthorizationScope,
+            _session_id: Uuid,
+            _index: usize,
+            _bytes: &[u8],
+        ) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Internal)
+        }
+
+        async fn commit(
+            &self,
+            _scope: &AuthorizationScope,
+            _session_id: Uuid,
+            _expected_sha256: [u8; 32],
+        ) -> Result<DocumentUploadReceipt, ErrorCode> {
+            Err(ErrorCode::Internal)
+        }
+    }
+
+    fn scope(user: Option<UserId>, workspaces: &[WorkspaceId]) -> AuthorizationScope {
+        AuthorizationScope::new(
+            TenantId::new(),
+            PrincipalId::new(),
+            user,
+            BoundedSet::new(workspaces.iter().copied()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn single_workspace_omitted_id_reads_session_once() {
+        let upload = CountingUpload::new();
+        let workspace = WorkspaceId::new();
+        let session_id = Uuid::now_v7();
+        let status = status_session(
+            &upload,
+            &scope(Some(UserId::new()), &[workspace]),
+            session_id,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(upload.reads(), 1);
+        assert_eq!(status.state, "PENDING");
+        assert_eq!(status.deadline_at, upload.deadline_at);
+    }
+
+    #[tokio::test]
+    async fn multiple_workspaces_omitted_id_refuses_without_lookup() {
+        let upload = CountingUpload::new();
+        let result = status_session(
+            &upload,
+            &scope(
+                Some(UserId::new()),
+                &[WorkspaceId::new(), WorkspaceId::new()],
+            ),
+            Uuid::now_v7(),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(ErrorCode::Forbidden)));
+        assert_eq!(upload.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn multiple_workspaces_explicit_allowed_choice_reads_session_once() {
+        let upload = CountingUpload::new();
+        let chosen = WorkspaceId::new();
+        let status = status_session(
+            &upload,
+            &scope(Some(UserId::new()), &[chosen, WorkspaceId::new()]),
+            Uuid::now_v7(),
+            Some(chosen),
+        )
+        .await
+        .unwrap();
+        assert_eq!(upload.reads(), 1);
+        assert_eq!(status.state, "PENDING");
+        assert_eq!(status.deadline_at, upload.deadline_at);
+    }
+
+    #[tokio::test]
+    async fn workspace_outside_allowed_set_refuses_without_lookup() {
+        let upload = CountingUpload::new();
+        let result = status_session(
+            &upload,
+            &scope(
+                Some(UserId::new()),
+                &[WorkspaceId::new(), WorkspaceId::new()],
+            ),
+            Uuid::now_v7(),
+            Some(WorkspaceId::new()),
+        )
+        .await;
+        assert!(matches!(result, Err(ErrorCode::Forbidden)));
+        assert_eq!(upload.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn empty_workspace_set_refuses_without_lookup() {
+        let upload = CountingUpload::new();
+        let result = status_session(
+            &upload,
+            &scope(Some(UserId::new()), &[]),
+            Uuid::now_v7(),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(ErrorCode::Forbidden)));
+        assert_eq!(upload.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn missing_user_refuses_without_lookup() {
+        let upload = CountingUpload::new();
+        let result = status_session(
+            &upload,
+            &scope(None, &[WorkspaceId::new()]),
+            Uuid::now_v7(),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(ErrorCode::Forbidden)));
+        assert_eq!(upload.reads(), 0);
+    }
+
+    #[test]
+    fn v2_artifact_status_schema_and_dispatch_stay_unwired() {
+        let v2: Value =
+            serde_json::from_str(include_str!("../../../contracts/mcp/artifact.schema.json"))
+                .unwrap();
+        let status = &v2["oneOf"][1];
+        assert_eq!(status["required"], json!(["action", "artifact_id"]));
+        assert!(status["properties"].get("artifact_id").is_some());
+        assert!(status["properties"].get("session_id").is_none());
+
+        let launch: Value = serde_json::from_str(include_str!(
+            "../../../contracts/mcp/launch-candidate/artifact-status.schema.json"
+        ))
+        .unwrap();
+        assert_eq!(launch["required"], json!(["action", "session_id"]));
+
+        assert!(!crate::mcp_application::SUPPORTED_OPERATION_KEYS.contains(&"artifact.status"));
+        let dispatch = include_str!("mcp_application.rs");
+        assert!(!dispatch.contains("\"artifact.status\" =>"));
+    }
 }

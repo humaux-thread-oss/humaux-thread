@@ -1,9 +1,10 @@
 //! `application::remember` — Remember intake and whole-write application port (§34 / §58; ADR-0130 D2/D7a).
-//! Depends-on: crates=[async-trait, humaux-domain, serde_json, time, uuid]; services=[];
+//! Depends-on: crates=[async-trait, humaux-domain, serde_json, time, tokio, uuid]; services=[];
 //!   env=[]; modules=[application::lifecycle_execution, domain::affect, domain::audit, domain::authority, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::operation_receipt, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
-//! Invariants: [one port call owns the complete PG transaction; no transaction handles cross this boundary]
-//! Spec: §8.5.1; §34.0.1; §58; §60
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::ingest_ticket_repo, adapters::operation_receipt, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
+//! Invariants: [one port call owns the complete PG transaction; no transaction handles cross this boundary;
+//!   BeginBatchService holds only BatchIssuerPort; RememberStore holds no BatchIssuerPort; batch_status is read-only]
+//! Spec: §8.5.1; §34.0.1; §34.2; §58; §60
 
 use crate::lifecycle_execution::LifecycleConfirmation;
 use humaux_domain::{
@@ -24,6 +25,7 @@ use humaux_domain::{
     subject::{SubjectDeclaration, SubjectId, SubjectKey, SubjectKeyKind},
 };
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -308,6 +310,144 @@ pub async fn remember(
     store
         .store(authorization, request, task_run, project, source)
         .await
+}
+
+/// Schema ceiling for `remember.begin_batch.declared_count` (contracts/mcp/remember.schema.json).
+pub const BATCH_DECLARED_COUNT_MAX: u32 = 1000;
+
+/// Trusted `begin_batch` inputs. Tenant comes from [`AuthorizationScope`], never from a client field.
+#[derive(Debug, Clone)]
+pub struct BeginBatchRequest {
+    /// Authenticated caller scope (§6.1.1).
+    pub authorization: AuthorizationScope,
+    /// Ticket locator kind; batch accepts only `workspace`.
+    pub scope_kind: String,
+    /// Ticket locator id.
+    pub scope_id: Uuid,
+    /// Caller idempotency key scoped to the tenant (§15.6.1 / §34.2).
+    pub client_batch_id: String,
+    /// Caller-declared ticket count; frozen as `expected` at commit (§15.6.1).
+    pub declared_count: u32,
+    /// Batch window written onto every issued ticket (§34.2).
+    pub expires_at: OffsetDateTime,
+}
+
+/// Committed issuance result (§34.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeginBatchIssued {
+    /// Server-minted batch id.
+    pub batch_id: Uuid,
+    /// Persisted ticket count, including on replay (§34.2).
+    pub issued: u32,
+    /// Expiry fixed on first issuance and returned unchanged on replay (§34.2).
+    pub expires_at: OffsetDateTime,
+}
+
+/// Read-only batch aggregate (`remember.batch_status`, meter_kind `zeroControl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchStatus {
+    /// Frozen ticket count; never shrinks after issuance (§15.6.1).
+    pub expected: u32,
+    /// Tickets whose `redeemed_event_id` is set.
+    pub redeemed: u32,
+    /// Tickets still `ISSUED`.
+    pub remaining: u32,
+    /// Tickets marked `EXPIRED`.
+    pub expired: u32,
+    /// Batch window from the issued rows.
+    pub expires_at: OffsetDateTime,
+}
+
+/// Issuer capability for transaction A. Implementations must use the dedicated issuer pool (§34.2).
+#[async_trait::async_trait]
+pub trait BatchIssuerPort: Send + Sync {
+    /// Insert or replay one batch. Must not fall back to a runtime pool.
+    async fn issue(&self, request: &BeginBatchRequest) -> Result<BeginBatchIssued, ErrorCode>;
+}
+
+/// Read-only batch aggregate. Implementations must not write tickets or shrink `expected`.
+#[async_trait::async_trait]
+pub trait BatchStatusReadPort: Send + Sync {
+    /// Return the authorized tenant/scope aggregate, or a terminal refusal.
+    async fn status(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<BatchStatus, ErrorCode>;
+}
+
+/// Application service for `remember.begin_batch` (§34.2). Holds only [`BatchIssuerPort`].
+pub struct BeginBatchService {
+    issuer: Arc<dyn BatchIssuerPort>,
+}
+
+impl BeginBatchService {
+    /// Wire the issuer capability. The remember write path is a separate service.
+    pub fn new(issuer: Arc<dyn BatchIssuerPort>) -> Self {
+        Self { issuer }
+    }
+
+    /// Validate the trusted request, then issue through the issuer port only.
+    pub async fn begin(&self, request: BeginBatchRequest) -> Result<BeginBatchIssued, ErrorCode> {
+        validate_begin_batch(&request)?;
+        self.issuer.issue(&request).await
+    }
+}
+
+/// Application service for `remember.batch_status`. Holds only [`BatchStatusReadPort`].
+pub struct BatchStatusService {
+    reader: Arc<dyn BatchStatusReadPort>,
+}
+
+impl BatchStatusService {
+    /// Wire the read-only status port.
+    pub fn new(reader: Arc<dyn BatchStatusReadPort>) -> Self {
+        Self { reader }
+    }
+
+    /// Read the authorized aggregate. This call performs no ticket writes.
+    pub async fn status(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<BatchStatus, ErrorCode> {
+        self.reader.status(authorization, batch_id).await
+    }
+}
+
+/// `1 ≤ declared_count ≤ 1000`, non-empty idempotency key, and `scope_kind == "workspace"` inside the caller grant.
+pub fn validate_begin_batch(request: &BeginBatchRequest) -> Result<(), ErrorCode> {
+    if request.client_batch_id.is_empty()
+        || request.scope_kind.is_empty()
+        || request.declared_count == 0
+        || request.declared_count > BATCH_DECLARED_COUNT_MAX
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    authorize_batch_scope(
+        &request.authorization,
+        &request.scope_kind,
+        request.scope_id,
+    )
+}
+
+/// Batch locators are workspace-only. Any other `scope_kind` is `InvalidInput`; a workspace
+/// outside the caller's allowed set is `TenantBoundary` (§6.1.1).
+pub fn authorize_batch_scope(
+    authorization: &AuthorizationScope,
+    scope_kind: &str,
+    scope_id: Uuid,
+) -> Result<(), ErrorCode> {
+    if scope_kind != "workspace" {
+        return Err(ErrorCode::InvalidInput);
+    }
+    if !authorization
+        .allowed_workspace_ids()
+        .contains(&WorkspaceId(scope_id))
+    {
+        return Err(ErrorCode::TenantBoundary);
+    }
+    Ok(())
 }
 
 /// One note as the gateway edge validated it (ADR-0067 D-C/D-D/D-E).
@@ -770,5 +910,173 @@ mod tests {
             parse_mood(&json!({"mood_congruence": {"valence": -8000}})),
             Err(ErrorCode::InvalidInput)
         );
+    }
+
+    fn test_scope(workspace: Uuid) -> AuthorizationScope {
+        AuthorizationScope::new(
+            humaux_domain::ids::TenantId::new(),
+            humaux_domain::identity::PrincipalId::new(),
+            None,
+            humaux_domain::identity::BoundedSet::new([WorkspaceId(workspace)]).unwrap(),
+        )
+    }
+
+    fn begin_request(scope: AuthorizationScope, declared_count: u32) -> BeginBatchRequest {
+        BeginBatchRequest {
+            scope_id: scope.allowed_workspace_ids().iter().next().unwrap().0,
+            authorization: scope,
+            scope_kind: "workspace".to_string(),
+            client_batch_id: "client-batch".to_string(),
+            declared_count,
+            expires_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
+        }
+    }
+
+    struct RecordingIssuer {
+        calls: std::sync::Mutex<u32>,
+    }
+
+    #[async_trait::async_trait]
+    impl BatchIssuerPort for RecordingIssuer {
+        async fn issue(&self, request: &BeginBatchRequest) -> Result<BeginBatchIssued, ErrorCode> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(BeginBatchIssued {
+                batch_id: Uuid::now_v7(),
+                issued: request.declared_count,
+                expires_at: request.expires_at,
+            })
+        }
+    }
+
+    struct RecordingStatus {
+        reads: std::sync::Mutex<u32>,
+    }
+
+    #[async_trait::async_trait]
+    impl BatchStatusReadPort for RecordingStatus {
+        async fn status(
+            &self,
+            _authorization: &AuthorizationScope,
+            _batch_id: Uuid,
+        ) -> Result<BatchStatus, ErrorCode> {
+            *self.reads.lock().unwrap() += 1;
+            Ok(BatchStatus {
+                expected: 3,
+                redeemed: 1,
+                remaining: 2,
+                expired: 0,
+                expires_at: OffsetDateTime::now_utc(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_batch_service_rejects_invalid_count_without_calling_issuer() {
+        let issuer = Arc::new(RecordingIssuer {
+            calls: std::sync::Mutex::new(0),
+        });
+        let service = BeginBatchService::new(issuer.clone());
+        let scope = test_scope(Uuid::now_v7());
+        assert_eq!(
+            service.begin(begin_request(scope.clone(), 0)).await,
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            service
+                .begin(begin_request(scope, BATCH_DECLARED_COUNT_MAX + 1))
+                .await,
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(*issuer.calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn begin_batch_service_refuses_workspace_outside_authorization() {
+        let issuer = Arc::new(RecordingIssuer {
+            calls: std::sync::Mutex::new(0),
+        });
+        let service = BeginBatchService::new(issuer.clone());
+        let mut request = begin_request(test_scope(Uuid::now_v7()), 2);
+        request.scope_id = Uuid::now_v7();
+        assert_eq!(service.begin(request).await, Err(ErrorCode::TenantBoundary));
+        assert_eq!(*issuer.calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn authorize_batch_scope_rejects_non_workspace_kinds() {
+        let workspace = Uuid::now_v7();
+        let scope = test_scope(workspace);
+        for kind in ["tenant", "project", "user"] {
+            assert_eq!(
+                authorize_batch_scope(&scope, kind, workspace),
+                Err(ErrorCode::InvalidInput),
+                "{kind} must fail closed even when scope_id is an allowed workspace"
+            );
+            let mut request = begin_request(scope.clone(), 2);
+            request.scope_kind = kind.to_string();
+            assert_eq!(
+                validate_begin_batch(&request),
+                Err(ErrorCode::InvalidInput),
+                "{kind} must not pass validate_begin_batch"
+            );
+        }
+        assert_eq!(
+            authorize_batch_scope(&scope, "workspace", workspace),
+            Ok(())
+        );
+        assert_eq!(
+            authorize_batch_scope(&scope, "workspace", Uuid::now_v7()),
+            Err(ErrorCode::TenantBoundary)
+        );
+    }
+
+    #[tokio::test]
+    async fn begin_batch_service_rejects_non_workspace_scope_without_calling_issuer() {
+        let issuer = Arc::new(RecordingIssuer {
+            calls: std::sync::Mutex::new(0),
+        });
+        let service = BeginBatchService::new(issuer.clone());
+        let scope = test_scope(Uuid::now_v7());
+        for kind in ["tenant", "project", "user"] {
+            let mut request = begin_request(scope.clone(), 2);
+            request.scope_kind = kind.to_string();
+            assert_eq!(
+                service.begin(request).await,
+                Err(ErrorCode::InvalidInput),
+                "{kind}"
+            );
+        }
+        assert_eq!(*issuer.calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn begin_batch_service_issues_only_through_issuer_port() {
+        let issuer = Arc::new(RecordingIssuer {
+            calls: std::sync::Mutex::new(0),
+        });
+        let service = BeginBatchService::new(issuer.clone());
+        let issued = service
+            .begin(begin_request(test_scope(Uuid::now_v7()), 4))
+            .await
+            .expect("valid begin_batch");
+        assert_eq!(issued.issued, 4);
+        assert_eq!(*issuer.calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn batch_status_service_is_read_only() {
+        let reader = Arc::new(RecordingStatus {
+            reads: std::sync::Mutex::new(0),
+        });
+        let service = BatchStatusService::new(reader.clone());
+        let status = service
+            .status(&test_scope(Uuid::now_v7()), Uuid::now_v7())
+            .await
+            .expect("status");
+        assert_eq!(status.expected, 3);
+        assert_eq!(status.redeemed, 1);
+        assert_eq!(status.remaining, 2);
+        assert_eq!(status.expired, 0);
+        assert_eq!(*reader.reads.lock().unwrap(), 1);
     }
 }

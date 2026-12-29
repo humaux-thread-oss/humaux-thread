@@ -6701,6 +6701,7 @@ processes:
 modules:
 - `adapters::consolidate_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::postgres`
 - `adapters::stream_repo`
 - `adapters::tests::artifact_intake`
@@ -6725,6 +6726,7 @@ modules:
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`

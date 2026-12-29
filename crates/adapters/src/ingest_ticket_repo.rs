@@ -1,8 +1,11 @@
 //! `adapters::ingest_ticket_repo` — M07 batch ticket issuance and redemption (§15.6.1 / §34.2 / §60 transactions A and B).
-//! Depends-on: crates=[sqlx]; services=[PostgreSQL(any) w=[private.ingest_tickets]]; env=[]; modules=[adapters::postgres]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, tokio]; services=[PostgreSQL(any) w=[private.ingest_tickets],
+//!   PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway) r=[private.ingest_tickets]]; env=[HUMAUX_TEST_PG_DSN];
+//!   modules=[adapters::postgres, application::remember, domain::error, domain::identity]
 //! Called-by: [adapters::remember]
 //! Invariants: [the only writer of private.ingest_tickets batch rows, on BatchIssuerDbPool (role_batch_issuer) only,
-//!   declared_count is taken as given (§15.6.1); redemption uses the caller's transaction and never commits]
+//!   declared_count is taken as given (§15.6.1); redemption uses the caller's transaction and never commits;
+//!   begin_batch never falls back to RuntimeDbPool; batch_status is a read-only SELECT]
 //! Spec: Baseline §34.2; §60.1; §15.6.1; §15.6; §15.2
 //!
 //! Separate issuer credentials prevent one role from both minting tickets and writing Evidence (§34.2, §60.1).
@@ -12,7 +15,13 @@ use sqlx::Row;
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
-use crate::postgres::BatchIssuerDbPool;
+use humaux_application::remember::{
+    BatchIssuerPort, BatchStatus, BatchStatusReadPort, BeginBatchIssued, BeginBatchRequest,
+};
+use humaux_domain::error::ErrorCode;
+use humaux_domain::identity::AuthorizationScope;
+
+use crate::postgres::{BatchIssuerDbPool, RuntimeDbPool};
 
 /// Batch issuance failure (§34.2, §52).
 pub enum BatchError {
@@ -177,4 +186,215 @@ pub(crate) async fn redeem_ticket(
     .await?;
 
     Ok(Some(RedeemedTicket { ordinal, remaining }))
+}
+
+/// [`BatchIssuerPort`] bound to [`BatchIssuerDbPool`]. Construction takes the issuer pool only.
+pub struct PostgresBatchIssuer {
+    pool: BatchIssuerDbPool,
+}
+
+impl PostgresBatchIssuer {
+    /// Bind the dedicated `role_batch_issuer` pool. A runtime pool cannot be substituted (§6.2.3).
+    pub fn new(pool: BatchIssuerDbPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchIssuerPort for PostgresBatchIssuer {
+    async fn issue(&self, request: &BeginBatchRequest) -> Result<BeginBatchIssued, ErrorCode> {
+        let issued = begin_batch(
+            &self.pool,
+            BeginBatchCommand {
+                tenant_id: request.authorization.tenant_id().0,
+                scope_kind: request.scope_kind.clone(),
+                scope_id: request.scope_id,
+                client_batch_id: request.client_batch_id.clone(),
+                declared_count: request.declared_count,
+                expires_at: request.expires_at,
+            },
+        )
+        .await
+        .map_err(|err| match err {
+            BatchError::Conflict => ErrorCode::Conflict,
+            BatchError::Db(_) => ErrorCode::DependencyUnavailable,
+        })?;
+        Ok(BeginBatchIssued {
+            batch_id: issued.batch_id,
+            issued: issued.issued,
+            expires_at: issued.expires_at,
+        })
+    }
+}
+
+/// Read-only [`BatchStatusReadPort`] on [`RuntimeDbPool`]. `role_gateway` holds `SELECT` only for this query.
+pub struct PostgresBatchStatus {
+    pool: RuntimeDbPool,
+}
+
+impl PostgresBatchStatus {
+    /// Bind the runtime pool used for ticket reads. This type never inserts tickets.
+    pub fn new(pool: RuntimeDbPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchStatusReadPort for PostgresBatchStatus {
+    async fn status(
+        &self,
+        authorization: &AuthorizationScope,
+        batch_id: Uuid,
+    ) -> Result<BatchStatus, ErrorCode> {
+        batch_status(&self.pool, authorization, batch_id).await
+    }
+}
+
+/// Workspace ids the caller may read. Empty means `batch_status` must refuse without querying.
+fn allowed_batch_workspace_ids(authorization: &AuthorizationScope) -> Vec<Uuid> {
+    authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|workspace| workspace.0)
+        .collect()
+}
+
+/// Aggregate ticket state for one authorized batch. SELECT only; `expected` is the frozen row count (§15.6.1).
+pub async fn batch_status(
+    pool: &RuntimeDbPool,
+    authorization: &AuthorizationScope,
+    batch_id: Uuid,
+) -> Result<BatchStatus, ErrorCode> {
+    let allowed_workspaces = allowed_batch_workspace_ids(authorization);
+    if allowed_workspaces.is_empty() {
+        return Err(ErrorCode::NotFound);
+    }
+
+    let tenant_id = authorization.tenant_id().0;
+    // dep: PostgreSQL(role_gateway) — opens a read-only PostgreSQL transaction
+    let mut txn = pool
+        .pool()
+        .begin()
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    sqlx::query(&format!("SET LOCAL humaux.tenant_id = '{tenant_id}'"))
+        .execute(&mut *txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    let row = sqlx::query(
+        "SELECT count(*)::bigint AS expected, \
+                count(*) FILTER (WHERE state = 'REDEEMED')::bigint AS redeemed, \
+                count(*) FILTER (WHERE state = 'ISSUED')::bigint AS remaining, \
+                count(*) FILTER (WHERE state = 'EXPIRED')::bigint AS expired, \
+                min(expires_at) AS expires_at \
+           FROM private.ingest_tickets \
+          WHERE tenant_id = $1 AND batch_id = $2 \
+            AND scope_kind = 'workspace' AND scope_id = ANY($3)",
+    )
+    .bind(tenant_id)
+    .bind(batch_id)
+    .bind(&allowed_workspaces)
+    .fetch_one(&mut *txn)
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    txn.commit()
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    let expected: i64 = row
+        .try_get("expected")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    if expected == 0 {
+        return Err(ErrorCode::NotFound);
+    }
+
+    let redeemed: i64 = row
+        .try_get("redeemed")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let remaining: i64 = row
+        .try_get("remaining")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let expired: i64 = row
+        .try_get("expired")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let expires_at: OffsetDateTime = row
+        .try_get("expires_at")
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    Ok(BatchStatus {
+        expected: u32::try_from(expected).map_err(|_| ErrorCode::DependencyUnavailable)?,
+        redeemed: u32::try_from(redeemed).map_err(|_| ErrorCode::DependencyUnavailable)?,
+        remaining: u32::try_from(remaining).map_err(|_| ErrorCode::DependencyUnavailable)?,
+        expired: u32::try_from(expired).map_err(|_| ErrorCode::DependencyUnavailable)?,
+        expires_at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use humaux_domain::identity::{BoundedSet, PrincipalId};
+    use humaux_domain::ids::{TenantId, WorkspaceId};
+
+    fn scope_with(workspaces: &[Uuid]) -> AuthorizationScope {
+        AuthorizationScope::new(
+            TenantId::new(),
+            PrincipalId::new(),
+            None,
+            BoundedSet::new(workspaces.iter().copied().map(WorkspaceId)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn empty_allowed_workspaces_are_rejected_before_any_query() {
+        assert!(allowed_batch_workspace_ids(&scope_with(&[])).is_empty());
+        let workspace = Uuid::now_v7();
+        assert_eq!(
+            allowed_batch_workspace_ids(&scope_with(&[workspace])),
+            vec![workspace]
+        );
+    }
+
+    fn gateway_dsn() -> Option<String> {
+        let admin = std::env::var("HUMAUX_TEST_PG_DSN").ok()?;
+        let sep = if admin.contains('?') { '&' } else { '?' };
+        Some(format!("{admin}{sep}options=-c%20role%3Drole_gateway"))
+    }
+
+    /// A closed pool turns any real query into `DependencyUnavailable`. Empty allow-list
+    /// must still return `NotFound`, which is only possible if no query ran.
+    #[test]
+    fn batch_status_empty_allowlist_returns_not_found_without_querying() {
+        let Some(dsn) = gateway_dsn() else {
+            eprintln!(
+                "SKIP batch_status_empty_allowlist_returns_not_found_without_querying: no HUMAUX_TEST_PG_DSN"
+            );
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        rt.block_on(async {
+            // dep: PostgreSQL(role_gateway) — open a role-scoped PG connection/pool for this test
+            let pool = match RuntimeDbPool::connect(&dsn).await {
+                Ok(pool) => pool,
+                Err(error) => {
+                    eprintln!(
+                        "SKIP batch_status_empty_allowlist_returns_not_found_without_querying: {error}"
+                    );
+                    return;
+                }
+            };
+            pool.pool().close().await;
+            let empty = batch_status(&pool, &scope_with(&[]), Uuid::now_v7()).await;
+            assert_eq!(empty, Err(ErrorCode::NotFound));
+            let nonempty =
+                batch_status(&pool, &scope_with(&[Uuid::now_v7()]), Uuid::now_v7()).await;
+            assert_eq!(nonempty, Err(ErrorCode::DependencyUnavailable));
+        });
+    }
 }

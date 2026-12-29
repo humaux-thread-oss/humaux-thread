@@ -222,8 +222,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::mechanism_observation`
 - reads `public.claim_trust_evaluations`
@@ -397,6 +401,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -895,6 +900,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `coord.candidate_members`
 - reads `coord.candidates`
 - reads `coord.customer_binding_receipts`
+- reads `coord.handoffs`
 - reads `coord.outputs`
 - reads `coord.run_inputs`
 - reads `coord.startup_read_slots`
@@ -1749,6 +1755,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -1896,6 +1903,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -2289,8 +2297,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::independent_audit`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::login_repo`
 - executes `control.login_challenge_claim`
@@ -2430,6 +2442,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -3311,8 +3324,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::knowledge_backup_repo`
 - reads `ops.backup_receipts`
@@ -3543,6 +3560,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -4227,6 +4245,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `coord.candidate_members`
 - reads `coord.candidates`
 - reads `coord.customer_binding_receipts`
+- reads `coord.handoffs`
 - reads `coord.outputs`
 - reads `coord.run_inputs`
 - reads `coord.startup_read_slots`
@@ -4881,8 +4900,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::jobs`
 - reads `ops.claim_derived_work`
@@ -5029,6 +5052,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -5536,6 +5560,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -5866,8 +5891,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::ingest_ticket_repo`
+- reads `private.ingest_tickets`
 - writes `private.ingest_tickets`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_batch_issuer)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::memory_governance_repo`
 - reads `ops.memory_lifecycle_events`
@@ -6024,6 +6053,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.operation_receipts`
 - reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
@@ -8279,9 +8309,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
+- process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
 - process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
 - (no process): `adapters::tests::operation_receipts`
@@ -8375,6 +8413,7 @@ executed by:
 
 ### `control.partition_registry`
 read by:
+- (no process): `adapters::tests::operation_receipts`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
@@ -8836,6 +8875,14 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.reasoning_capability_probes`
+read by:
+- (no process): `adapters::tests::artifact_intake`
+
+written by:
+
+executed by:
 
 ### `control.reasoning_credential_accounts`
 read by:
@@ -9584,6 +9631,7 @@ written by:
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::cost_repo`
@@ -9967,6 +10015,7 @@ written by:
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -10118,9 +10167,13 @@ executed by:
 
 ### `coord.handoffs`
 read by:
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::coord_handoff_seal`
 
 executed by:
 
@@ -10235,6 +10288,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
@@ -10284,6 +10338,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::project_tree`
@@ -12199,6 +12254,7 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
@@ -13201,17 +13257,22 @@ executed by:
 read by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `maintenance::tests::serve`
+- process(cargo-xtask): `adapters::ingest_ticket_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::stream_repo`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::ingest_ticket_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::stream_repo`
+- process(humaux-maintenance): `adapters::ingest_ticket_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-private-worker): `adapters::ingest_ticket_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::ingest_ticket_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
@@ -16553,6 +16614,7 @@ executed by:
 - `adapters::tests::code_schema`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
@@ -16701,6 +16763,7 @@ executed by:
 - `xtask::mechanism_registry`
 
 ### `PostgreSQL(role_batch_issuer)`
+- `adapters::ingest_ticket_repo`
 - `adapters::postgres`
 - `adapters::tests::outbox_batch_remember`
 - `adapters::tests::projection_worker`
@@ -16730,6 +16793,7 @@ executed by:
 - `adapters::document_repo`
 - `adapters::entitlement_repo`
 - `adapters::grep_repo`
+- `adapters::ingest_ticket_repo`
 - `adapters::maintenance_repo`
 - `adapters::meter`
 - `adapters::postgres`
@@ -16756,6 +16820,7 @@ executed by:
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_eligibility`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -17411,6 +17476,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::meter`
 - `adapters::postgres`
 - `adapters::stream_repo`
@@ -17727,6 +17793,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`
 - `adapters::mechanism_observation`
@@ -17985,6 +18052,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::jobs`
 - `adapters::knowledge_backup_repo`
 - `adapters::login_repo`
@@ -18053,6 +18121,7 @@ modules naming it:
 - `adapters::tests::note_reads`
 - `adapters::tests::note_text_once`
 - `adapters::tests::operation_receipts`
+- `adapters::tests::outbox_batch_remember`
 - `adapters::tests::phase9_exact_assessed_storage_binding`
 - `adapters::tests::phase9_independence_attestation`
 - `adapters::tests::private_projection_registry`
@@ -18199,6 +18268,7 @@ modules naming it:
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
+- `adapters::ingest_ticket_repo`
 - `adapters::jobs`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`
@@ -18559,6 +18629,7 @@ modules naming it:
 - `adapters::tests::contribution_scan`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::dedup`
@@ -18805,6 +18876,7 @@ modules naming it:
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
@@ -18974,6 +19046,7 @@ modules naming it:
 - `adapters::tests::contribution_scan`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_acceptance_ddl`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::dedup`
@@ -19052,6 +19125,7 @@ modules naming it:
 - `adapters::tests::contribution_execution_ingress_0131`
 - `adapters::tests::contribution_execution_repo_0131`
 - `adapters::tests::contribution_repo`
+- `adapters::tests::coord_handoff_seal`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
@@ -19165,6 +19239,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::byok`
 - `adapters::context_repo::g8031_snapshot_tests`
+- `adapters::ingest_ticket_repo`
 - `adapters::meter`
 - `adapters::postgres`
 - `adapters::stream_repo`
@@ -19587,6 +19662,7 @@ modules naming it:
 - `application::projection_execution`
 - `application::query_embedding_execution`
 - `application::recall_read`
+- `application::remember`
 - `tests`
 
 ### humaux-cache → `humaux-domain` (normal)
@@ -21389,6 +21465,7 @@ modules naming it:
 why: object-safe async traits for ports and transports
 
 modules naming it:
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::cached_embedding`
@@ -21559,6 +21636,7 @@ why: async runtime
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -21655,6 +21733,7 @@ why: freeze the production limiter clock for exact hierarchy/restart assertions
 
 modules naming it:
 - `gateway::admission`
+- `gateway::artifact`
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::guard`
@@ -24092,6 +24171,15 @@ services (computed):
 default run:
 
 ### `crates/adapters/tests/coord_acceptance_ddl.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/coord_handoff_seal.rs`
 db-bound (default run): yes
 
 services (computed):

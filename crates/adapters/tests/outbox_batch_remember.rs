@@ -1,11 +1,11 @@
 //! `adapters::tests::outbox_batch_remember` — T3.1+T3.2 integration test — `batch::begin_batch` /
 //!   `remember::remember` (§34/§34.1/§60/ §60.1) against a real Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sqlx, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sqlx, tokio];
 //!   services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.private_reasoning_domains, control.tenants,
 //!   ops.jobs, ops.outbox, private.events, private.evidence_objects, private.ingest_tickets,
 //!   projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_batch_issuer), PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::batch, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::tests::support::token_keys, domain::evidence, domain::ids, domain::subject,
+//!   modules=[adapters::batch, adapters::postgres, adapters::remember, adapters::stream_repo, adapters::tests::support::token_keys, application::remember, domain::error, domain::evidence, domain::identity, domain::ids, domain::subject,
 //!   humaux-testkit, projection::stream]
 //! Called-by: [cargo-test]
 //! Invariants: [the two §60.1 fault injections stay two separate tests; rows are scoped to a throwaway tenant; no
@@ -31,17 +31,21 @@
 mod token_keys;
 use std::sync::Mutex;
 
-use humaux_adapters::batch::{self, BeginBatchCommand};
+use humaux_adapters::batch::{self, BeginBatchCommand, PostgresBatchIssuer, PostgresBatchStatus};
 use humaux_adapters::postgres::{BatchIssuerDbPool, RuntimeDbPool};
 use humaux_adapters::remember::{self, RememberCommand, RememberError};
 use humaux_adapters::stream_repo;
+use humaux_application::remember::{BatchStatusService, BeginBatchRequest, BeginBatchService};
+use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
-use humaux_domain::ids::TenantId;
+use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
+use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_projection::stream::StreamKey;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
+use std::sync::Arc;
 
 /// Same reasoning as `jobs_claim.rs`'s `SERIAL_GUARD`: the fault-injection tests below GRANT/
 /// REVOKE a real privilege on the shared `private.ingest_tickets` table, which would race any
@@ -929,4 +933,263 @@ fn assert_door_rows(
         (stream_seq, commit_seq),
         "the stream_log row equals the returned ticket and the outbox row's locator"
     );
+}
+
+fn auth_for(handle: &Handle, workspace: Uuid) -> AuthorizationScope {
+    AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        PrincipalId::new(),
+        None,
+        BoundedSet::new([WorkspaceId(workspace)]).expect("one workspace"),
+    )
+}
+
+fn empty_auth(handle: &Handle) -> AuthorizationScope {
+    AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        PrincipalId::new(),
+        None,
+        BoundedSet::new([]).expect("empty workspace set"),
+    )
+}
+
+/// `batch_status` is zeroControl: after a partial redeem the frozen `expected` stays at the
+/// issued count, and the read itself writes nothing (§15.6.1 / §34).
+#[test]
+fn batch_status_keeps_expected_after_partial_redeem() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>(
+        "batch_status_keeps_expected_after_partial_redeem",
+        |mut handle| {
+            let scope = scope_id();
+            let issued = handle
+                .rt
+                .block_on(batch::begin_batch(
+                    &handle.batch_issuer,
+                    BeginBatchCommand {
+                        tenant_id: handle.tenant_id,
+                        scope_kind: "workspace".to_string(),
+                        scope_id: scope,
+                        client_batch_id: "status-partial".to_string(),
+                        declared_count: 3,
+                        expires_at: OffsetDateTime::now_utc()
+                            + std::time::Duration::from_secs(3600),
+                    },
+                ))
+                .expect("begin_batch must succeed");
+
+            handle
+                .rt
+                .block_on(remember::remember(
+                    &handle.gateway,
+                    command(&handle, scope, Some(issued.batch_id), "status item 0"),
+                ))
+                .expect("first redeem");
+
+            let before: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM private.ingest_tickets WHERE batch_id = $1",
+                    &[&issued.batch_id],
+                )
+                .expect("ticket count")
+                .get(0);
+
+            let status = handle
+                .rt
+                .block_on(batch::batch_status(
+                    &handle.gateway,
+                    &auth_for(&handle, scope),
+                    issued.batch_id,
+                ))
+                .expect("batch_status");
+            assert_eq!(status.expected, 3);
+            assert_eq!(status.redeemed, 1);
+            assert_eq!(status.remaining, 2);
+            assert_eq!(status.expired, 0);
+            assert_eq!(status.expires_at, issued.expires_at);
+
+            let after: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM private.ingest_tickets WHERE batch_id = $1",
+                    &[&issued.batch_id],
+                )
+                .expect("ticket count after status")
+                .get(0);
+            assert_eq!(before, after, "batch_status must not write tickets");
+            assert_eq!(after, 3, "expected must not shrink after a status read");
+        },
+    );
+}
+
+#[test]
+fn batch_status_hides_foreign_workspace_and_unknown_batch() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>(
+        "batch_status_hides_foreign_workspace_and_unknown_batch",
+        |handle| {
+            let scope = scope_id();
+            let issued = handle
+                .rt
+                .block_on(batch::begin_batch(
+                    &handle.batch_issuer,
+                    BeginBatchCommand {
+                        tenant_id: handle.tenant_id,
+                        scope_kind: "workspace".to_string(),
+                        scope_id: scope,
+                        client_batch_id: "status-scope".to_string(),
+                        declared_count: 2,
+                        expires_at: OffsetDateTime::now_utc()
+                            + std::time::Duration::from_secs(3600),
+                    },
+                ))
+                .expect("begin_batch must succeed");
+
+            let foreign = auth_for(&handle, Uuid::new_v4());
+            let hidden = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &foreign,
+                issued.batch_id,
+            ));
+            assert_eq!(hidden, Err(ErrorCode::NotFound));
+
+            let missing = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &auth_for(&handle, scope),
+                Uuid::new_v4(),
+            ));
+            assert_eq!(missing, Err(ErrorCode::NotFound));
+
+            let visible = handle
+                .rt
+                .block_on(batch::batch_status(
+                    &handle.gateway,
+                    &auth_for(&handle, scope),
+                    issued.batch_id,
+                ))
+                .expect("authorized workspace still sees its own batch");
+            assert_eq!(visible.expected, 2);
+        },
+    );
+}
+
+#[test]
+fn batch_status_refuses_empty_allowlist_and_hides_non_workspace_rows() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>(
+        "batch_status_refuses_empty_allowlist_and_hides_non_workspace_rows",
+        |mut handle| {
+            let scope = scope_id();
+            let issued = handle
+                .rt
+                .block_on(batch::begin_batch(
+                    &handle.batch_issuer,
+                    BeginBatchCommand {
+                        tenant_id: handle.tenant_id,
+                        scope_kind: "workspace".to_string(),
+                        scope_id: scope,
+                        client_batch_id: "status-empty-allow".to_string(),
+                        declared_count: 2,
+                        expires_at: OffsetDateTime::now_utc()
+                            + std::time::Duration::from_secs(3600),
+                    },
+                ))
+                .expect("begin_batch must succeed");
+
+            let empty = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &empty_auth(&handle),
+                issued.batch_id,
+            ));
+            assert_eq!(empty, Err(ErrorCode::NotFound));
+
+            let tenant_batch = Uuid::new_v4();
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.ingest_tickets \
+                       (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
+                     VALUES ($1, 'tenant', $2, $3, 'status-tenant-kind', 1, now() + interval '1 hour')",
+                    &[&handle.tenant_id, &scope, &tenant_batch],
+                )
+                .expect("insert non-workspace ticket");
+
+            let non_workspace = handle.rt.block_on(batch::batch_status(
+                &handle.gateway,
+                &auth_for(&handle, scope),
+                tenant_batch,
+            ));
+            assert_eq!(non_workspace, Err(ErrorCode::NotFound));
+
+            handle
+                .admin
+                .execute(
+                    "INSERT INTO private.ingest_tickets \
+                       (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at) \
+                     VALUES ($1, 'project', $2, $3, 'status-mixed-kind', 1, now() + interval '1 hour')",
+                    &[&handle.tenant_id, &scope, &issued.batch_id],
+                )
+                .expect("insert mixed non-workspace ticket");
+
+            let mixed = handle
+                .rt
+                .block_on(batch::batch_status(
+                    &handle.gateway,
+                    &auth_for(&handle, scope),
+                    issued.batch_id,
+                ))
+                .expect("workspace rows still aggregate");
+            assert_eq!(
+                mixed.expected, 2,
+                "non-workspace rows must not inflate expected"
+            );
+        },
+    );
+}
+
+#[test]
+fn begin_batch_service_issues_on_issuer_pool_only() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<Fixture, _>("begin_batch_service_issues_on_issuer_pool_only", |handle| {
+        let scope = scope_id();
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("fixture already required a DSN");
+        let issuer_pool = handle
+            .rt
+            // dep: PostgreSQL(role_batch_issuer) — open a role-scoped PG connection/pool for this test
+            .block_on(BatchIssuerDbPool::connect(&dsn_as_role(
+                &dsn,
+                "role_batch_issuer",
+            )))
+            .expect("issuer pool");
+        let gateway_pool = handle
+            .rt
+            // dep: PostgreSQL(role_gateway) — open a role-scoped PG connection/pool for this test
+            .block_on(RuntimeDbPool::connect(&handle.gateway_dsn))
+            .expect("gateway pool");
+        let issuer = PostgresBatchIssuer::new(issuer_pool);
+        let service = BeginBatchService::new(Arc::new(issuer));
+        let request = BeginBatchRequest {
+            authorization: auth_for(&handle, scope),
+            scope_kind: "workspace".to_string(),
+            scope_id: scope,
+            client_batch_id: "service-issue".to_string(),
+            declared_count: 2,
+            expires_at: OffsetDateTime::now_utc() + std::time::Duration::from_secs(3600),
+        };
+        let issued = handle
+            .rt
+            .block_on(service.begin(request))
+            .expect("BeginBatchService");
+        assert_eq!(issued.issued, 2);
+
+        let status = BatchStatusService::new(Arc::new(PostgresBatchStatus::new(gateway_pool)));
+        let aggregate = handle
+            .rt
+            .block_on(status.status(&auth_for(&handle, scope), issued.batch_id))
+            .expect("BatchStatusService");
+        assert_eq!(aggregate.expected, 2);
+        assert_eq!(aggregate.remaining, 2);
+        assert_eq!(aggregate.redeemed, 0);
+    });
 }

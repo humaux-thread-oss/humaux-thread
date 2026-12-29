@@ -100,3 +100,48 @@ fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
 migrations = ["0348_document_storage.sql"]
 rust = "crates/domain/src/document.rs::ScopeKind::as_str"
 fixture = "crates/adapters/tests/document_storage.rs::document_storage_contract"
+
+[contract."private.upload_sessions/@state"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::UploadSessionState::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::upload_sessions_closed_sets_match_pg_catalog"
+
+[contract."private.upload_sessions/@media_kind"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::UploadSessionMediaKind::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::upload_sessions_closed_sets_match_pg_catalog"
+
+[contract."private.upload_sessions/@visibility_class"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::UploadSessionVisibilityClass::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::upload_sessions_closed_sets_match_pg_catalog"
+
+[contract."control.reasoning_capability_probes/@modality"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::ReasoningProbeModality::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::reasoning_capability_probe_closed_sets_match_pg_catalog"
+
+[contract."control.reasoning_capability_probes/@level"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::ReasoningProbeLevel::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::reasoning_capability_probe_closed_sets_match_pg_catalog"
+
+[contract."control.reasoning_capability_probes/@result"]
+migrations = ["0349_document_intake.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::ReasoningProbeResult::as_str"
+fixture = "crates/adapters/tests/artifact_intake.rs::reasoning_capability_probe_closed_sets_match_pg_catalog"
+
+[contract."control.quota_leases/@kind"]
+migrations = ["0350_quota_lease_ledger.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::QuotaLeaseKind::as_str"
+fixture = "crates/adapters/tests/operation_receipts.rs::quota_lease_closed_sets_match_pg_catalog"
+
+[contract."control.quota_leases/@state"]
+migrations = ["0350_quota_lease_ledger.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::QuotaLeaseState::as_str"
+fixture = "crates/adapters/tests/operation_receipts.rs::quota_lease_closed_sets_match_pg_catalog"
+
+[contract."control.partition_registry/partition_registry_table_key"]
+migrations = ["0350_quota_lease_ledger.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::PartitionRegistryKey::as_str"
+fixture = "crates/adapters/tests/operation_receipts.rs::partition_registry_table_key_matches_pg_catalog"
