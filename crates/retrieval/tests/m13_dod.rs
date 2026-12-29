@@ -357,7 +357,10 @@ fn gap_scene() -> Scene {
 fn waiting_key_scene() -> Scene {
     let mut scene = healthy();
     scene.reads.expected = 2;
+    scene.reads.done = 1;
     scene.reads.pending = 1;
+    scene.projection.points_expected = 2;
+    scene.projection.points_settled = 1;
     scene.projection.points_in_flight = 1;
     scene.evidence = EvidenceBlock::no_batch(Some(2), CountScope::StreamLedger);
     scene.knowledge = KnowledgeBlock {
@@ -367,7 +370,35 @@ fn waiting_key_scene() -> Scene {
         failed: Some(0),
         count_scope: CountScope::StreamLedger,
     };
+    scene.visible = 1;
+    scene.census = CensusResult::enumerated(ExactEnumeration::new(PREDICATE, 2, 1, 0).unwrap());
+    scene.returned = 1;
     scene
+}
+
+fn waiting_key_counts_consistent(json: &Value) -> bool {
+    let processed = json["pipeline"]["knowledge"]["processed"].as_u64();
+    let waiting_key = json["pipeline"]["knowledge"]["waiting_key"].as_u64();
+    let failed = json["pipeline"]["knowledge"]["failed"].as_u64();
+    json["pipeline"]["evidence"]["persisted"] == json!(2)
+        && json["pipeline"]["knowledge"]["eligible"] == json!(2)
+        && json["pipeline"]["projection"]["expected"] == json!(2)
+        && json["pipeline"]["projection"]["points_expected"] == json!(2)
+        && json["pipeline"]["evidence"]["count_scope"] == json!("stream_ledger")
+        && json["pipeline"]["knowledge"]["count_scope"] == json!("stream_ledger")
+        && processed
+            .zip(waiting_key)
+            .zip(failed)
+            .is_some_and(|((processed, waiting_key), failed)| processed + waiting_key + failed == 2)
+        && json["pipeline"]["projection"]["completeness_ratio"].is_number()
+}
+
+fn waiting_key_guard_refused(json: &Value) -> bool {
+    waiting_key_counts_consistent(json)
+        && json["pipeline"]["knowledge"]["waiting_key"] == json!(1)
+        && json["completeness"]["class"] == json!("cannot_establish")
+        && json["completeness"]["reason"] == json!("pipeline_count_mismatch")
+        && json["completeness"]["exact"].is_null()
 }
 
 fn lag_scene() -> Scene {
@@ -414,10 +445,13 @@ fn dod_014_gap_waiting_key_and_projection_lag_never_false_green() {
 
     let (wait_json, wait_view) = finish_scene(&waiting_key_scene());
     assert!(
-        never_exact(&wait_json),
-        "WAITING_KEY false-greened: {wait_json}"
+        waiting_key_counts_consistent(&wait_json),
+        "WAITING_KEY scene must keep count_inconsistency_reason None: {wait_json}"
     );
-    assert_eq!(wait_json["pipeline"]["knowledge"]["waiting_key"], json!(1));
+    assert!(
+        waiting_key_guard_refused(&wait_json),
+        "WAITING_KEY must be refused by the waiting_key guard: {wait_json}"
+    );
     assert!(!wait_view.lagging);
     assert!(!wait_view.degradations.contains(&DegradeCode::ProjectionLag));
     assert_ne!(wait_json["completeness"]["reason"], json!("projection_lag"));
@@ -460,11 +494,16 @@ fn dod_014_fault_hiding_gap_waiting_key_or_lag_is_caught() {
     );
 
     let (mut wait, _) = finish_scene(&waiting_key_scene());
+    assert!(
+        waiting_key_guard_refused(&wait),
+        "WAITING_KEY fault fixture must start from the guard refusal: {wait}"
+    );
     wait["pipeline"]["knowledge"]["waiting_key"] = json!(0);
     wait["completeness"]["class"] = json!("exact");
+    wait["completeness"]["reason"] = json!(null);
     wait["completeness"]["exact"] = json!({"predicate_id": PREDICATE});
     assert!(
-        !(never_exact(&wait) && wait["pipeline"]["knowledge"]["waiting_key"] == json!(1)),
+        !waiting_key_guard_refused(&wait),
         "hiding WAITING_KEY must fail the DOD-014 check"
     );
 
