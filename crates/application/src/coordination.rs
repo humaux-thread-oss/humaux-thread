@@ -1,8 +1,8 @@
 //! `application::coordination` — Task lifecycle and run ownership (§30.2; ADR-0078 Q10).
-//! Depends-on: crates=[async-trait, humaux-domain, serde, time, uuid]; services=[]; env=[]; modules=[application::session, domain::acceptance, domain::coordination, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, serde, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::session, domain::acceptance, domain::coordination, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::coord_acceptance_repo, adapters::coord_repo, adapters::coord_task_repo, gateway::mcp_application, gateway::oauth_http, gateway::recall, tests]
-//! Invariants: [the adapter owns each transaction and uses the database clock and fencing sequence]
-//! Spec: §30.2; ADR-0130 D2/D7a; ADR-0106 D-D; ADR-0143 §3
+//! Invariants: [the adapter owns each transaction and uses the database clock and fencing sequence; a hand-off intent digest covers the sealed payload and facet input, never the idempotency key]
+//! Spec: §30.2; ADR-0106 D-D; ADR-0109; ADR-0130 D2/D7a; ADR-0143 §3
 
 use crate::session::{SessionPolicy, SessionSecret, VerifiedSession};
 use humaux_domain::{
@@ -13,6 +13,8 @@ use humaux_domain::{
     ids::{TaskId, WorkspaceId},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -158,6 +160,137 @@ pub trait TaskCoordinationPort: Send + Sync {
         scope: &AuthorizationScope,
         run: TaskRunId,
     ) -> Result<TaskId, ErrorCode>;
+
+    async fn handoff(
+        &self,
+        scope: &AuthorizationScope,
+        command: &HandoffCommand,
+    ) -> Result<HandoffReceipt, ErrorCode>;
+}
+
+/// Memory source pinned by a hand-off facet publication (ADR-0094 D-C).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffMemorySource {
+    pub memory_id: Uuid,
+    pub content_sha256: [u8; 32],
+}
+
+/// Evidence source pinned by a hand-off facet publication (ADR-0094 D-C).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffEvidenceSource {
+    pub evidence_id: Uuid,
+    pub payload_sha256: [u8; 32],
+}
+
+/// One M14 facet publication carried by [`HandoffCommand`]. Types stay in this module so
+/// coordination does not take an application-layer edge onto Continuity (ADR-0130 D7a).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandoffFacetPublish {
+    pub list_merge_attempts: usize,
+    pub workspace_id: WorkspaceId,
+    pub project_id: Uuid,
+    pub facet_kind: String,
+    pub body: Value,
+    pub memories: Vec<HandoffMemorySource>,
+    pub evidence: Vec<HandoffEvidenceSource>,
+    pub removals: Vec<String>,
+}
+
+/// `coordinate.handoff` / ADR-0109 `run_yield(HANDOFF)` input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandoffCommand {
+    pub task_id: TaskId,
+    pub project_id: Uuid,
+    pub task_run_id: TaskRunId,
+    pub fencing_token: FencingToken,
+    pub idempotency_key: String,
+    pub summary: String,
+    pub remaining_items: Vec<Value>,
+    pub original_receipts: Vec<Value>,
+    pub artifact_pointers: Vec<Value>,
+    pub facet: HandoffFacetPublish,
+}
+
+/// Immutable seal returned by a successful hand-off or a same-intent retry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffReceipt {
+    pub handoff_id: Uuid,
+    pub task_id: TaskId,
+    pub project_id: Uuid,
+    pub task_run_id: TaskRunId,
+    pub fencing_token: FencingToken,
+    pub idempotency_key: String,
+    pub intent_sha256: String,
+    pub created_at: OffsetDateTime,
+}
+
+impl HandoffCommand {
+    /// Rejects a command the 0369 checks would refuse, before any write.
+    pub fn validate(&self) -> Result<(), ErrorCode> {
+        if self.fencing_token.0 <= 0 {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if !idempotency_key_ok(&self.idempotency_key) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let summary_len = self.summary.chars().count();
+        if !(1..=8192).contains(&summary_len) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if self.facet.project_id != self.project_id {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if self.facet.list_merge_attempts == 0 || self.facet.facet_kind.is_empty() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(())
+    }
+
+    /// SHA-256 of the canonical hand-off intent, lowercase hex. The idempotency key is the retry
+    /// identity and is excluded from this digest (0369).
+    pub fn intent_sha256(&self) -> Result<String, ErrorCode> {
+        self.validate()?;
+        let intent = serde_json::json!({
+            "task_id": self.task_id.0.to_string(),
+            "project_id": self.project_id.to_string(),
+            "task_run_id": self.task_run_id.0.to_string(),
+            "fencing_token": self.fencing_token.0,
+            "summary": self.summary,
+            "remaining_items": self.remaining_items,
+            "original_receipts": self.original_receipts,
+            "artifact_pointers": self.artifact_pointers,
+            "facet": {
+                "list_merge_attempts": self.facet.list_merge_attempts,
+                "workspace_id": self.facet.workspace_id.0.to_string(),
+                "project_id": self.facet.project_id.to_string(),
+                "facet_kind": self.facet.facet_kind,
+                "body": self.facet.body,
+                "memories": self.facet.memories.iter().map(|source| {
+                    serde_json::json!({
+                        "memory_id": source.memory_id.to_string(),
+                        "content_sha256": hex::encode(source.content_sha256),
+                    })
+                }).collect::<Vec<_>>(),
+                "evidence": self.facet.evidence.iter().map(|source| {
+                    serde_json::json!({
+                        "evidence_id": source.evidence_id.to_string(),
+                        "payload_sha256": hex::encode(source.payload_sha256),
+                    })
+                }).collect::<Vec<_>>(),
+                "removals": self.facet.removals,
+            },
+        });
+        let bytes = serde_json::to_vec(&intent).map_err(|_| ErrorCode::Internal)?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+}
+
+fn idempotency_key_ok(key: &str) -> bool {
+    let len = key.len();
+    (1..=128).contains(&len)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 pub struct StartupReadSlot {

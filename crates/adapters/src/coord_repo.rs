@@ -1,4 +1,4 @@
-//! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
+//! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, handoff, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::oauth_repo, adapters::postgres, application::bearer, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
@@ -41,9 +41,9 @@ use std::time::Duration;
 
 use humaux_application::bearer::VerifiedAccess;
 use humaux_application::coordination::{
-    LookupDebit, LookupPublicationClaim, LookupPublicationPort, LookupUsage, RegisteredStartupSlot,
-    StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
-    TaskCoordinationPort,
+    HandoffCommand, HandoffReceipt, LookupDebit, LookupPublicationClaim, LookupPublicationPort,
+    LookupUsage, RegisteredStartupSlot, StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort,
+    StartupSlotEnd, TaskCoordinationPort,
 };
 use humaux_domain::coordination::{FencingToken, TaskRunId, TaskRunOutcome, TaskState};
 use humaux_domain::error::ErrorCode;
@@ -588,6 +588,14 @@ impl TaskCoordinationPort for RuntimeDbPool {
         run: TaskRunId,
     ) -> Result<TaskId, ErrorCode> {
         task_of_run(self, scope, run).await
+    }
+
+    async fn handoff(
+        &self,
+        scope: &AuthorizationScope,
+        command: &HandoffCommand,
+    ) -> Result<HandoffReceipt, ErrorCode> {
+        coord_task_repo::handoff(self, scope, command).await
     }
 }
 
