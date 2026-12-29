@@ -606,7 +606,7 @@ fn check_required_contract_steps(ci: &str) -> Result<(), String> {
             .iter()
             .enumerate()
             .filter(|(_, line)| **line == header);
-        let (position, _) = matching.next().ok_or_else(&error)?;
+        let (position, _) = matching.next().ok_or_else(error)?;
         let mut body = steps[position + 1..]
             .iter()
             .take_while(|line| !line.starts_with(STEP_ITEM_PREFIX));
