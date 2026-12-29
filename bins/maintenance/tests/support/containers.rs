@@ -574,7 +574,7 @@ impl Source {
         )
     }
 
-    /// The pgBackRest version string the image reports (`pgBackRest 2.59.3` → `2.59.3`).
+    /// The pgBackRest version string the image reports (`pgBackRest 2.60.2` → `2.60.2`).
     pub fn pgbackrest_version(&self) -> String {
         let out = self.exec(&["pgbackrest", "version"]);
         String::from_utf8_lossy(&out.stdout)
