@@ -6,9 +6,11 @@
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [the key namespace comes from the trusted `AuthorizationScope` only: tenant + user (M12 D3); a call the
 //!   inner client would refuse (no user, or a workspace outside the scope's allowed set) goes straight to the inner
-//!   port and is never served from or written to the cache; only an `Embedded` whose stamp equals the configured generation stamp is
-//!   cached, everything else passes through uncached (M12 D4, G-M12-7); an inner `Err`, `Skipped` or `Unavailable` is
-//!   returned unchanged and never cached (§51.3); sizes and TTL come from the config registry (§78.1)]
+//!   port and is never served from or written to the cache; a requested `dimension` that disagrees with the configured
+//!   generation stamp fails closed with `InvalidInput` and never calls the inner port; only an `Embedded` whose stamp
+//!   equals the configured generation stamp is cached, everything else passes through uncached (M12 D4, G-M12-7); an
+//!   inner `Err`, `Skipped` or `Unavailable` is returned unchanged and never cached (§51.3); sizes and TTL come from
+//!   the config registry (§78.1)]
 //! Spec: Baseline §51; §67.2; §78.1; ADR-0012; ADR-0076
 //!
 //! §51 / ADR-0076: a cached vector carries no authorization verdict, so `recall.search` still gates every request.
@@ -61,10 +63,11 @@ impl RetrievalEmbeddingPort for CachedEmbeddingPort {
             Some(user) if scope.allowed_workspace_ids().contains(&input.workspace_id) => user,
             _ => return self.inner.embed_query(input).await,
         };
-        // ADR-0140 / M12 D4: never cache or serve under a requested dimension that disagrees with
-        // this port's configured generation stamp.
+        // ADR-0140 / M12 D4: a requested dimension that disagrees with this port's generation stamp
+        // is a contract error. Fail closed before the inner port so a wrong-generation vector cannot
+        // be served.
         if input.dimension != self.stamp.dimension {
-            return self.inner.embed_query(input).await;
+            return Err(ErrorCode::InvalidInput);
         }
         // §20.0 / ADR-0076: hash the exact bytes because the worker embeds them without normalization.
         let input_sha256: [u8; 32] = Sha256::digest(input.query.as_bytes()).into();
@@ -203,13 +206,13 @@ mod tests {
         )
     }
 
-    async fn call_embed(
+    async fn call_embed_result(
         port: &CachedEmbeddingPort,
         scope: &AuthorizationScope,
         workspace_id: WorkspaceId,
         dimension: u32,
         query: &str,
-    ) -> RetrievalEmbeddingOutcome {
+    ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
         let request_id = TenantId::new().0;
         port.embed_query(RetrievalEmbeddingInput {
             authorization: scope,
@@ -223,7 +226,18 @@ mod tests {
             deadline_unix_ms: i64::MAX,
         })
         .await
-        .expect("typed outcome")
+    }
+
+    async fn call_embed(
+        port: &CachedEmbeddingPort,
+        scope: &AuthorizationScope,
+        workspace_id: WorkspaceId,
+        dimension: u32,
+        query: &str,
+    ) -> RetrievalEmbeddingOutcome {
+        call_embed_result(port, scope, workspace_id, dimension, query)
+            .await
+            .expect("typed outcome")
     }
 
     fn stub_for_stamp(
@@ -389,8 +403,9 @@ mod tests {
 
     /// ADR-0140 / M11-EMB4 red proof: if the inner port returns a vector whose provider, model,
     /// revision, declared dimension, actual length, or finiteness disagrees with the configured
-    /// 384d `GenerationStamp` — or if the caller requests a mismatched `input.dimension` —
-    /// `CachedEmbeddingPort` NEVER caches it and NEVER mislabels its stamp.
+    /// 384d `GenerationStamp`, `CachedEmbeddingPort` NEVER caches it and NEVER mislabels its stamp.
+    /// A caller that requests `input.dimension != stamp.dimension` fails closed with
+    /// `InvalidInput` and never reaches the inner port.
     #[test]
     fn mismatched_stamp_or_dimension_never_caches_and_never_mislabels() {
         block_on(async {
@@ -453,8 +468,8 @@ mod tests {
                 }
             }
 
-            // Red case: caller requests input.dimension=1024 on a 384d CachedEmbeddingPort — even if
-            // inner returns a 384d matching vector, cache is bypassed and never stores under 1024d.
+            // Red case: caller requests input.dimension=1024 on a 384d CachedEmbeddingPort. Fail
+            // closed before the inner port, even if inner would have returned a matching 384d vector.
             let bypass_stub = Arc::new(StubEmbeddingPort {
                 outcome: matching.clone(),
                 calls: AtomicUsize::new(0),
@@ -466,14 +481,14 @@ mod tests {
                 NOOP_OBSERVER,
             );
             assert_eq!(
-                call_embed(&bypass_port, &scope, workspace, 1024, query).await,
-                matching
+                call_embed_result(&bypass_port, &scope, workspace, 1024, query).await,
+                Err(ErrorCode::InvalidInput)
             );
             assert_eq!(
-                call_embed(&bypass_port, &scope, workspace, 1024, query).await,
-                matching
+                call_embed_result(&bypass_port, &scope, workspace, 1024, query).await,
+                Err(ErrorCode::InvalidInput)
             );
-            assert_eq!(bypass_stub.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(bypass_stub.calls.load(Ordering::SeqCst), 0);
         });
     }
 }
