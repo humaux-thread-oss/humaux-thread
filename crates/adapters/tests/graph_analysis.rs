@@ -224,6 +224,40 @@ fn member_ids(admin: &mut Client, snapshot_id: Uuid) -> Vec<Uuid> {
         .collect()
 }
 
+struct CheckpointCleanup {
+    tenant: Uuid,
+}
+
+impl CheckpointCleanup {
+    fn arm(tenant: Uuid) -> Self {
+        Self { tenant }
+    }
+
+    fn delete_now(&self, admin: &mut Client) {
+        admin
+            .execute(
+                "DELETE FROM projection.stream_checkpoints WHERE tenant_id = $1",
+                &[&self.tenant],
+            )
+            .expect("delete checkpoint");
+    }
+}
+
+impl Drop for CheckpointCleanup {
+    fn drop(&mut self) {
+        let Some(dsn) = dsn() else {
+            return;
+        };
+        // dep: PostgreSQL(owner) — delete the throwaway tenant checkpoint on success and panic.
+        if let Ok(mut admin) = Client::connect(&dsn, NoTls) {
+            let _ = admin.execute(
+                "DELETE FROM projection.stream_checkpoints WHERE tenant_id = $1",
+                &[&self.tenant],
+            );
+        }
+    }
+}
+
 fn summary_digest(admin: &mut Client, snapshot_id: Uuid) -> String {
     admin
         .query_one(
@@ -408,6 +442,7 @@ fn m28_c2b_ready_digest_reproducible_and_watermark_stale() {
             &[&world.tenant, &world.user],
         )
         .expect("checkpoint");
+    let cleanup = CheckpointCleanup::arm(world.tenant);
     runtime().block_on(async {
         let pool = pool().await;
         // dep: PostgreSQL(owner) — begin watermark invalidation under the consolidation-worker role.
@@ -440,6 +475,15 @@ fn m28_c2b_ready_digest_reproducible_and_watermark_stale() {
         assert!(!reason.trim().is_empty());
         txn.commit().await.expect("commit invalidate");
     });
+    cleanup.delete_now(&mut admin);
+    let left: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM projection.stream_checkpoints WHERE tenant_id = $1",
+            &[&world.tenant],
+        )
+        .expect("checkpoint count")
+        .get(0);
+    assert_eq!(left, 0);
 }
 
 #[test]
