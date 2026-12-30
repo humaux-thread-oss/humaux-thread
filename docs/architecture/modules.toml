@@ -675,12 +675,18 @@ files = [
 kind = "core"
 legacy_m = ["M29"]
 owned_tables = [
+  "private.assertion_conflict_events",
+  "private.assertion_contexts",
   "private.continuity_projects",
   "private.evidence_projects",
   "private.memory_project_revocations",
   "private.memory_projects",
+  "private.project_subject_relation_evidence",
   "private.project_subject_relations",
+  "private.project_task_relation_evidence",
   "private.project_task_relations",
+  "private.relation_predicates",
+  "private.subject_relation_evidence",
   "private.subject_relations",
 ]
 may_depend_on = [
@@ -2750,6 +2756,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 [[shared_file]]
 path = "crates/adapters/tests/recall_envelope_g23.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/relation_bitemporal_ddl.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_association", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
 path = "crates/adapters/tests/relation_kernel.rs"

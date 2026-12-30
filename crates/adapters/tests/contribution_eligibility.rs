@@ -3,8 +3,10 @@
 //!   per failing check in a fixed order; applicability is never a licence; only `role_private_worker` may execute it; the
 //!   verdict set equals the Rust set and the notice categories equal the unit types.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, sqlx, tokio, uuid];
-//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.contribution_notices, control.private_reasoning_domains,
-//!   control.tenants, control.users, control.workspaces, ops.outbox, private.continuity_projects,
+//!   services=[PostgreSQL(any) r=[ops.commit_seq_seq, private.relation_predicates] w=[control.contribution_notices,
+//!   control.private_reasoning_domains,
+//!   control.tenants, control.users, control.workspaces, ops.outbox, private.assertion_contexts,
+//!   private.continuity_projects,
 //!   private.evidence_affects, private.evidence_objects,
 //!   private.evidence_subjects, private.memory_affects, private.memory_applicability, private.memory_evidence,
 //!   private.memory_project_revocations,
@@ -434,17 +436,67 @@ impl Handle {
     }
 
     /// A live relation OUTSIDE the 0249 whitelist (it has no PERSON endpoint today): replica mode skips the guard trigger so
-    /// the predicate's PERSON arm on a reached subject is pinned for the day the whitelist widens.
+    /// the predicate's PERSON arm on a reached subject is pinned for the day the whitelist widens. Replica mode also skips
+    /// `relation_revision_guard`'s 0372 bi-temporal column fill, so we ensure the tenant's `TENANT_GLOBAL` context and pass
+    /// `context_id`, `single_valued`, and `time_mode` explicitly.
     fn relation_unlisted(
         &mut self,
         t: Tenant,
         edge: (Uuid, Uuid, &str),
         authorization: Uuid,
     ) -> Uuid {
+        let (src, dst, kind) = edge;
+        self.admin
+            .execute(
+                "INSERT INTO private.assertion_contexts (tenant_id, context_kind, scope_id) \
+                 VALUES ($1, 'TENANT_GLOBAL', NULL) \
+                 ON CONFLICT (tenant_id) WHERE context_kind = 'TENANT_GLOBAL' DO NOTHING",
+                &[&t.id],
+            )
+            .expect("ensure tenant global assertion context");
+        let context_id: Uuid = self
+            .admin
+            .query_one(
+                "SELECT context_id FROM private.assertion_contexts \
+                  WHERE tenant_id = $1 AND context_kind = 'TENANT_GLOBAL'",
+                &[&t.id],
+            )
+            .expect("lookup tenant global assertion context")
+            .get(0);
+        let pred = self
+            .admin
+            .query_one(
+                "SELECT single_valued, time_mode FROM private.relation_predicates \
+                  WHERE relation_kind = $1",
+                &[&kind],
+            )
+            .expect("lookup relation predicate");
+        let single_valued: bool = pred.get(0);
+        let time_mode: String = pred.get(1);
         self.admin
             .batch_execute("SET session_replication_role = replica")
             .expect("replica mode");
-        let relation = self.relation(t, edge, authorization);
+        let relation: Uuid = self
+            .admin
+            .query_one(
+                "INSERT INTO private.subject_relations \
+                   (tenant_id, relation_id, revision, src_id, dst_id, relation_kind, valid, decided_by, \
+                    factual_evidence_ids, authorization_evidence_id, context_id, single_valued, time_mode) \
+                 VALUES ($1, uuidv7(), 1, $2, $3, $4, '{[2020-01-01,)}'::tstzmultirange, \
+                         'rule:fixture@1', '{}', $5, $6, $7, $8) RETURNING relation_id",
+                &[
+                    &t.id,
+                    &src,
+                    &dst,
+                    &kind,
+                    &authorization,
+                    &context_id,
+                    &single_valued,
+                    &time_mode,
+                ],
+            )
+            .expect("insert unlisted relation")
+            .get(0);
         self.admin
             .batch_execute("SET session_replication_role = DEFAULT")
             .expect("origin mode");

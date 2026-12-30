@@ -1,0 +1,70 @@
+migration_id = "0372_bitemporal_relation_evidence"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.project_task_relations') IS NOT NULL
+   AND to_regclass('private.project_subject_relations') IS NOT NULL
+   AND to_regclass('private.subject_relations') IS NOT NULL
+   AND to_regclass('private.evidence_objects') IS NOT NULL
+   AND to_regclass('control.tenants') IS NOT NULL
+   AND to_regclass('private.relation_predicates') IS NULL
+   AND to_regclass('private.assertion_contexts') IS NULL
+   AND to_regclass('private.project_task_relation_evidence') IS NULL
+   AND to_regclass('private.project_subject_relation_evidence') IS NULL
+   AND to_regclass('private.subject_relation_evidence') IS NULL
+   AND to_regclass('private.assertion_conflict_events') IS NULL
+   AND EXISTS (SELECT FROM pg_available_extensions WHERE name = 'btree_gist')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'private.evidence_objects'::regclass
+               AND conname = 'evidence_objects_tenant_id_unique' AND contype = 'u')
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'btree_gist')
+   AND to_regclass('private.relation_predicates') IS NOT NULL
+   AND to_regclass('private.assertion_contexts') IS NOT NULL
+   AND to_regclass('private.project_task_relation_evidence') IS NOT NULL
+   AND to_regclass('private.project_subject_relation_evidence') IS NOT NULL
+   AND to_regclass('private.subject_relation_evidence') IS NOT NULL
+   AND to_regclass('private.assertion_conflict_events') IS NOT NULL
+   AND (SELECT count(*) FROM private.relation_predicates) = 6
+   AND EXISTS (SELECT FROM private.relation_predicates WHERE relation_kind = 'OWNED_BY' AND single_valued AND time_mode = 'TEMPORAL')
+   AND NOT EXISTS (
+     SELECT 1 FROM control.tenants t
+      WHERE NOT EXISTS (
+        SELECT 1 FROM private.assertion_contexts c
+         WHERE c.tenant_id = t.tenant_id AND c.context_kind = 'TENANT_GLOBAL'
+      )
+   )
+   AND (SELECT bool_and(relrowsecurity AND relforcerowsecurity AND relowner = 'role_migration_owner'::regrole)
+          FROM pg_class
+         WHERE oid IN (
+           'private.assertion_contexts'::regclass,
+           'private.project_task_relation_evidence'::regclass,
+           'private.project_subject_relation_evidence'::regclass,
+           'private.subject_relation_evidence'::regclass,
+           'private.assertion_conflict_events'::regclass
+         ))
+   AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'project_task_relations_known_during_excl' AND contype = 'x')
+   AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'subject_relations_owned_by_excl' AND contype = 'x')
+   AND to_regprocedure('private.check_relation_evidence_dependency_count()') IS NOT NULL
+   AND (SELECT count(*) FROM pg_trigger
+         WHERE tgdeferrable AND tginitdeferred AND NOT tgisinternal
+           AND tgname IN (
+             'project_task_relation_evidence_dependency_count',
+             'project_subject_relation_evidence_dependency_count',
+             'subject_relation_evidence_dependency_count'
+           )) = 3
+   AND has_table_privilege('role_gateway', 'private.relation_predicates', 'SELECT')
+   AND NOT has_table_privilege('role_gateway', 'private.relation_predicates', 'INSERT')
+   AND has_table_privilege('role_gateway', 'private.assertion_contexts', 'INSERT')
+   AND has_column_privilege('role_gateway', 'private.project_task_relations', 'known_to', 'UPDATE')
+   AND NOT has_table_privilege('role_gateway', 'private.project_task_relations', 'UPDATE')
+   AND NOT has_column_privilege('role_gateway', 'private.project_task_relations', 'decided_by', 'UPDATE')
+   AND has_table_privilege('role_gateway', 'private.assertion_conflict_events', 'INSERT')
+   AND NOT has_table_privilege('role_gateway', 'private.assertion_conflict_events', 'UPDATE')
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Keep the new columns, dictionary, contexts, evidence children, and conflict events on binary rollback. Correct a constraint, grant, or trigger in a forward migration. Do not restore unrestricted UPDATE or DELETE on relation revisions."
+backup_restore_requirement = "Use the §46.1 pre-migration restore point. Predicate rows, tenant-global contexts, evidence children, and conflict events are KNOWLEDGE and must survive restore with their relation and evidence parents."
