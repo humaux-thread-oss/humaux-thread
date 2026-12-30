@@ -1,6 +1,6 @@
 //! `domain::lifecycle_types` — shared lifecycle identifiers (§49) and subject kinds (§6.1.3, ADR-0078).
 //! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error]
-//! Called-by: [adapters::graph_snapshot_repo, domain::context::budget_views, tests]
+//! Called-by: [adapters::graph_snapshot_repo, adapters::relation_repo, domain::context::budget_views, domain::relation, tests]
 //! Invariants: [§49 UUIDv7 mint and parse, §78.2 closed-set subject kinds, 0349/0350 labels, 0371 resolution/mention labels, and 0372 bi-temporal labels]
 //! Spec: Baseline §6.1.3; §49; §59; §78.2; ADR-0130
 //! §59 freezes the seven scope ids in `domain::ids`; lifecycle and subject ids live on separate axes.

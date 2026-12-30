@@ -31,7 +31,18 @@ ACCEPTANCE_INPUT = "launch-candidate/coordinate-record-acceptance.schema.json"
 ACCEPTANCE_OUTPUT = "launch-candidate/coordinate-record-acceptance.output.schema.json"
 LOCK_RELEASE_FREEZE = "retired_by_adr_0105_v2_retained"
 VERIFIER_AUTHORIZATION = "server_derived_evidence_origin"
-FREEZE_GATE = "READY_PENDING_K3_K5_AND_OWNER_GATE"
+FREEZE_GATE = "READY_PENDING_OWNER_GATE"
+K3_CATALOG = Path("crates/protocol/src/mcp_catalog.rs")
+K3_PROFILE = Path("crates/protocol/src/mcp_profile.rs")
+K3_MCP = Path("crates/protocol/src/mcp.rs")
+K4_ADAPTER = Path("bins/gateway/src/mcp_application.rs")
+K5_TESTS = Path("bins/gateway/tests/mcp_gateway.rs")
+LAUNCH_PROFILES = {"/mcp": "2026-07-28", "/mcp/legacy": "2025-06-18"}
+LAUNCH_TOOLS = (
+    "context", "continuity", "continuity_publish", "remember", "ingest_status",
+    "recall", "memory", "experience_lookup", "memory_manage", "memory_forget",
+    "artifact", "artifact_upload", "coordinate",
+)
 ORDINARY_METER = "mcp.billable_operations.per_period"
 HANDOFF_INPUT_DIGEST = "fb633c179f8102101d42702872ef745082a8dc5643f48c39449af95e8c232e06"
 HANDOFF_OUTPUT_DIGEST = "6feaf272f11f7d2708fc57ef42a1dd28c1522f5a4f459df7e588e448f1c9e098"
@@ -376,6 +387,402 @@ def launch_contract(adr, v2):
              "removed": dict.fromkeys(removed), "m16_deferred": dict.fromkeys(deferred)}, retired)
 
 
+def check_profile_versions(mapping):
+    if mapping != LAUNCH_PROFILES:
+        raise ValueError("wrong profile/version")
+
+
+def check_advertised_tools(names):
+    listed = list(names)
+    if len(listed) != len(set(listed)):
+        raise ValueError("duplicate tool")
+    if set(listed) != set(LAUNCH_TOOLS) or len(listed) != 13:
+        raise ValueError("launch catalog must advertise 13 unique tools")
+
+
+def check_launch_exclusions(candidate):
+    launch = candidate["launch"]
+    if "coordinate.lock_release" in launch:
+        raise ValueError("coordinate.lock_release reintroduced")
+    leaked = [key for key in launch if "canvas" in key or key.startswith("task_canvas")]
+    tools = {key.split(".", 1)[0] for key in launch}
+    if leaked or "task_canvas" in tools or "coordinate_board" in tools:
+        raise ValueError("task_canvas leaked")
+    if candidate.get("default_exposure") is not False:
+        raise ValueError("candidate default exposure is forbidden")
+
+
+K5_TEST_FNS = (
+    "m26_k5_dual_profile_launch_catalog_parity_and_v2_replay",
+    "m26_k5_s_m1_same_header_handshake_both_profiles",
+)
+ASSERT_RE = re.compile(r"\b(?:assert(?:_eq|_ne)?!|panic!)")
+CAMEL_RE = re.compile(r"(?<!^)(?=[A-Z])")
+
+
+def strip_rust_comments(text):
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        raw = _rust_raw_string_end(text, i)
+        if raw is not None:
+            out.append(text[i:raw])
+            i = raw
+            continue
+        if text[i] == '"':
+            end = _rust_quoted_end(text, i, '"')
+            out.append(text[i:end])
+            i = end
+            continue
+        if text[i] == "'" and _rust_char_literal(text, i):
+            end = _rust_quoted_end(text, i, "'")
+            out.append(text[i:end])
+            i = end
+            continue
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            if nl < 0:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _rust_raw_string_end(text, i):
+    if text[i] != "r":
+        return None
+    j = i + 1
+    hashes = 0
+    while j < len(text) and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= len(text) or text[j] != '"':
+        return None
+    closer = '"' + ("#" * hashes)
+    end = text.find(closer, j + 1)
+    return len(text) if end < 0 else end + len(closer)
+
+
+def _rust_quoted_end(text, i, quote):
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == quote:
+            return j + 1
+        j += 1
+    return len(text)
+
+
+def _rust_char_literal(text, i):
+    if i + 1 >= len(text):
+        return False
+    if text[i + 1] == "\\":
+        return True
+    return i + 2 < len(text) and text[i + 2] == "'"
+
+
+def rust_balanced_span(text, open_idx, open_ch="{", close_ch="}"):
+    if open_idx >= len(text) or text[open_idx] != open_ch:
+        raise ValueError("unbalanced rust delimiter")
+    depth = 0
+    i = open_idx
+    while i < len(text):
+        raw = _rust_raw_string_end(text, i)
+        if raw is not None:
+            i = raw
+            continue
+        if text[i] == '"':
+            i = _rust_quoted_end(text, i, '"')
+            continue
+        if text[i] == "'" and _rust_char_literal(text, i):
+            i = _rust_quoted_end(text, i, "'")
+            continue
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            i = len(text) if nl < 0 else nl + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = len(text) if end < 0 else end + 2
+            continue
+        if text[i] == open_ch:
+            depth += 1
+        elif text[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return open_idx, i + 1
+        i += 1
+    raise ValueError("unbalanced rust delimiter")
+
+
+def rust_fn_body_span(text, name, start=0, end=None):
+    limit = len(text) if end is None else end
+    match = re.search(rf"\bfn\s+{re.escape(name)}\b", text[start:limit])
+    if not match:
+        return None
+    i = start + match.end()
+    paren = bracket = 0
+    while i < limit:
+        raw = _rust_raw_string_end(text, i)
+        if raw is not None:
+            i = raw
+            continue
+        if text[i] == '"':
+            i = _rust_quoted_end(text, i, '"')
+            continue
+        if text[i] == "'" and _rust_char_literal(text, i):
+            i = _rust_quoted_end(text, i, "'")
+            continue
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            i = limit if nl < 0 else nl + 1
+            continue
+        if text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            i = limit if close < 0 else close + 2
+            continue
+        ch = text[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket -= 1
+        elif ch == "{" and paren == 0 and bracket == 0:
+            return rust_balanced_span(text, i)
+        elif ch == ";" and paren == 0 and bracket == 0:
+            return None
+        i += 1
+    return None
+
+
+def rust_fn_body(text, name, start=0, end=None):
+    span = rust_fn_body_span(text, name, start, end)
+    if span is None:
+        return None
+    return text[span[0] + 1:span[1] - 1]
+
+
+def rust_impl_span(text, name):
+    match = re.search(rf"\bimpl(?:\s*<[^>]*>)?\s+{re.escape(name)}\b", text)
+    if not match:
+        return None
+    brace = text.find("{", match.end())
+    if brace < 0:
+        return None
+    return rust_balanced_span(text, brace)
+
+
+def rust_array_body(text, decl):
+    match = re.search(decl, text)
+    if not match:
+        return None
+    open_idx = text.find("[", match.end() - 1)
+    if open_idx < 0:
+        open_idx = text.find("[", match.start())
+    # The declaration itself contains `[Type; N]`; the initializer `[` is the next one after `=`.
+    eq = text.find("=", match.start())
+    open_idx = text.find("[", eq)
+    if open_idx < 0:
+        return None
+    start, end = rust_balanced_span(text, open_idx, "[", "]")
+    return text[start + 1:end - 1]
+
+
+def camel_to_snake(name):
+    return CAMEL_RE.sub("_", name).lower()
+
+
+def require_nonempty_fn(text, name, label, start=0, end=None):
+    body = rust_fn_body(text, name, start, end)
+    if body is None:
+        raise ValueError(f"{label} missing fn {name}")
+    if not body.strip():
+        raise ValueError(f"{label} empty fn body: {name}")
+    return body
+
+
+def check_k3_launch_catalog_text(catalog, profile, mcp, launch_tools):
+    catalog = strip_rust_comments(catalog)
+    profile = strip_rust_comments(profile)
+    mcp = strip_rust_comments(mcp)
+    if "pub struct LaunchCatalog" not in catalog:
+        raise ValueError("K3 LaunchCatalog missing struct LaunchCatalog")
+    native = re.search(r'pub const MCP_NATIVE_PROTOCOL: &str = "([^"]+)";', mcp)
+    legacy = re.search(r'pub const MCP_LEGACY_PROTOCOL: &str = "([^"]+)";', mcp)
+    if not native or native.group(1) != "2026-07-28" or not legacy or legacy.group(1) != "2025-06-18":
+        raise ValueError("K3 wrong protocol version")
+    array = rust_array_body(mcp, r"pub const LAUNCH_TOOL_SET: \[LaunchToolName; 13\] = \[")
+    if array is None:
+        raise ValueError("K3 missing LAUNCH_TOOL_SET")
+    tools = [camel_to_snake(name) for name in re.findall(r"LaunchToolName::([A-Za-z0-9_]+)", array)]
+    if len(tools) != 13 or len(set(tools)) != 13:
+        raise ValueError("K3 LAUNCH_TOOL_SET must contain 13 unique tools")
+    if set(tools) != set(launch_tools):
+        raise ValueError("K3 LAUNCH_TOOL_SET drifted from launch_ops tools")
+    if "task_canvas" in tools or "coordinate_board" in tools:
+        raise ValueError("K3 LAUNCH_TOOL_SET leaked excluded tool")
+    impl = rust_impl_span(catalog, "LaunchCatalog")
+    if impl is None:
+        raise ValueError("K3 LaunchCatalog missing impl")
+    for name in ("load_for_protocol", "catalog_fingerprint", "trusted_catalog"):
+        require_nonempty_fn(catalog, name, "K3", impl[0], impl[1])
+    for name in ("flat_launch_profile", "validate_launch"):
+        require_nonempty_fn(profile, name, "K3")
+
+
+def check_k4_adapter_parity_text(adapter, launch):
+    adapter = strip_rust_comments(adapter)
+    array = rust_array_body(adapter, r"pub const LAUNCH_SUPPORTED_OPERATION_KEYS: \[&str; 26\] = \[")
+    if array is None:
+        raise ValueError("K4 26-op table missing")
+    keys = re.findall(r'"([^"]+)"', array)
+    if len(keys) != 26 or len(set(keys)) != 26:
+        raise ValueError("K4 LAUNCH_SUPPORTED_OPERATION_KEYS must contain 26 unique ops")
+    if "coordinate.lock_release" in keys:
+        raise ValueError("K4 coordinate.lock_release reintroduced")
+    if any("canvas" in key or key.startswith("task_canvas") for key in keys):
+        raise ValueError("K4 task_canvas leaked")
+    expected = set(launch)
+    actual = set(keys)
+    missing = sorted(expected - actual)
+    extra = sorted(actual - expected)
+    if missing:
+        raise ValueError("K4 adapter missing launch op: " + ", ".join(missing))
+    if extra:
+        raise ValueError("K4 adapter extra launch op: " + ", ".join(extra))
+    body = require_nonempty_fn(adapter, "invoke_launch", "K4")
+    if "LAUNCH_SUPPORTED_OPERATION_KEYS" not in body and "validated_launch" not in body:
+        raise ValueError("K4 invoke_launch missing validation helper")
+
+
+def index_rust_fns(text):
+    found = {}
+    for match in re.finditer(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b", text):
+        name = match.group(1)
+        span = rust_fn_body_span(text, name, match.start())
+        if span is None:
+            continue
+        found.setdefault(name, text[span[0] + 1:span[1] - 1])
+    return found
+
+
+def k5_reachable_names(text, roots):
+    fns = index_rust_fns(text)
+    pending = list(roots)
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        body = fns.get(name)
+        if body is None:
+            continue
+        for called in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body):
+            if called in fns and called not in seen:
+                pending.append(called)
+    return seen, fns
+
+
+def k5_reachable_evidence(text, roots):
+    names, fns = k5_reachable_names(text, roots)
+    return "\n".join(fns[name] for name in names if name in fns)
+
+
+def check_k5_evidence_text(tests):
+    tests = strip_rust_comments(tests)
+    bodies = {}
+    for name in K5_TEST_FNS:
+        body = rust_fn_body(tests, name)
+        if body is None:
+            raise ValueError(f"K5 evidence missing {name}")
+        if not body.strip():
+            raise ValueError(f"K5 empty test body: {name}")
+        bodies[name] = body
+    evidence = k5_reachable_evidence(tests, K5_TEST_FNS)
+    if not ASSERT_RE.search(evidence):
+        raise ValueError("K5 missing active assertion")
+    if "/mcp" not in evidence or "/mcp/legacy" not in evidence:
+        raise ValueError("K5 missing /mcp or /mcp/legacy coverage")
+    native_ok = "2026-07-28" in evidence or "MCP_NATIVE_PROTOCOL" in evidence
+    legacy_ok = "2025-06-18" in evidence or "MCP_LEGACY_PROTOCOL" in evidence
+    if not native_ok or not legacy_ok:
+        raise ValueError("K5 missing protocol version coverage")
+    if not re.search(r"\b13\b", evidence) or not re.search(r"\b26\b", evidence):
+        raise ValueError("K5 missing 13-tool/26-op parity")
+    if "lock_release" not in evidence or "task_canvas" not in evidence:
+        raise ValueError("K5 missing lock_release or task_canvas exclusion")
+    if "401" not in evidence or "unauthenticated" not in evidence:
+        raise ValueError("K5 missing unauthenticated rejection")
+    if "wrong native protocol" not in evidence or "400" not in evidence:
+        raise ValueError("K5 missing wrong native protocol rejection")
+    return bodies
+
+
+def check_k3_launch_catalog():
+    launch = json.loads((HERE / "launch_ops.json").read_text())["launch"]
+    tools = sorted({action.split(".", 1)[0] for action in launch})
+    check_k3_launch_catalog_text(
+        K3_CATALOG.read_text(), K3_PROFILE.read_text(), K3_MCP.read_text(), tools
+    )
+
+
+def check_k4_adapter_parity(launch):
+    check_k4_adapter_parity_text(K4_ADAPTER.read_text(), launch)
+
+
+def check_k5_evidence_markers():
+    check_k5_evidence_text(K5_TESTS.read_text())
+
+
+def replace_rust_fn_body(text, name, inner):
+    span = rust_fn_body_span(text, name)
+    if span is None:
+        raise ValueError(f"cannot replace missing fn {name}")
+    return text[:span[0] + 1] + inner + text[span[1] - 1:]
+
+
+def comment_rust_fn_asserts(text, names):
+    lines = text.splitlines(keepends=True)
+    spans = []
+    for name in names:
+        span = rust_fn_body_span(text, name)
+        if span is None:
+            raise ValueError(f"cannot comment missing fn {name}")
+        spans.append(span)
+    offsets = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line)
+    out = []
+    pos = 0
+    for line in lines:
+        start = pos
+        pos += len(line)
+        if any(span[0] <= start < span[1] for span in spans) and ASSERT_RE.search(line) and not line.lstrip().startswith("//"):
+            out.append("// " + line)
+        else:
+            out.append(line)
+    return "".join(out)
+
+
 def reconcile_launch(candidate, v2, contract, *, freeze=False):
     actions, changed, inputs, new_scopes, v2_only, retired = contract
     launch = candidate["launch"]
@@ -607,6 +1014,31 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
             with self.assertRaisesRegex(ValueError, "retirement disposition missing or drifted"):
                 reconcile_launch({**candidate, "retired": missing_freeze}, v2, contract)
 
+        def test_rejects_wrong_profile_version(self):
+            with self.assertRaisesRegex(ValueError, "wrong profile/version"):
+                check_profile_versions({"/mcp": "2025-06-18", "/mcp/legacy": "2026-07-28"})
+            with self.assertRaisesRegex(ValueError, "wrong profile/version"):
+                check_profile_versions({"/mcp": "2026-07-28"})
+
+        def test_rejects_duplicate_tool(self):
+            with self.assertRaisesRegex(ValueError, "duplicate tool"):
+                check_advertised_tools([*LAUNCH_TOOLS, "artifact"])
+
+        def test_rejects_lock_release_reintroduced_into_launch(self):
+            leaked = {**candidate, "launch": {**launch, "coordinate.lock_release": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "lock_release reintroduced"):
+                check_launch_exclusions(leaked)
+            with self.assertRaisesRegex(ValueError, "unexpected launch action: coordinate.lock_release"):
+                reconcile_launch(leaked, v2, contract)
+
+        def test_rejects_task_canvas_leak(self):
+            leaked = {**candidate, "launch": {**launch, "coordinate.canvas_update": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "task_canvas leaked"):
+                check_launch_exclusions(leaked)
+            board = {**candidate, "launch": {**launch, "coordinate_board.canvas_get": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "task_canvas leaked"):
+                check_launch_exclusions(board)
+
         def test_rejects_handoff_and_acceptance_schema_drift(self):
             with self.assertRaisesRegex(AssertionError, "coordinate.handoff: additionalProperties"):
                 check_handoff_schemas({**handoff_input, "additionalProperties": True}, handoff_output,
@@ -619,7 +1051,145 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
                 check_acceptance_schemas({**acceptance_input, "then": {"required": []}},
                                          acceptance_output, launch["coordinate.record_acceptance"])
 
+        def test_rejects_k3_missing_or_renamed_launch_tool(self):
+            mcp = K3_MCP.read_text().replace("LaunchToolName::Coordinate,", "LaunchToolName::Code,", 1)
+            tools = sorted({action.split(".", 1)[0] for action in launch})
+            with self.assertRaisesRegex(ValueError, "K3 LAUNCH_TOOL_SET drifted from launch_ops tools"):
+                check_k3_launch_catalog_text(K3_CATALOG.read_text(), K3_PROFILE.read_text(), mcp, tools)
+
+        def test_rejects_k3_wrong_protocol_version(self):
+            mcp = K3_MCP.read_text().replace(
+                'MCP_NATIVE_PROTOCOL: &str = "2026-07-28"',
+                'MCP_NATIVE_PROTOCOL: &str = "2025-06-18"',
+                1,
+            )
+            tools = sorted({action.split(".", 1)[0] for action in launch})
+            with self.assertRaisesRegex(ValueError, "K3 wrong protocol version"):
+                check_k3_launch_catalog_text(K3_CATALOG.read_text(), K3_PROFILE.read_text(), mcp, tools)
+
+        def test_rejects_k3_commented_out_catalog_methods(self):
+            tools = sorted({action.split(".", 1)[0] for action in launch})
+            catalog = K3_CATALOG.read_text()
+            profile = K3_PROFILE.read_text()
+            mcp = K3_MCP.read_text()
+            impl = rust_impl_span(catalog, "LaunchCatalog")
+            self.assertIsNotNone(impl)
+            for needle, missing in (
+                ("    pub fn load_for_protocol", "load_for_protocol"),
+                ("    pub fn catalog_fingerprint", "catalog_fingerprint"),
+                ("    pub fn trusted_catalog(&self) -> Result<TrustedLaunchCatalog, ErrorCode>", "trusted_catalog"),
+            ):
+                commented = (
+                    catalog[:impl[0]]
+                    + catalog[impl[0]:impl[1]].replace(needle, "    // " + needle.strip(), 1)
+                    + catalog[impl[1]:]
+                )
+                with self.subTest(method=missing), self.assertRaisesRegex(
+                    ValueError, "K3 missing fn " + missing
+                ):
+                    check_k3_launch_catalog_text(commented, profile, mcp, tools)
+
+        def test_rejects_k3_empty_validate_launch_body(self):
+            profile = replace_rust_fn_body(K3_PROFILE.read_text(), "validate_launch", "\n")
+            tools = sorted({action.split(".", 1)[0] for action in launch})
+            with self.assertRaisesRegex(ValueError, "K3 empty fn body: validate_launch"):
+                check_k3_launch_catalog_text(
+                    K3_CATALOG.read_text(), profile, K3_MCP.read_text(), tools
+                )
+
+        def test_rejects_k4_missing_op(self):
+            adapter = K4_ADAPTER.read_text().replace('"coordinate.handoff"', '"coordinate.task_block"', 1)
+            with self.assertRaisesRegex(ValueError, "K4 adapter missing launch op: coordinate.handoff"):
+                check_k4_adapter_parity_text(adapter, launch)
+
+        def test_rejects_k4_reintroduced_lock_release_or_task_canvas(self):
+            adapter = K4_ADAPTER.read_text()
+            leaked_lock = adapter.replace(
+                '    "coordinate.record_acceptance",\n',
+                '    "coordinate.record_acceptance",\n    "coordinate.lock_release",\n',
+                1,
+            )
+            with self.assertRaisesRegex(ValueError, "K4 LAUNCH_SUPPORTED_OPERATION_KEYS must contain 26 unique ops"):
+                check_k4_adapter_parity_text(leaked_lock, launch)
+            leaked_canvas = adapter.replace(
+                '    "coordinate.record_acceptance",\n',
+                '    "coordinate.record_acceptance",\n    "coordinate.canvas_update",\n',
+                1,
+            )
+            with self.assertRaisesRegex(ValueError, "K4 LAUNCH_SUPPORTED_OPERATION_KEYS must contain 26 unique ops"):
+                check_k4_adapter_parity_text(leaked_canvas, launch)
+            swapped_lock = adapter.replace('"coordinate.handoff"', '"coordinate.lock_release"', 1)
+            with self.assertRaisesRegex(ValueError, "K4 coordinate.lock_release reintroduced"):
+                check_k4_adapter_parity_text(swapped_lock, launch)
+            swapped_canvas = adapter.replace('"coordinate.handoff"', '"task_canvas.get"', 1)
+            with self.assertRaisesRegex(ValueError, "K4 task_canvas leaked"):
+                check_k4_adapter_parity_text(swapped_canvas, launch)
+
+        def test_rejects_k4_duplicate_or_wrong_count(self):
+            adapter = K4_ADAPTER.read_text().replace(
+                '"coordinate.record_acceptance"', '"coordinate.handoff"', 1
+            )
+            with self.assertRaisesRegex(ValueError, "K4 LAUNCH_SUPPORTED_OPERATION_KEYS must contain 26 unique ops"):
+                check_k4_adapter_parity_text(adapter, launch)
+
+        def test_rejects_k4_empty_or_stub_invoke_launch(self):
+            empty = replace_rust_fn_body(K4_ADAPTER.read_text(), "invoke_launch", "\n")
+            with self.assertRaisesRegex(ValueError, "K4 empty fn body: invoke_launch"):
+                check_k4_adapter_parity_text(empty, launch)
+            stub = replace_rust_fn_body(
+                K4_ADAPTER.read_text(),
+                "invoke_launch",
+                "\n        Err(ErrorCode::Internal)\n    ",
+            )
+            with self.assertRaisesRegex(ValueError, "K4 invoke_launch missing validation helper"):
+                check_k4_adapter_parity_text(stub, launch)
+
+        def test_rejects_k5_missing_test_function(self):
+            tests = K5_TESTS.read_text().replace(
+                "fn m26_k5_s_m1_same_header_handshake_both_profiles",
+                "fn m26_k5_removed_handshake",
+                1,
+            )
+            with self.assertRaisesRegex(
+                ValueError, "K5 evidence missing m26_k5_s_m1_same_header_handshake_both_profiles"
+            ):
+                check_k5_evidence_text(tests)
+
+        def test_rejects_k5_empty_test_body(self):
+            tests = replace_rust_fn_body(
+                K5_TESTS.read_text(),
+                "m26_k5_dual_profile_launch_catalog_parity_and_v2_replay",
+                "\n",
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "K5 empty test body: m26_k5_dual_profile_launch_catalog_parity_and_v2_replay",
+            ):
+                check_k5_evidence_text(tests)
+
+        def test_rejects_k5_commented_out_assertion(self):
+            raw = K5_TESTS.read_text()
+            reachable, _ = k5_reachable_names(strip_rust_comments(raw), K5_TEST_FNS)
+            tests = comment_rust_fn_asserts(raw, reachable)
+            with self.assertRaisesRegex(ValueError, "K5 missing active assertion"):
+                check_k5_evidence_text(tests)
+
+        def test_rejects_k5_dropped_legacy_or_wrong_protocol_assertion(self):
+            tests = K5_TESTS.read_text().replace("/mcp/legacy", "/mcp/retired")
+            with self.assertRaisesRegex(ValueError, "K5 missing /mcp or /mcp/legacy coverage"):
+                check_k5_evidence_text(tests)
+            dropped = K5_TESTS.read_text().replace("wrong native protocol", "native protocol ok")
+            dropped = dropped.replace("assert_eq!(wrong_status, 400, \"{wrong}\");", "")
+            with self.assertRaisesRegex(ValueError, "K5 missing wrong native protocol rejection"):
+                check_k5_evidence_text(dropped)
+
     inventory = reconcile_launch(candidate, v2, contract)
+    check_profile_versions(PROTOCOL)
+    check_advertised_tools(sorted({action.split(".", 1)[0] for action in launch}))
+    check_launch_exclusions(candidate)
+    check_k3_launch_catalog()
+    check_k4_adapter_parity(launch)
+    check_k5_evidence_markers()
     cases = unittest.defaultTestLoader.loadTestsFromTestCase(LaunchReconciliation)
     assert unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful(), "M00-PRELOCK launch reconciliation failed"
     if freeze:
