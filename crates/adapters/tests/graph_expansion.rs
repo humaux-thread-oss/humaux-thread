@@ -1,11 +1,11 @@
 //! `adapters::tests::graph_expansion` — PG19 gates G-M28-4, G-M28-6, G-M28-7, G-M28-8 and the hidden-evidence hop.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-retrieval, humaux-testkit, postgres, time, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, time, tokio, uuid];
 //!   services=[PostgreSQL(owner) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, private.evidence_mentions, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, private.memory_subjects, private.subject_relations, private.subjects],
 //!   PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::graph_expansion_repo, adapters::postgres, application::graph_expansion_port, domain::identity, domain::ids,
-//!   humaux-testkit, retrieval::graph]
+//!   humaux-testkit, retrieval::envelope, retrieval::graph, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [hidden intermediates cannot bridge; skipped, timeout, and empty stay distinct; advisory slots are cross-process]
 //! Spec: ADR-0146; ADR-0145
@@ -18,7 +18,9 @@ use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::graph_expansion_port::{GraphExpansionPort, GraphExpansionRequest};
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
+use humaux_retrieval::envelope::graph_expand_capped_degradation;
 use humaux_retrieval::graph::{GraphExpansionBudget, GraphLegStatus, GraphTruncationReason};
+use humaux_telemetry::degrade::DegradeCode;
 use postgres::{Client, NoTls};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -691,9 +693,9 @@ fn release_graph_slots(holders: Vec<Client>) {
     }
 }
 
-fn expand_six(req: &GraphExpansionRequest) -> Vec<humaux_retrieval::graph::GraphLeg> {
+fn expand_n(req: &GraphExpansionRequest, count: usize) -> Vec<humaux_retrieval::graph::GraphLeg> {
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..6)
+        let handles: Vec<_> = (0..count)
             .map(|_| {
                 let req = req.clone();
                 scope.spawn(move || expand_unguarded(&req))
@@ -704,6 +706,10 @@ fn expand_six(req: &GraphExpansionRequest) -> Vec<humaux_retrieval::graph::Graph
             .map(|handle| handle.join().expect("caller"))
             .collect()
     })
+}
+
+fn expand_six(req: &GraphExpansionRequest) -> Vec<humaux_retrieval::graph::GraphLeg> {
+    expand_n(req, 6)
 }
 
 fn assert_all_skipped_no_slot(legs: &[humaux_retrieval::graph::GraphLeg]) {
@@ -784,6 +790,37 @@ fn seed_six_caller_world(admin: &mut Client) -> (GraphExpansionRequest, Uuid) {
     )
 }
 
+fn admitted_count(legs: &[humaux_retrieval::graph::GraphLeg]) -> usize {
+    legs.iter()
+        .filter(|leg| leg.status != GraphLegStatus::SkippedNoSlot)
+        .count()
+}
+
+fn assert_admitted_contain_target(legs: &[humaux_retrieval::graph::GraphLeg], target: Uuid) {
+    assert!(
+        legs.iter()
+            .filter(|leg| leg.status != GraphLegStatus::SkippedNoSlot)
+            .all(|leg| item_ids(leg).contains(&target)),
+        "every admitted caller must expand the seeded target"
+    );
+}
+
+fn assert_six_caller_admission(
+    peak: i64,
+    finished: &[humaux_retrieval::graph::GraphLeg],
+    target: Uuid,
+) {
+    assert!(
+        peak <= 4,
+        "six concurrent callers admitted a fifth active traversal"
+    );
+    assert_eq!(finished.len(), 6);
+    let admitted = admitted_count(finished);
+    assert!(admitted >= 1, "six concurrent callers admitted nobody");
+    assert!(admitted <= 4, "more than four callers entered expansion");
+    assert_admitted_contain_target(finished, target);
+}
+
 #[test]
 fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
     let _guard = serial();
@@ -791,7 +828,8 @@ fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
     let mut admin = connect_admin();
     let (req, target) = seed_six_caller_world(&mut admin);
 
-    let holders = hold_graph_slots(4);
+    let mut holders = hold_graph_slots(4);
+    assert_eq!(held_slot_count(&mut admin), 4);
     let started = std::time::Instant::now();
     let skipped = expand_six(&req);
     assert!(
@@ -799,25 +837,38 @@ fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
         "fifth and sixth callers must skip instead of waiting for a slot"
     );
     assert_all_skipped_no_slot(&skipped);
+    assert_eq!(admitted_count(&skipped), 0);
+    assert_eq!(skipped.len() - admitted_count(&skipped), 6);
+
+    holders
+        .pop()
+        .expect("holder")
+        .batch_execute("ROLLBACK")
+        .expect("release one slot");
+    assert_eq!(held_slot_count(&mut admin), 3);
+    let (peak_one_free, finished_one_free) = peak_slots_during_six(&req);
+    assert_six_caller_admission(peak_one_free, &finished_one_free, target);
+    release_graph_slots(holders);
+
+    let holders = hold_graph_slots(4);
+    assert_eq!(held_slot_count(&mut admin), 4);
+    let started = std::time::Instant::now();
+    let fifth_sixth = expand_n(&req, 2);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "fifth and sixth callers must skip instead of waiting for a slot"
+    );
+    assert_eq!(fifth_sixth.len(), 2);
+    for leg in &fifth_sixth {
+        assert_eq!(leg.status, GraphLegStatus::SkippedNoSlot);
+        assert_eq!(leg.truncation_reason, GraphTruncationReason::SlotSaturated);
+        assert!(!leg.complete);
+        assert!(leg.items.is_empty());
+    }
     release_graph_slots(holders);
 
     let (peak, finished) = peak_slots_during_six(&req);
-    assert!(
-        peak <= 4,
-        "six concurrent callers admitted a fifth active traversal"
-    );
-    assert_eq!(finished.len(), 6);
-    let admitted = finished
-        .iter()
-        .filter(|leg| leg.status != GraphLegStatus::SkippedNoSlot)
-        .count();
-    assert!(admitted <= 4, "more than four callers entered expansion");
-    assert!(
-        finished.iter().all(|leg| {
-            item_ids(leg).contains(&target) || leg.status == GraphLegStatus::SkippedNoSlot
-        }),
-        "each caller must either expand or skip"
-    );
+    assert_six_caller_admission(peak, &finished, target);
 }
 
 #[test]
@@ -1277,4 +1328,40 @@ fn m28_b1_traversal_state_cap_trips_before_output_nodes() {
         GraphTruncationReason::TraversalStateCap
     );
     assert!(leg.items.len() < 8);
+}
+
+#[test]
+fn m28_b2_visible_seeds_over_max_seeds_report_seed_cap() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    let mut seeds = Vec::new();
+    for index in 0..13 {
+        seeds.push(insert_memory(
+            &mut admin,
+            world.tenant,
+            world.domain,
+            &format!("seed-cap-{index}"),
+            "TENANT_SHARED",
+            None,
+        ));
+    }
+    let before = humaux_telemetry::degrade::degrade_total_count(DegradeCode::GraphExpandCapped);
+    let leg = expand(&request(
+        scope(world.tenant, world.user, world.workspace),
+        seeds,
+        GraphExpansionBudget::adr_defaults(),
+    ));
+    assert!(!leg.complete);
+    assert_eq!(leg.status, GraphLegStatus::Truncated);
+    assert_eq!(leg.truncation_reason, GraphTruncationReason::SeedCap);
+    assert_eq!(
+        graph_expand_capped_degradation(&leg),
+        vec![DegradeCode::GraphExpandCapped]
+    );
+    assert_eq!(
+        humaux_telemetry::degrade::degrade_total_count(DegradeCode::GraphExpandCapped),
+        before + 2,
+        "expand emits once and the assertion helper emits once"
+    );
 }

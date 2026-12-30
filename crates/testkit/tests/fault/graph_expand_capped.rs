@@ -41,6 +41,16 @@ fn capped_leg() -> GraphLeg {
     .unwrap()
 }
 
+fn seed_capped_leg() -> GraphLeg {
+    GraphLeg::try_new(
+        GraphLegStatus::Truncated,
+        vec![GraphItem::new(memory(2), Vec::new()).unwrap()],
+        GraphTruncationReason::SeedCap,
+        1,
+    )
+    .unwrap()
+}
+
 fn assert_non_cap_legs_do_not_degrade(expected_count: u64) {
     for leg in [
         completed_leg(),
@@ -78,4 +88,20 @@ fn graph_expand_capped_increments_counter_and_reports_both_forms() {
     });
 
     assert_non_cap_legs_do_not_degrade(after);
+
+    let seed_before = degrade_total_count(code);
+    let seed_codes = graph_expand_capped_degradation(&seed_capped_leg());
+    assert_eq!(
+        seed_codes
+            .iter()
+            .map(|item| item.line_format())
+            .collect::<Vec<_>>(),
+        ["GRAPH_EXPAND_CAPPED"]
+    );
+    assert!(!seed_capped_leg().complete);
+    assert_eq!(
+        degrade_total_count(code),
+        seed_before + 1,
+        "a SeedCap leg must emit GraphExpandCapped"
+    );
 }

@@ -1013,7 +1013,8 @@ fn graph_leg_hit_expansion_cap(leg: &GraphLeg) -> bool {
         && leg.status == GraphLegStatus::Truncated
         && matches!(
             leg.truncation_reason,
-            GraphTruncationReason::DepthCap
+            GraphTruncationReason::SeedCap
+                | GraphTruncationReason::DepthCap
                 | GraphTruncationReason::NeighborCap
                 | GraphTruncationReason::OutputNodeCap
                 | GraphTruncationReason::TraversalStateCap

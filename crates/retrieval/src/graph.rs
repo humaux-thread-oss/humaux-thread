@@ -196,6 +196,7 @@ impl GraphPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphTruncationReason {
     None,
+    SeedCap,
     DepthCap,
     NeighborCap,
     OutputNodeCap,
