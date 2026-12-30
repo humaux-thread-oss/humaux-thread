@@ -1200,6 +1200,7 @@ files = [
   "crates/adapters/src/graph_expansion_repo.rs",
   "crates/adapters/src/graph_snapshot_repo.rs",
   "crates/adapters/tests/graph_expansion.rs",
+  "crates/adapters/tests/graph_expansion_e_m28_1.rs",
 ]
 kind = "core"
 legacy_m = ["M28"]
