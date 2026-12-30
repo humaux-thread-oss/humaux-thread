@@ -20,11 +20,6 @@
 # --- dod -------------------------------------------------------------------
 
 [[dod]]
-id = "DOD-011"
-owner = "M19"
-reason = "no verifier registered in crates/testkit/src/dod.rs; tombstone/purge has no production caller yet (card 43)"
-
-[[dod]]
 id = "DOD-015"
 owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no evaluator, fixture or baseline_min for continuation_198_v2 (see the benchset row)"
@@ -40,19 +35,9 @@ owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; ProfileFingerprint exists but no benchmark runner uses it"
 
 [[dod]]
-id = "DOD-021"
-owner = "M10"
-reason = "no verifier registered in crates/testkit/src/dod.rs; read-side refusal pending (card 37b)"
-
-[[dod]]
 id = "DOD-022"
 owner = "M11"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no rerank stage yet (card 52)"
-
-[[dod]]
-id = "DOD-037"
-owner = "M02"
-reason = "no verifier registered in crates/testkit/src/dod.rs; pure logic only, no endpoint (card 55)"
 
 [[dod]]
 id = "DOD-038"
@@ -60,39 +45,9 @@ owner = "M02"
 reason = "no verifier registered in crates/testkit/src/dod.rs; hash_password and API-key rehash exist, no endpoint (card 55)"
 
 [[dod]]
-id = "DOD-039"
-owner = "M02"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no endpoint to test enumeration end to end (card 55)"
-
-[[dod]]
-id = "DOD-040"
-owner = "M02"
-reason = "no verifier registered in crates/testkit/src/dod.rs; session_still_valid exists, no browser session path (card 55)"
-
-[[dod]]
 id = "DOD-042"
 owner = "M02"
 reason = "no verifier registered in crates/testkit/src/dod.rs; notification record separate from email delivery, partial (card 55)"
-
-[[dod]]
-id = "DOD-043"
-owner = "M26"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no OAuth/PKCE/CIMD code (card 50)"
-
-[[dod]]
-id = "DOD-045"
-owner = "M04"
-reason = "no verifier registered in crates/testkit/src/dod.rs; entitlement projector has no production caller (card 56)"
-
-[[dod]]
-id = "DOD-046"
-owner = "M04"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no plan_versions table or PlanVersion type (card 56)"
-
-[[dod]]
-id = "DOD-047"
-owner = "M04"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no billing inbox (card 56)"
 
 [[dod]]
 id = "DOD-049"
@@ -103,16 +58,6 @@ reason = "no verifier registered in crates/testkit/src/dod.rs; referral/credit l
 id = "DOD-055"
 owner = "M24"
 reason = "verifier is an #[ignore] lane test needing the a:mechanism_fixture database (HUMAUX_MECHANISM_FIXTURE, role_admin DSNs): the serial-lane job provides it, the lint job does not, so G80-33 rule 5 cannot execute it here"
-
-[[dod]]
-id = "DOD-057"
-owner = "M11"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no max_rerank_tokens config and no rerank stage (card 52)"
-
-[[dod]]
-id = "DOD-059"
-owner = "M12"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no cache exists"
 
 [[dod]]
 id = "DOD-060"

@@ -2,9 +2,9 @@
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, time, tokio, uuid];
 //!   services=[PostgreSQL(owner) r=[control.entitlement_grants, control.subscriptions, control.subscription_events, control.entitlement_snapshots]
 //!   w=[control.tenants, control.plans, control.plan_versions, control.billing_inbox, control.entitlement_grants] x=[control.billing_inbox_settle],
-//!   PostgreSQL(role_maintenance) x=[control.billing_apply_subscription]]; env=[];
-//!   modules=[adapters::billing_processor_repo, adapters::entitlement_repo, adapters::postgres, adapters::tests::support::throwaway_db,
-//!   application::billing, domain::billing, domain::error, domain::ids, humaux-testkit]
+//!   PostgreSQL(role_maintenance) x=[control.billing_apply_subscription], PostgreSQL(role_private_worker), PostgreSQL(role_gateway)]; env=[];
+//!   modules=[adapters::billing_processor_repo, adapters::cost_repo, adapters::entitlement_repo, adapters::postgres, adapters::quota_repo, adapters::tests::support::throwaway_db,
+//!   application::billing, domain::billing, domain::error, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [isolated migrated database; writes through maintenance doors; owner readback asserts full objects/counts]
 //! Spec: Baseline §71.3; §76; §78.2; §79.2
@@ -356,5 +356,175 @@ fn apply_refuses_mismatched_tenant_guc() {
             assert_eq!(refusal.as_database_error().and_then(|e| e.code()).as_deref(), Some("42501"));
             txn.rollback().await.unwrap();
         });
+    });
+}
+
+fn record_cost_event(rt: &tokio::runtime::Runtime, dsn: &str, tenant: TenantId) {
+    rt.block_on(async {
+        use sqlx::Connection as _;
+        // dep: PostgreSQL(owner) — transaction in this test's throwaway database
+        let mut conn = sqlx::PgConnection::connect(dsn).await.unwrap();
+        let mut txn = conn.begin().await.unwrap();
+        // dep: PostgreSQL(role_private_worker) — producer cost role
+        sqlx::query("SET LOCAL ROLE role_private_worker")
+            .execute(&mut *txn)
+            .await
+            .unwrap();
+        let month = time::Date::from_ordinal_date(2026, 274).unwrap();
+        let cost_event = |period| humaux_adapters::cost_repo::CostEvent {
+            tenant_id: tenant.0,
+            cost_kind: humaux_adapters::cost_repo::CostKind::WorkerComputeUnits,
+            quantity: 1.0,
+            unit: "unit".into(),
+            estimated_unit_cost: Some(0.25),
+            estimated_cost: 0.25,
+            source: "dod-045".into(),
+            period,
+        };
+        assert_eq!(
+            humaux_adapters::cost_repo::record_in_txn(&mut txn, cost_event(None)).await,
+            Err(ErrorCode::InvalidInput)
+        );
+        humaux_adapters::cost_repo::record_in_txn(&mut txn, cost_event(Some(month)))
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+    });
+}
+
+fn consume_quota_window(
+    h: &Handle,
+    gateway: &humaux_adapters::postgres::RuntimeDbPool,
+    auth: &humaux_domain::identity::AuthorizationScope,
+    tenant: TenantId,
+    fp: &str,
+) {
+    h.rt.block_on(async {
+        humaux_adapters::quota_repo::issue_window(&h.pool, tenant)
+            .await
+            .unwrap();
+        let reserved = humaux_adapters::quota_repo::reserve_bmo(
+            gateway,
+            auth,
+            Uuid::now_v7(),
+            "memory.remember",
+            fp,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        let humaux_adapters::quota_repo::ReserveResult::Created(res) = reserved else {
+            panic!("expected fresh quota reservation, got {reserved:?}");
+        };
+        humaux_adapters::quota_repo::finish_reservation(gateway, auth, &res, true)
+            .await
+            .unwrap();
+    });
+}
+
+/// DOD-045: Subscription, Entitlement, Quota, and Cost stay decoupled across doors, state, and ACLs.
+#[test]
+fn dod_045_subscription_entitlement_quota_cost_four_way_separation() {
+    run_db_fixture::<Fixture, _>("dod_045_four_way_separation", |mut h| {
+        let (tenant, base_paid, free) = seed(&mut h);
+        let paid: Uuid = h
+            .admin
+            .query_one(
+                "INSERT INTO control.plan_versions \
+                   (plan_id, version, price_cents, billing_interval, entitlement_template, lease_block, valid_from) \
+                 SELECT plan_id, 3, price_cents, billing_interval, \
+                   jsonb_build_object( \
+                     'feature.byok', true, \
+                     'mcp.billable_operations.per_period', jsonb_build_object( \
+                       'limit', 1, 'period', 'subscription_period', 'charge_policy', 'success_only')), \
+                   1, clock_timestamp() \
+                 FROM control.plan_versions WHERE plan_version_id = $1 \
+                 RETURNING plan_version_id",
+                &[&base_paid],
+            )
+            .unwrap()
+            .get(0);
+
+        // 1) Subscription Active projects Entitlement snapshot with per-period quota terms.
+        assert_eq!(
+            apply(&h, tenant, (paid, free), "evt_sep_1", S::Active),
+            Ok(true)
+        );
+        let active_snap: Value = h
+            .admin
+            .query_one(
+                "SELECT effective FROM control.entitlement_snapshots WHERE tenant_id = $1",
+                &[&tenant.0],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(active_snap["feature.byok"], json!(true));
+
+        // 2) Quota window is issued and consumed through quota_repo independently of Subscription/Cost.
+        let dsn = h._db.dsn();
+        let sep = if dsn.contains('?') { '&' } else { '?' };
+        let auth = humaux_domain::identity::AuthorizationScope::new(
+            tenant,
+            humaux_domain::identity::PrincipalId::new(),
+            None,
+            humaux_domain::identity::BoundedSet::new([humaux_domain::ids::WorkspaceId::new()])
+                .unwrap(),
+        );
+        let (fp, fp2) = ("a".repeat(64), "b".repeat(64));
+        // dep: PostgreSQL(role_gateway) — exercise quota reservation as gateway role
+        let gateway =
+            h.rt.block_on(humaux_adapters::postgres::RuntimeDbPool::connect(&format!(
+                "{dsn}{sep}options=-c%20role%3Drole_gateway"
+            )))
+            .unwrap();
+        consume_quota_window(&h, &gateway, &auth, tenant, &fp);
+
+        // 3) Cost event recording via cost_repo stays isolated from Subscription/Entitlement/Quota.
+        record_cost_event(&h.rt, &dsn, tenant);
+
+        // 4) Subscription PastDue updates Entitlement only; exhausted Quota window remains enforced.
+        assert_eq!(
+            apply(&h, tenant, (paid, free), "evt_sep_2", S::PastDue),
+            Ok(true)
+        );
+        let row = h
+            .admin
+            .query_one(
+                "SELECT s.state, e.effective \
+                 FROM control.subscriptions s \
+                 JOIN control.entitlement_snapshots e USING (tenant_id) \
+                 WHERE s.tenant_id = $1",
+                &[&tenant.0],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "PAST_DUE");
+        assert_eq!(row.get::<_, Value>(1), json!({"feature.byok": false}));
+        assert_eq!(
+            h.rt.block_on(humaux_adapters::quota_repo::reserve_bmo(
+                &gateway,
+                &auth,
+                Uuid::now_v7(),
+                "memory.remember",
+                &fp2,
+                std::time::Duration::from_secs(30),
+            ))
+            .err(),
+            Some(ErrorCode::QuotaExhausted)
+        );
+
+        // Negative control: role_gateway cannot read or mutate Subscription or Entitlement grants.
+        for table in ["control.subscriptions", "control.entitlement_grants"] {
+            for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+                let held: bool = h
+                    .admin
+                    .query_one(
+                        "SELECT has_table_privilege('role_gateway', $1, $2)",
+                        &[&table, &priv_name],
+                    )
+                    .unwrap()
+                    .get(0);
+                assert!(!held, "role_gateway must hold no {priv_name} on {table}");
+            }
+        }
     });
 }

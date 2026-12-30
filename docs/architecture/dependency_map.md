@@ -17379,6 +17379,7 @@ executed by:
 - `adapters::tests::applicability`
 - `adapters::tests::artifact_intake`
 - `adapters::tests::auth_scope_rls`
+- `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
@@ -17617,6 +17618,7 @@ executed by:
 ### `PostgreSQL(role_private_worker)`
 - `adapters::distill_reasoner`
 - `adapters::postgres`
+- `adapters::tests::billing_doors`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
 - `adapters::tests::contribution_pipeline`
