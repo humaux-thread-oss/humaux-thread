@@ -415,7 +415,7 @@ where
     };
     match state
         .embedder
-        .embed_bound_query(&binding, state.dimension, &sealed)
+        .embed_bound_query_timed(&binding, state.dimension, &sealed)
         .await
     {
         Ok(Some(embedded)) => QueryEmbeddingRpcEnvelope {
@@ -430,7 +430,7 @@ where
             failure_code: None,
         },
         Ok(None) => unavailable_envelope(call_id, "EMPTY_BATCH"),
-        Err(error) => unavailable_envelope(call_id, error.as_str()),
+        Err(error) => unavailable_envelope(call_id, error.failure_code()),
     }
 }
 

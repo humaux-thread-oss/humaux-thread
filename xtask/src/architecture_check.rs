@@ -15728,18 +15728,21 @@ fn provider_plane_gate3_only_adapters_import_provider_client(root: &Path) -> Ver
 /// file set.
 const PROVIDER_PLANE_SRC_DIR: &str = "crates/retrieval-provider/src";
 
-/// External-call-site count for one file: `.call(`/`::call(` occurrences (non-comment lines),
-/// counted only in a file that also names the `ExternalCall` trait or its `HttpExternalCall`
-/// implementor (both contain the substring `"ExternalCall"`) — scoping the scan to files that
-/// actually deal with that trait, rather than the field name (`self.transport`) today's sole
-/// adapter happens to use. §19 review: the old needle (`".transport.call("`) failed open on a
-/// renamed field or an aliased/`.await`-chained call shape; driving detection off the trait's
-/// own method name instead survives both.
+/// External-call-site count for one file: `.call(`/`::call(` and the timeout-preserving
+/// `.call_timed(`/`::call_timed(` occurrences (non-comment lines), counted only in a file that
+/// also names the `ExternalCall` trait or its `HttpExternalCall` implementor (both contain the
+/// substring `"ExternalCall"`) — scoping the scan to files that actually deal with that trait,
+/// rather than the field name (`self.transport`) today's sole adapter happens to use. §19 review:
+/// the old needle (`".transport.call("`) failed open on a renamed field or an aliased/`.await`-
+/// chained call shape; driving detection off the trait's own method names instead survives both.
 fn provider_plane_external_call_sites(source: &str) -> usize {
     if !source.contains("ExternalCall") {
         return 0;
     }
-    count_code_line_hits(source, ".call(") + count_code_line_hits(source, "::call(")
+    count_code_line_hits(source, ".call(")
+        + count_code_line_hits(source, "::call(")
+        + count_code_line_hits(source, ".call_timed(")
+        + count_code_line_hits(source, "::call_timed(")
 }
 
 /// Blanks every `/* ... */` block-comment span in `source` (bytes replaced with spaces,
@@ -29430,11 +29433,11 @@ async fn bypass(
             m01_4_append(
                 tmp,
                 M01_4_ENVELOPE,
-                "\npub fn w1_probe() {\n    let _ = humaux_telemetry::degrade::abstain(humaux_telemetry::degrade::DegradeCode::EgressDenied, ());\n}\n",
+                "\npub fn w1_probe() {\n    let _ = humaux_telemetry::degrade::abstain(humaux_telemetry::degrade::DegradeCode::StatePinMissing, ());\n}\n",
             );
         });
         assert!(
-            out.contains("EgressDenied: crates/testkit/tests/fault/dormant.toml still lists it, but it now has a production emit site (crates/retrieval/src/envelope.rs:"),
+            out.contains("StatePinMissing: crates/testkit/tests/fault/dormant.toml still lists it, but it now has a production emit site (crates/retrieval/src/envelope.rs:"),
             "{out}"
         );
     }

@@ -45,12 +45,12 @@ use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::provider_budget::{self, ProviderBudgetAdmission, ProviderBudgetRequest};
 use humaux_adapters::retrieval_query_reservation;
 use humaux_application::query_embedding_execution::{
-    ClaimedRegistration, EmbeddedQuery, WorkerQueryEmbeddingProvider,
+    BoundQueryFailure, ClaimedRegistration, EmbeddedQuery, WorkerQueryEmbeddingProvider,
 };
 use humaux_contracts::retrieval_config::DASHSCOPE_EMBEDDING_MODELS;
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::{
-    self, AuthorizedEgressPayload, ExternalCall, PrivateDataPurpose, ProcessorId,
+    self, AuthorizedEgressPayload, ExternalCall, ExternalCallError, PrivateDataPurpose, ProcessorId,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::AuthorizationScope;
@@ -100,6 +100,31 @@ impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for dyn EmbeddingProvide
         let batch = self
             .embed_queries(binding, dimension, std::slice::from_ref(sealed_query))
             .await?;
+        Ok(batch
+            .vectors
+            .into_iter()
+            .next()
+            .map(|vector| EmbeddedQuery {
+                vector,
+                model_id: self.model().model_id.0.clone(),
+                model_revision: self.model().model_revision.clone(),
+                dimension: batch.dimension,
+            }))
+    }
+
+    async fn embed_bound_query_timed(
+        &self,
+        binding: &Self::Binding<'_>,
+        dimension: u32,
+        sealed_query: &SealedRetrievalQuery,
+    ) -> Result<Option<EmbeddedQuery>, BoundQueryFailure> {
+        let batch = self
+            .embed_queries_timed(binding, dimension, std::slice::from_ref(sealed_query))
+            .await
+            .map_err(|error| match error {
+                ExternalCallError::TimedOut => BoundQueryFailure::TimedOut,
+                ExternalCallError::Failed(code) => BoundQueryFailure::Failed(code),
+            })?;
         Ok(batch
             .vectors
             .into_iter()
@@ -1183,11 +1208,33 @@ impl DashscopeEmbeddingProvider {
         texts: &[&str],
         card_sources: &[DisclosureSource],
     ) -> Result<EmbeddingBatch, ErrorCode> {
-        validate_embedding_batch(&self.model, dimension, texts)?;
+        self.embed_outcome(
+            tenant_id,
+            dimension,
+            data_class,
+            query_call,
+            texts,
+            card_sources,
+        )
+        .await
+        .map_err(ExternalCallError::error_code)
+    }
+
+    async fn embed_outcome(
+        &self,
+        tenant_id: TenantId,
+        dimension: u32,
+        data_class: DataClass,
+        query_call: Option<(&RetrievalQueryCallContext<'_>, &[SealedRetrievalQuery])>,
+        texts: &[&str],
+        card_sources: &[DisclosureSource],
+    ) -> Result<EmbeddingBatch, ExternalCallError> {
+        validate_embedding_batch(&self.model, dimension, texts)
+            .map_err(ExternalCallError::Failed)?;
         // ADR-0068 D-F: one request never carries more inputs than the provider accepts; card
         // calls are split by `embed_card_batches`, so only an oversized query batch reaches this.
         if texts.len() > self.model.max_batch_items.get() as usize {
-            return Err(ErrorCode::InvalidInput);
+            return Err(ExternalCallError::Failed(ErrorCode::InvalidInput));
         }
         if texts.is_empty() {
             return Ok(EmbeddingBatch {
@@ -1214,7 +1261,8 @@ impl DashscopeEmbeddingProvider {
                 estimated_input_tokens,
                 card_sources,
             )
-            .await?;
+            .await
+            .map_err(ExternalCallError::Failed)?;
 
         let (response_bytes, latency) = self
             .call_and_finalize_disclosure(
@@ -1274,9 +1322,10 @@ impl DashscopeEmbeddingProvider {
             ledger_outcome,
             ledger_error_class,
         )
-        .await?;
+        .await
+        .map_err(ExternalCallError::Failed)?;
 
-        batch_result
+        batch_result.map_err(ExternalCallError::Failed)
     }
 
     async fn mark_embedding_dispatched(
@@ -1293,7 +1342,35 @@ impl DashscopeEmbeddingProvider {
         Ok(())
     }
 
-    /// `HttpExternalCall::call` plus its two immediate, always-run obligations: finalize the
+    /// §41.2 transport-status bucket for a guarded call that never returned a body.
+    fn transport_failure_label(error: ExternalCallError) -> (&'static str, ProviderCallOutcome) {
+        match error {
+            ExternalCallError::TimedOut
+            | ExternalCallError::Failed(ErrorCode::ProviderTransient) => {
+                ("timeout", ProviderCallOutcome::Timeout)
+            }
+            ExternalCallError::Failed(ErrorCode::ProviderRateLimited) => {
+                ("http_429", ProviderCallOutcome::Http429)
+            }
+            ExternalCallError::Failed(ErrorCode::WaitingKey | ErrorCode::Unauthorized) => {
+                ("http_401", ProviderCallOutcome::Http401)
+            }
+            ExternalCallError::Failed(ErrorCode::ProviderPermanent) => {
+                ("http_5xx", ProviderCallOutcome::MalformedResponse)
+            }
+            other => {
+                debug_assert!(
+                    false,
+                    "unexpected transport ErrorCode reaching the §41.2 result-label \
+                     match: {other:?} — add an explicit arm rather than folding it \
+                     into a guess"
+                );
+                ("http_5xx", ProviderCallOutcome::MalformedResponse)
+            }
+        }
+    }
+
+    /// `HttpExternalCall::call_timed` plus its two immediate, always-run obligations: finalize the
     /// disclosure row (§53 INV-3, best-effort, same as before) and — on a transport-level
     /// failure only — record the §41.2 metrics / §19.1 ledger tail via
     /// [`Self::record_call_outcome`] before propagating the error (a transport failure has no
@@ -1312,7 +1389,7 @@ impl DashscopeEmbeddingProvider {
         region_label: metrics::Region,
         estimated_input_tokens: u64,
         admitted: &EmbeddingAdmission<'_>,
-    ) -> Result<(Vec<u8>, Duration), ErrorCode> {
+    ) -> Result<(Vec<u8>, Duration), ExternalCallError> {
         if let Err(err) = self
             .mark_embedding_dispatched(tenant_id, provider_budget_reservation_id, permit)
             .await
@@ -1332,21 +1409,22 @@ impl DashscopeEmbeddingProvider {
                 Duration::ZERO,
                 err,
             )
-            .await?;
-            return Err(err);
+            .await
+            .map_err(ExternalCallError::Failed)?;
+            return Err(ExternalCallError::Failed(err));
         }
         let started_at = Instant::now();
         let call_result = if permit.is_expired(started_at) {
-            Err(ErrorCode::CostBudgetExceeded)
+            Err(ExternalCallError::Failed(ErrorCode::CostBudgetExceeded))
         } else {
             // dep: DashScope — guarded embedding transport call.
-            self.transport.call(permit, payload).await
+            self.transport.call_timed(permit, payload).await
         };
         let latency = started_at.elapsed();
 
         let outcome = match &call_result {
             Ok(_) => DisclosureOutcome::Success,
-            Err(ErrorCode::Forbidden) => DisclosureOutcome::Denied,
+            Err(ExternalCallError::Failed(ErrorCode::Forbidden)) => DisclosureOutcome::Denied,
             Err(_) => DisclosureOutcome::Failed,
         };
         // Best-effort: a finalize failure must not mask the call's own result (§53 INV-3's
@@ -1362,9 +1440,9 @@ impl DashscopeEmbeddingProvider {
 
         match call_result {
             Ok(bytes) => Ok((bytes, latency)),
-            Err(
+            Err(ExternalCallError::Failed(
                 err @ (ErrorCode::Internal | ErrorCode::Forbidden | ErrorCode::CostBudgetExceeded),
-            ) => {
+            )) => {
                 // These local failures precede provider network I/O. The
                 // persistent budget was deliberately marked dispatched before invoking the
                 // transport and therefore settles conservatively as consumed even when the
@@ -1377,34 +1455,18 @@ impl DashscopeEmbeddingProvider {
                     latency,
                     err,
                 )
-                .await?;
-                Err(err)
+                .await
+                .map_err(ExternalCallError::Failed)?;
+                Err(ExternalCallError::Failed(err))
             }
-            Err(err) => {
+            Err(error) => {
+                let err = error.error_code();
                 // Transport-level failure: the call never reached "2xx with a body", so the
                 // §41.2 result label is the transport-status bucket, not "ok" (contrast the
                 // content-only failures `embed` itself handles, which health.rs's own doc
                 // buckets as "ok"). `Internal`/`Forbidden` are handled in the arm above and
                 // never reach this match.
-                let (result_label, outcome) = match err {
-                    ErrorCode::ProviderRateLimited => ("http_429", ProviderCallOutcome::Http429),
-                    ErrorCode::WaitingKey | ErrorCode::Unauthorized => {
-                        ("http_401", ProviderCallOutcome::Http401)
-                    }
-                    ErrorCode::ProviderTransient => ("timeout", ProviderCallOutcome::Timeout),
-                    ErrorCode::ProviderPermanent => {
-                        ("http_5xx", ProviderCallOutcome::MalformedResponse)
-                    }
-                    other => {
-                        debug_assert!(
-                            false,
-                            "unexpected transport ErrorCode reaching the §41.2 result-label \
-                             match: {other:?} — add an explicit arm rather than folding it \
-                             into a guess"
-                        );
-                        ("http_5xx", ProviderCallOutcome::MalformedResponse)
-                    }
-                };
+                let (result_label, outcome) = Self::transport_failure_label(error);
                 admitted.observe(outcome.health_state());
                 // §19.1 `ModelCallLedger.input_tokens`: "provider-reported when available,
                 // this crate's own char-count estimate otherwise" — a rate-limit/401/5xx/
@@ -1423,8 +1485,9 @@ impl DashscopeEmbeddingProvider {
                     model_call_ledger::ModelCallOutcome::Failed,
                     Some(format!("{err:?}")),
                 )
-                .await?;
-                Err(err)
+                .await
+                .map_err(ExternalCallError::Failed)?;
+                Err(error)
             }
         }
     }
@@ -1617,6 +1680,29 @@ impl EmbeddingProvider for DashscopeEmbeddingProvider {
             .max()
             .unwrap_or(DataClass::SecretMaterial);
         self.embed(
+            context.authorization().tenant_id(),
+            dimension,
+            data_class,
+            Some((context, queries)),
+            &texts,
+            &[],
+        )
+        .await
+    }
+
+    async fn embed_queries_timed(
+        &self,
+        context: &RetrievalQueryCallContext<'_>,
+        dimension: u32,
+        queries: &[SealedRetrievalQuery],
+    ) -> Result<EmbeddingBatch, ExternalCallError> {
+        let texts: Vec<&str> = queries.iter().map(SealedRetrievalQuery::as_str).collect();
+        let data_class = queries
+            .iter()
+            .map(SealedRetrievalQuery::data_class)
+            .max()
+            .unwrap_or(DataClass::SecretMaterial);
+        self.embed_outcome(
             context.authorization().tenant_id(),
             dimension,
             data_class,
@@ -3245,7 +3331,7 @@ mod tests {
                 estimated_tokens,
                 &dispatch.admission,
             ));
-            assert_eq!(result, Err(ErrorCode::Conflict));
+            assert_eq!(result, Err(ExternalCallError::Failed(ErrorCode::Conflict)));
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
             assert_provider_budget_state(&mut handle, request_id, "RELEASED", false);
         });

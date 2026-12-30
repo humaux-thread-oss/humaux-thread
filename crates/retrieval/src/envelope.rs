@@ -8,13 +8,15 @@
 //!   (ADR-0061 D-C); sparse_lane_unavailable is the only producer of SPARSE_LANE_UNAVAILABLE and returns it with the
 //!   Failed lane status, so the two are never reported apart (ADR-0083 D-C); completeness_unknown_degradation is the
 //!   only producer of COMPLETENESS_UNKNOWN and pairs it with ErrorCode::CannotEstablishCompleteness when completeness
-//!   is required (§52.2, §53.1); totals is the only constructor of Totals
+//!   is required (§52.2, §53.1); embed_provider_timeout_degradation is the only producer of EMBED_PROVIDER_TIMEOUT
+//!   and fires only for a proven provider timeout (ADR-0140); egress_denied_degradation is the only producer of
+//!   EGRESS_DENIED and fires only when egress or disclosure policy returns Forbidden (§7, §53.1); totals is the only constructor of Totals
 //!   and reads ExactOutcome's fields alone, never a rendered or body length, so Exact needs the enumeration report and
 //!   a semantic or facet class never yields a total (ADR-0110 D-C, G-M13-3); FrontierBlock::new is the only place
 //!   `behind` is computed and saturates at 0, and FrontierPipelineBlock::new is the only producer of the frontier
 //!   pipeline, so `projection: null` always carries `no_checkpoint` and a missing checkpoint row is never a zero
 //!   frontier (ADR-0110 D-A, §23.1④, G-M13-2)]
-//! Spec: §22.0; §22.1; §23; §23.1; §23.1④; §41.2; §52.2; §53.1; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C
+//! Spec: §7; §22.0; §22.1; §23; §23.1; §23.1④; §41.2; §52.2; §53.1; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C; ADR-0140
 //!
 //! Assembles the five blocks
 //! (`pipeline` / `completeness` / `provenance` / `freshness` / `grounding`) and, most
@@ -833,6 +835,14 @@ impl<T> PendingEnvelope<T> {
         }
     }
 
+    /// ADR-0140 records one dense failure reason per sparse continuation. A proven provider
+    /// timeout already emitted `EMBED_PROVIDER_TIMEOUT`, so this pending answer must not also
+    /// emit `DenseLaneUnavailable` at [`Self::finish`].
+    pub fn keep_recorded_dense_reason(mut self) -> Self {
+        self.sparse_only = false;
+        self
+    }
+
     /// Commits the one observable final classification after the caller has accepted its output.
     /// The caller supplies the observer for the final class, reason, and returned-envelope intent
     /// (§41.2 "envelope returns", the §53.5 INV-1 denominator; ADR-0061 D-C).
@@ -929,6 +939,56 @@ pub fn completeness_unknown_degradation(
     Ok(abstain(DegradeCode::CompletenessUnknown, ())
         .degradations
         .into_vec())
+}
+
+/// Dense query embedding result classified at the retrieval boundary before any degradation fires.
+///
+/// ADR-0140 keeps `EmbedProviderTimeout` for a proven embedding-provider timeout only. A UDS wait
+/// timeout, a 5xx, a rate limit, or any other dense failure is [`Self::OtherFailure`] and stays on
+/// `DenseLaneUnavailable` when sparse continuation is accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryEmbedOutcome {
+    /// The provider returned a vector in time.
+    Embedded,
+    /// The embedding provider call timed out.
+    ProviderTimedOut,
+    /// Any other dense embedding failure.
+    OtherFailure,
+}
+
+/// §53.1 / ADR-0140: the one place `EMBED_PROVIDER_TIMEOUT` fires — through `abstain()` — when the
+/// dense query embedding provider timed out.
+///
+/// - [`QueryEmbedOutcome::ProviderTimedOut`] returns the degraded code via
+///   `abstain(DegradeCode::EmbedProviderTimeout, ())`.
+/// - [`QueryEmbedOutcome::Embedded`] and [`QueryEmbedOutcome::OtherFailure`] return `Vec::new()`
+///   without touching `degrade_total`.
+#[must_use]
+pub fn embed_provider_timeout_degradation(outcome: QueryEmbedOutcome) -> Vec<DegradeCode> {
+    match outcome {
+        QueryEmbedOutcome::ProviderTimedOut => abstain(DegradeCode::EmbedProviderTimeout, ())
+            .degradations
+            .into_vec(),
+        QueryEmbedOutcome::Embedded | QueryEmbedOutcome::OtherFailure => Vec::new(),
+    }
+}
+
+/// §7 / §53.1: the one place `EGRESS_DENIED` fires — through `abstain()` — when egress or
+/// disclosure policy denies a request.
+///
+/// - `Err(ErrorCode::Forbidden)` returns the degraded code via `abstain(DegradeCode::EgressDenied, ())`.
+/// - A permitted egress (`Ok`) and any non-Forbidden error return `Vec::new()` without touching
+///   `degrade_total`.
+#[must_use]
+pub fn egress_denied_degradation(
+    decision: Result<(), humaux_domain::error::ErrorCode>,
+) -> Vec<DegradeCode> {
+    match decision {
+        Err(humaux_domain::error::ErrorCode::Forbidden) => abstain(DegradeCode::EgressDenied, ())
+            .degradations
+            .into_vec(),
+        Ok(()) | Err(_) => Vec::new(),
+    }
 }
 
 /// ADR-0140 D-G: called after authorized sparse retrieval and hydration succeed.
@@ -3727,6 +3787,63 @@ mod tests {
     fn completeness_unknown_degradation_respects_section_52_2_pair_and_unserved_envelope() {
         assert_completeness_unknown_degradation_pair();
         assert_no_serving_projection_envelope_emits_completeness_unknown();
+    }
+
+    #[test]
+    fn embed_provider_timeout_degradation_fires_only_for_a_provider_timeout() {
+        let before =
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::EmbedProviderTimeout);
+        assert!(
+            embed_provider_timeout_degradation(QueryEmbedOutcome::Embedded).is_empty(),
+            "a successful embedding must not emit EmbedProviderTimeout"
+        );
+        assert!(
+            embed_provider_timeout_degradation(QueryEmbedOutcome::OtherFailure).is_empty(),
+            "a non-timeout embedding failure must not emit EmbedProviderTimeout"
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::EmbedProviderTimeout),
+            before,
+            "healthy and non-timeout embeddings must not increment degrade_total"
+        );
+
+        let codes = embed_provider_timeout_degradation(QueryEmbedOutcome::ProviderTimedOut);
+        assert_eq!(codes, vec![DegradeCode::EmbedProviderTimeout]);
+        assert_eq!(
+            DegradeCode::EmbedProviderTimeout.line_format(),
+            "EMBED_PROVIDER_TIMEOUT"
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::EmbedProviderTimeout),
+            before + 1
+        );
+    }
+
+    #[test]
+    fn egress_denied_degradation_fires_only_for_forbidden() {
+        let before = humaux_telemetry::degrade::degrade_total_count(DegradeCode::EgressDenied);
+        assert!(
+            egress_denied_degradation(Ok(())).is_empty(),
+            "permitted egress must not emit EgressDenied"
+        );
+        assert!(
+            egress_denied_degradation(Err(humaux_domain::error::ErrorCode::ProviderTransient))
+                .is_empty(),
+            "a non-Forbidden egress error must not emit EgressDenied"
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::EgressDenied),
+            before,
+            "permitted egress and non-Forbidden errors must not increment degrade_total"
+        );
+
+        let codes = egress_denied_degradation(Err(humaux_domain::error::ErrorCode::Forbidden));
+        assert_eq!(codes, vec![DegradeCode::EgressDenied]);
+        assert_eq!(DegradeCode::EgressDenied.line_format(), "EGRESS_DENIED");
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::EgressDenied),
+            before + 1
+        );
     }
 
     #[test]
