@@ -4355,6 +4355,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::maintenance_doors`
@@ -7128,6 +7129,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 - (no process): `adapters::tests::health_snapshot`
@@ -7547,6 +7549,7 @@ written by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::login_challenge`
 - (no process): `adapters::tests::maintenance_doors`
@@ -7776,6 +7779,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `adapters::tests::mandatory_context_lane`
@@ -14711,6 +14715,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::freshness`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::maintenance_doors`
@@ -15078,11 +15083,14 @@ foreign keys (outgoing):
 - fk: tenant_id, snapshot_id -> private.graph_snapshots (NOT NULL)
 
 read by:
+- (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:
@@ -15114,14 +15122,39 @@ foreign keys (outgoing):
 - fk: tenant_id, snapshot_id, community_id -> private.graph_communities (NOT NULL)
 
 read by:
+- (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:
+
+### `private.graph_snapshot_live_memory_subjects`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0374_graph_snapshot_live_subjects
+
+grants (runtime roles):
+- role_consolidation_worker: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+- (no process): `adapters::graph_snapshot_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.graph_snapshots`
 - kind: table
@@ -15151,11 +15184,14 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:
@@ -15851,6 +15887,7 @@ read by:
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::freshness`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::note_history`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
@@ -15964,6 +16001,7 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::memory_affects`
@@ -16232,6 +16270,7 @@ read by:
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::graph_expansion_repo`
+- (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::a2_point_identity`
 - (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::continuity_publish`
@@ -16244,6 +16283,7 @@ read by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::governance_quota`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::note_replace`
@@ -16386,6 +16426,7 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::freshness`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::memory_affects`
@@ -16771,6 +16812,8 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::graph_expansion_repo`
+- (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -16801,6 +16844,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::project_tree`
@@ -18725,7 +18769,9 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::graph_expansion_repo`
+- (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::document_storage`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
 - process(cargo-xtask): `adapters::attribution_repo`
@@ -18750,6 +18796,7 @@ written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
@@ -19770,6 +19817,8 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
+- (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -19811,6 +19860,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::ledger_frontier`
 - (no process): `adapters::tests::outbox_batch_remember`

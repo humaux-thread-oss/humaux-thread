@@ -115,6 +115,9 @@ hex = "0.4"
 # uses. The visibility counter uses v4 through the SQLx UUID re-export.
 # why: id minting/binding; used-by: [adapters::confirm_token_repo, adapters::byok]
 uuid = { version = "1.25.0", features = ["v4", "v7", "serde"] }
+# ADR-0147: bounded offline WCC, cycle, and path analysis. Apache-2.0 OR MIT.
+# why: deterministic weakly connected components, cycle detection, and bounded reachability; used-by: [adapters::graph_analysis]
+petgraph = "0.8.3"
 # ADR-0059 D-E: client-side SCRAM-SHA-256 role verifiers (PBKDF2 on HMAC-SHA256, base64 fields) and
 # their random salts; all three versions already resolved in the lockfile (protocol, maintenance).
 # why: SCRAM verifier computation for role rotation and the consistency-token MAC (ADR-0059 D-G); used-by: [adapters::retrieve, adapters::role_hygiene]
