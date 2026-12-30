@@ -1151,7 +1151,108 @@ pub fn presence_reasons(
     {
         reasons.push("migrator_dsn_missing".to_owned());
     }
+    reasons.extend(local_embed_pin_reasons(values));
     reasons
+}
+
+/// ADR-0140: when retrieval-worker selects `local_onnx`, the local pin keys fail closed. Reasons name the
+/// service and key, never a value. `dashscope` leaves empty local keys alone so the current bundle still passes.
+pub fn local_embed_pin_reasons(values: &[EnvFile]) -> Vec<String> {
+    const PROVIDER_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER";
+    const LOCAL_PROVIDER: &str = "local_onnx";
+    const MODEL_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL";
+    const DIMENSION_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_DIMENSION";
+    const MODEL_REVISION_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION";
+    const LOCAL_MODELS: [&str; 2] = [
+        "hotchpotch/bekko-embedding-v1-a8m",
+        "hindsight-ai/hs-embed-1",
+    ];
+    let mut reasons = Vec::new();
+    for file in values {
+        if file.process != "retrieval-worker" {
+            continue;
+        }
+        if file.value(PROVIDER_KEY) != Some(LOCAL_PROVIDER) {
+            continue;
+        }
+        local_embed_file_reasons(
+            file,
+            MODEL_KEY,
+            DIMENSION_KEY,
+            MODEL_REVISION_KEY,
+            &LOCAL_MODELS,
+            &mut reasons,
+        );
+    }
+    reasons
+}
+
+fn local_embed_file_reasons(
+    file: &EnvFile,
+    model_key: &str,
+    dimension_key: &str,
+    model_revision_key: &str,
+    local_models: &[&str],
+    reasons: &mut Vec<String>,
+) {
+    let service = file.process.as_str();
+    let value = |key: &str| file.value(key).unwrap_or("");
+    if !local_models.contains(&value(model_key)) {
+        reasons.push(format!("local_embed_model:{service}:{model_key}"));
+    }
+    if value(dimension_key) != "384" {
+        reasons.push(format!("local_embed_dimension:{service}:{dimension_key}"));
+    }
+    for key in [
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO",
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE",
+    ] {
+        if value(key).is_empty() {
+            reasons.push(format!("local_embed_empty:{service}:{key}"));
+        }
+    }
+    let revision_key = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION";
+    let revision = value(revision_key);
+    if !is_lower_hex(revision, 40) {
+        reasons.push(format!("local_embed_revision:{service}:{revision_key}"));
+    } else if revision != value(model_revision_key) {
+        reasons.push(format!(
+            "local_embed_revision_mismatch:{service}:{revision_key}"
+        ));
+    }
+    for key in [
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH",
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH",
+        "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH",
+    ] {
+        if !is_absolute_path(value(key)) {
+            reasons.push(format!("local_embed_path:{service}:{key}"));
+        }
+    }
+    for key in [
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256",
+        "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256",
+    ] {
+        if !is_lower_hex(value(key), 64) {
+            reasons.push(format!("local_embed_sha256:{service}:{key}"));
+        }
+    }
+    let threads_key = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS";
+    match value(threads_key).parse::<u32>() {
+        Ok(threads) if (1..=64).contains(&threads) => {}
+        _ => reasons.push(format!("local_embed_threads:{service}:{threads_key}")),
+    }
+}
+
+fn is_lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_absolute_path(value: &str) -> bool {
+    value.starts_with('/')
 }
 
 /// PR #2 round 9: a key some example declares sits only in a secret file whose process may hold it — its own
@@ -4700,5 +4801,149 @@ mod tests {
             checks(&args(&["--compose-json=x.json", "--env"]))
                 .is_err_and(|(code, m)| code == 2 && m.contains("--compose-json"))
         );
+    }
+
+    fn local_onnx_values(overrides: &[(&str, &str)]) -> EnvFile {
+        let rev = "a".repeat(40);
+        let sha = "0".repeat(64);
+        let mut lines = vec![
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER=local_onnx".to_owned(),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL=hotchpotch/bekko-embedding-v1-a8m".to_owned(),
+            "HUMAUX_RETRIEVAL_WORKER_DIMENSION=384".to_owned(),
+            format!("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION={rev}"),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO=hotchpotch/bekko-embedding-v1-a8m".to_owned(),
+            format!("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION={rev}"),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE=mean-l2-int8-v1".to_owned(),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH=/opt/humaux/embed/model.onnx".to_owned(),
+            format!("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256={sha}"),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH=/opt/humaux/embed/tokenizer.json"
+                .to_owned(),
+            format!("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256={sha}"),
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS=4".to_owned(),
+            "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH=/usr/local/lib/libonnxruntime.so.1.30.0"
+                .to_owned(),
+        ];
+        for (key, value) in overrides {
+            if let Some(line) = lines
+                .iter_mut()
+                .find(|line| line.starts_with(&format!("{key}=")))
+            {
+                *line = format!("{key}={value}");
+            }
+        }
+        EnvFile::parse(
+            "values/retrieval-worker.env",
+            "retrieval-worker",
+            &lines.join("\n"),
+        )
+    }
+
+    #[test]
+    fn local_onnx_pins_accept_a_complete_bundle_and_remote_empty_keys() {
+        assert_eq!(
+            local_embed_pin_reasons(&[local_onnx_values(&[])]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            local_embed_pin_reasons(&[local_onnx_values(&[(
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
+                "hindsight-ai/hs-embed-1",
+            )])]),
+            Vec::<String>::new()
+        );
+        let remote = EnvFile::parse(
+            "values/retrieval-worker.env",
+            "retrieval-worker",
+            "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER=dashscope\n\
+             HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL=text-embedding-v4\n\
+             HUMAUX_RETRIEVAL_WORKER_DIMENSION=1024\n\
+             HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO=\n\
+             HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH=\n",
+        );
+        assert_eq!(local_embed_pin_reasons(&[remote]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn local_onnx_pins_fail_closed_on_each_red_mode() {
+        let cases = [
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO",
+                "",
+                "local_embed_empty:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE",
+                "",
+                "local_embed_empty:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION",
+                "main",
+                "local_embed_revision:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION",
+                "ffffffffffffffffffffffffffffffffffffffff",
+                "local_embed_revision_mismatch:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_DIMENSION",
+                "1024",
+                "local_embed_dimension:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_DIMENSION",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256",
+                "abc",
+                "local_embed_sha256:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256",
+                "abc",
+                "local_embed_sha256:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH",
+                "model.onnx",
+                "local_embed_path:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH",
+                "tokenizer.json",
+                "local_embed_path:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH",
+                "libonnxruntime.so",
+                "local_embed_path:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS",
+                "0",
+                "local_embed_threads:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS",
+                "65",
+                "local_embed_threads:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS",
+            ),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
+                "unknown-local",
+                "local_embed_model:retrieval-worker:HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
+            ),
+        ];
+        for (key, value, reason) in cases {
+            let reasons = local_embed_pin_reasons(&[local_onnx_values(&[(key, value)])]);
+            assert!(
+                reasons.iter().any(|item| item == reason),
+                "{key}={value}: {reasons:?}"
+            );
+            assert!(
+                reasons
+                    .iter()
+                    .all(|item| value.is_empty() || !item.contains(value) || item.ends_with(key)),
+                "reason must not carry the value: {reasons:?}"
+            );
+        }
     }
 }

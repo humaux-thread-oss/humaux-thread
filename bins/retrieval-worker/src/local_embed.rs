@@ -1,13 +1,20 @@
 //! `retrieval-worker::local_embed` — local ONNX embedding engine for `hotchpotch/bekko-embedding-v1-a8m`.
 //! Depends-on: crates=[humaux-domain, humaux-retrieval-provider, ort, tokenizers]; services=[];
-//!   env=[]; modules=[domain::error, retrieval-provider::contract, retrieval-worker::ort_runtime, retrieval-worker::rerank]
-//! Called-by: []
+//!   env=[HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256,
+//!   HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH];
+//!   modules=[domain::error, retrieval-provider::contract, retrieval-worker::ort_runtime, retrieval-worker::rerank]
+//! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [model and tokenizer files are sha256-checked against the pin before ONNX Runtime is loaded; encoding
 //!   is symmetric with no query/passage prefix; a returned vector is finite, L2-normalized, and exactly `dimension`
-//!   wide; no request text reaches an error]
+//!   wide; no request text reaches an error; [`boot`] reads the local pin keys only when the caller has already
+//!   selected `local_onnx`]
 //! Spec: ADR-0140; ADR-0084 D-A
 //!
-//! Card EMB-1 builds the engine and the [`LocalEmbeddingEngine`] impl. EMB-3 wires it into `--serve` / `--serve-rpc`.
+//! [`boot`] mirrors `rerank::boot`: parse the pinned deployment keys, then [`LocalEmbedder::load`]. The shared
+//! [`crate::ort_runtime::init_once`] owner is the same one rerank uses, so both lanes coexist in one process.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,6 +35,25 @@ pub const DEFAULT_LOCAL_EMBED_MAX_TOKENS: usize = 8192;
 
 const INPUT_IDS: &str = "input_ids";
 const ATTENTION_MASK: &str = "attention_mask";
+
+/// Deployment keys read only after the worker has selected `local_onnx`.
+pub const KEY_REPO: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO";
+/// See [`KEY_REPO`].
+pub const KEY_REVISION: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION";
+/// See [`KEY_REPO`].
+pub const KEY_RECIPE: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE";
+/// See [`KEY_REPO`].
+pub const KEY_MODEL_PATH: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH";
+/// See [`KEY_REPO`].
+pub const KEY_MODEL_SHA256: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256";
+/// See [`KEY_REPO`].
+pub const KEY_TOKENIZER_PATH: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH";
+/// See [`KEY_REPO`].
+pub const KEY_TOKENIZER_SHA256: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256";
+/// See [`KEY_REPO`].
+pub const KEY_THREADS: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS";
+/// Shared with the rerank lane; both call [`crate::ort_runtime::init_once`].
+pub const KEY_ONNXRUNTIME_PATH: &str = "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH";
 
 /// Pinned artifact identity reported with a loaded engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +134,86 @@ pub fn validate_config(config: &LocalEmbedConfig) -> Result<(), String> {
         return Err("local embed config: threads must be in 1..=64".to_owned());
     }
     Ok(())
+}
+
+fn required_nonempty(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+) -> Result<String, String> {
+    lookup(name)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("missing required configuration: {name}"))
+}
+
+fn required_lower_hex(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    len: usize,
+) -> Result<String, String> {
+    let value = required_nonempty(lookup, name)?;
+    if is_lower_hex(&value, len) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "invalid configuration: {name} ({len} lowercase hex characters)"
+        ))
+    }
+}
+
+fn required_absolute_path(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let path = PathBuf::from(required_nonempty(lookup, name)?);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("invalid configuration: {name} (an absolute path)"))
+    }
+}
+
+/// Reads the local-embed pin keys. Call only when the provider id is `local_onnx`.
+pub fn parse_config(
+    lookup: impl Fn(&str) -> Option<String>,
+    dimension: u32,
+    max_tokens: usize,
+    model_revision: &str,
+) -> Result<LocalEmbedConfig, String> {
+    let revision = required_lower_hex(&lookup, KEY_REVISION, 40)?;
+    if revision != model_revision {
+        return Err(format!(
+            "invalid configuration: {KEY_REVISION} must equal HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION"
+        ));
+    }
+    let threads = required_nonempty(&lookup, KEY_THREADS)?
+        .parse::<usize>()
+        .map_err(|_| format!("invalid configuration: {KEY_THREADS}"))?;
+    let config = LocalEmbedConfig {
+        repo: required_nonempty(&lookup, KEY_REPO)?,
+        revision,
+        recipe: required_nonempty(&lookup, KEY_RECIPE)?,
+        model_path: required_absolute_path(&lookup, KEY_MODEL_PATH)?,
+        model_sha256: required_lower_hex(&lookup, KEY_MODEL_SHA256, 64)?,
+        tokenizer_path: required_absolute_path(&lookup, KEY_TOKENIZER_PATH)?,
+        tokenizer_sha256: required_lower_hex(&lookup, KEY_TOKENIZER_SHA256, 64)?,
+        onnxruntime_path: required_absolute_path(&lookup, KEY_ONNXRUNTIME_PATH)?,
+        dimension,
+        max_tokens,
+        threads,
+    };
+    validate_config(&config)?;
+    Ok(config)
+}
+
+/// Parses the local pin and loads the engine through the shared ONNX Runtime owner.
+pub fn boot(
+    lookup: impl Fn(&str) -> Option<String>,
+    dimension: u32,
+    max_tokens: usize,
+    model_revision: &str,
+) -> Result<LocalEmbedder, String> {
+    let config = parse_config(lookup, dimension, max_tokens, model_revision)?;
+    LocalEmbedder::load(&config)
 }
 
 /// Attention-masked mean pooling followed by L2 normalization. `token_embeddings` is row-major `[seq, dim]`.
@@ -234,7 +340,6 @@ pub struct LocalEmbedder {
 
 impl LocalEmbedder {
     /// Verifies pins, loads the tokenizer, initializes the shared runtime, and checks the graph.
-    #[allow(dead_code, reason = "EMB-1: wired in EMB-3")]
     pub fn load(config: &LocalEmbedConfig) -> Result<Self, String> {
         validate_config(config)?;
         crate::rerank::verify_pinned(
@@ -292,7 +397,6 @@ impl LocalEmbedder {
 
     /// The pinned identity this engine reports.
     #[must_use]
-    #[allow(dead_code, reason = "EMB-1: wired in EMB-3")]
     pub fn identity(&self) -> &LocalEmbedIdentity {
         &self.identity
     }
@@ -585,5 +689,133 @@ mod tests {
             mean_pool_and_l2_normalize(&[1.0; 384], &[1], 1, 1024).unwrap_err(),
             ErrorCode::InvalidInput
         );
+    }
+
+    fn pinned_env() -> std::collections::HashMap<String, String> {
+        [
+            (KEY_REPO, DEFAULT_LOCAL_EMBED_REPO),
+            (KEY_REVISION, REVISION),
+            (KEY_RECIPE, "mean-l2-int8-v1"),
+            (KEY_MODEL_PATH, "/opt/humaux/model.onnx"),
+            (KEY_MODEL_SHA256, SHA),
+            (KEY_TOKENIZER_PATH, "/opt/humaux/tokenizer.json"),
+            (KEY_TOKENIZER_SHA256, SHA),
+            (KEY_THREADS, "4"),
+            (KEY_ONNXRUNTIME_PATH, "/opt/humaux/libonnxruntime.so"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+    }
+
+    fn parse_pinned(
+        env: &std::collections::HashMap<String, String>,
+    ) -> Result<LocalEmbedConfig, String> {
+        parse_config(
+            |name| env.get(name).cloned(),
+            DEFAULT_LOCAL_EMBED_DIMENSION,
+            DEFAULT_LOCAL_EMBED_MAX_TOKENS,
+            REVISION,
+        )
+    }
+
+    #[test]
+    fn parse_config_accepts_a_complete_pinned_env() {
+        let config = parse_pinned(&pinned_env()).expect("complete pin");
+        assert_eq!(config.repo, DEFAULT_LOCAL_EMBED_REPO);
+        assert_eq!(config.revision, REVISION);
+        assert_eq!(config.threads, 4);
+        assert_eq!(
+            config.onnxruntime_path,
+            PathBuf::from("/opt/humaux/libonnxruntime.so")
+        );
+    }
+
+    #[test]
+    fn parse_config_rejects_missing_keys_and_bad_pins() {
+        for key in [
+            KEY_REPO,
+            KEY_REVISION,
+            KEY_RECIPE,
+            KEY_MODEL_PATH,
+            KEY_MODEL_SHA256,
+            KEY_TOKENIZER_PATH,
+            KEY_TOKENIZER_SHA256,
+            KEY_THREADS,
+            KEY_ONNXRUNTIME_PATH,
+        ] {
+            let mut env = pinned_env();
+            env.remove(key);
+            let error = parse_pinned(&env).expect_err("a missing pin key is refused");
+            assert!(error.contains(key), "{key}: {error}");
+        }
+
+        let mut floating = pinned_env();
+        floating.insert(KEY_REVISION.to_owned(), "main".to_owned());
+        let error = parse_pinned(&floating).expect_err("a branch name is not a pin");
+        assert!(error.contains(KEY_REVISION), "{error}");
+
+        let mismatch = parse_config(
+            |name| pinned_env().get(name).cloned(),
+            DEFAULT_LOCAL_EMBED_DIMENSION,
+            DEFAULT_LOCAL_EMBED_MAX_TOKENS,
+            "ffffffffffffffffffffffffffffffffffffffff",
+        )
+        .expect_err("revision must match MODEL_REVISION");
+        assert!(mismatch.contains(KEY_REVISION), "{mismatch}");
+
+        let mut relative = pinned_env();
+        relative.insert(KEY_MODEL_PATH.to_owned(), "model.onnx".to_owned());
+        let error = parse_pinned(&relative).expect_err("a relative model path is refused");
+        assert!(error.contains(KEY_MODEL_PATH), "{error}");
+
+        let mut sha = pinned_env();
+        sha.insert(KEY_MODEL_SHA256.to_owned(), "abc".to_owned());
+        assert!(parse_pinned(&sha).is_err());
+
+        for threads in ["0", "65", "x"] {
+            let mut env = pinned_env();
+            env.insert(KEY_THREADS.to_owned(), threads.to_owned());
+            let error = parse_pinned(&env).expect_err("threads outside 1..=64 are refused");
+            assert!(
+                error.contains(KEY_THREADS) || error.contains("threads"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_embed_and_rerank_share_one_onnxruntime_path_key() {
+        assert_eq!(
+            KEY_ONNXRUNTIME_PATH,
+            "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH"
+        );
+        let rerank = include_str!("rerank.rs");
+        assert!(
+            rerank.contains(KEY_ONNXRUNTIME_PATH),
+            "rerank reads the same runtime path key"
+        );
+        let config = parse_pinned(&pinned_env()).expect("shared absolute runtime path");
+        assert_eq!(
+            config.onnxruntime_path,
+            PathBuf::from("/opt/humaux/libonnxruntime.so")
+        );
+        let mut relative = pinned_env();
+        relative.insert(
+            KEY_ONNXRUNTIME_PATH.to_owned(),
+            "libonnxruntime.so".to_owned(),
+        );
+        let error = parse_pinned(&relative).expect_err("a relative runtime path fails closed");
+        assert!(error.contains(KEY_ONNXRUNTIME_PATH), "{error}");
+        let mut mismatch = pinned_env();
+        mismatch.insert(
+            KEY_ONNXRUNTIME_PATH.to_owned(),
+            "/opt/humaux/other/libonnxruntime.so".to_owned(),
+        );
+        let other = parse_pinned(&mismatch).expect("a second absolute path still parses");
+        assert_ne!(config.onnxruntime_path, other.onnxruntime_path);
+        let source = include_str!("ort_runtime.rs");
+        assert!(source.contains("onnxruntime path conflict"));
+        assert!(source.contains("already initialized from"));
     }
 }
