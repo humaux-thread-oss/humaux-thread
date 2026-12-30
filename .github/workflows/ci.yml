@@ -1010,6 +1010,7 @@ jobs:
           persist-credentials: false
       - run: python3 -B -m unittest discover -v -s evals/reuse-f-exp
       - run: python3 -IB evals/reuse-f-exp/shadow.py
+      - run: python3 -B evals/reuse-f-exp/holdout.py
 
   # Get user approval before enabling the paid run_live input.
   live:
