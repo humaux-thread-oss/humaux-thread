@@ -667,6 +667,159 @@ fn g_m28_8_four_advisory_slots_block_fifth_concurrent_caller() {
     }
 }
 
+fn hold_graph_slots(count: i32) -> Vec<Client> {
+    let mut holders = Vec::new();
+    for slot in 0..count {
+        let mut client = connect_admin();
+        client.batch_execute("BEGIN").expect("begin holder");
+        let locked: bool = client
+            .query_one(
+                "SELECT pg_try_advisory_xact_lock($1, $2)",
+                &[&GRAPH_EXPANSION_SLOT_NAMESPACE, &slot],
+            )
+            .expect("hold slot")
+            .get(0);
+        assert!(locked, "slot {slot} was already held");
+        holders.push(client);
+    }
+    holders
+}
+
+fn release_graph_slots(holders: Vec<Client>) {
+    for mut holder in holders {
+        holder.batch_execute("ROLLBACK").expect("release holder");
+    }
+}
+
+fn expand_six(req: &GraphExpansionRequest) -> Vec<humaux_retrieval::graph::GraphLeg> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let req = req.clone();
+                scope.spawn(move || expand_unguarded(&req))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("caller"))
+            .collect()
+    })
+}
+
+fn assert_all_skipped_no_slot(legs: &[humaux_retrieval::graph::GraphLeg]) {
+    assert_eq!(legs.len(), 6);
+    for leg in legs {
+        assert_eq!(leg.status, GraphLegStatus::SkippedNoSlot);
+        assert_eq!(leg.truncation_reason, GraphTruncationReason::SlotSaturated);
+        assert!(!leg.complete);
+        assert!(leg.items.is_empty());
+    }
+}
+
+fn held_slot_count(admin: &mut Client) -> i64 {
+    let namespace = i64::from(GRAPH_EXPANSION_SLOT_NAMESPACE);
+    admin
+        .query_one(
+            "SELECT count(*) FROM pg_locks \
+             WHERE locktype = 'advisory' AND granted AND objsubid = 2 \
+               AND classid::bigint = $1 \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            &[&namespace],
+        )
+        .expect("slot lock count")
+        .get(0)
+}
+
+fn peak_slots_during_six(
+    req: &GraphExpansionRequest,
+) -> (i64, Vec<humaux_retrieval::graph::GraphLeg>) {
+    let peak = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher_peak = std::sync::Arc::clone(&peak);
+    let watcher_stop = std::sync::Arc::clone(&stop);
+    let watcher = std::thread::spawn(move || {
+        let mut admin = connect_admin();
+        while !watcher_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let held = held_slot_count(&mut admin);
+            watcher_peak.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = held_slot_count(&mut admin);
+        watcher_peak.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
+    });
+    let finished = expand_six(req);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    watcher.join().expect("slot watcher");
+    (peak.load(std::sync::atomic::Ordering::Relaxed), finished)
+}
+
+fn seed_six_caller_world(admin: &mut Client) -> (GraphExpansionRequest, Uuid) {
+    let world = seed_world(admin);
+    let subject = insert_subject(admin, world.tenant, "six");
+    let seed = insert_memory(
+        admin,
+        world.tenant,
+        world.domain,
+        "six-seed",
+        "TENANT_SHARED",
+        None,
+    );
+    let target = insert_memory(
+        admin,
+        world.tenant,
+        world.domain,
+        "six-target",
+        "TENANT_SHARED",
+        None,
+    );
+    link_about(admin, world.tenant, seed, subject);
+    link_about(admin, world.tenant, target, subject);
+    (
+        request(
+            scope(world.tenant, world.user, world.workspace),
+            vec![seed],
+            GraphExpansionBudget::adr_defaults(),
+        ),
+        target,
+    )
+}
+
+#[test]
+fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
+    let _guard = serial();
+    let _slot_guard = ExpansionTestLock::exclusive();
+    let mut admin = connect_admin();
+    let (req, target) = seed_six_caller_world(&mut admin);
+
+    let holders = hold_graph_slots(4);
+    let started = std::time::Instant::now();
+    let skipped = expand_six(&req);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "fifth and sixth callers must skip instead of waiting for a slot"
+    );
+    assert_all_skipped_no_slot(&skipped);
+    release_graph_slots(holders);
+
+    let (peak, finished) = peak_slots_during_six(&req);
+    assert!(
+        peak <= 4,
+        "six concurrent callers admitted a fifth active traversal"
+    );
+    assert_eq!(finished.len(), 6);
+    let admitted = finished
+        .iter()
+        .filter(|leg| leg.status != GraphLegStatus::SkippedNoSlot)
+        .count();
+    assert!(admitted <= 4, "more than four callers entered expansion");
+    assert!(
+        finished.iter().all(|leg| {
+            item_ids(leg).contains(&target) || leg.status == GraphLegStatus::SkippedNoSlot
+        }),
+        "each caller must either expand or skip"
+    );
+}
+
 #[test]
 fn m28_b1_hidden_evidence_on_relation_blocks_hop() {
     let _guard = serial();

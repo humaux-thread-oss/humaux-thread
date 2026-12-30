@@ -1,7 +1,7 @@
 //! `retrieval::graph` — Bounded association types and the consumer contract for online graph expansion.
 //! Depends-on: crates=[humaux-contracts, humaux-domain]; services=[]; env=[];
 //!   modules=[domain::authority, domain::error, domain::identity, domain::ids, domain::subject]
-//! Called-by: [application::graph_expansion_port, adapters::graph_expansion_repo, tests]
+//! Called-by: [adapters::graph_expansion_repo, application::graph_expansion_port, gateway::recall, retrieval::envelope, tests]
 //! Invariants: [bounded truncation implies incomplete; at most two paths per item; skipped, empty, and timed-out legs carry no graph weight]
 //! Spec: §26; §78.1; ADR-0130; ADR-0134; ADR-0146
 

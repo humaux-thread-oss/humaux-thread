@@ -1,25 +1,27 @@
 //! `adapters::graph_expansion_repo` — PostgreSQL bounded BFS for ADR-0146 online graph expansion.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-retrieval, sqlx, uuid];
+//! Depends-on: crates=[async-trait, humaux-application, humaux-contracts, humaux-domain, humaux-retrieval, sqlx, uuid];
 //!   services=[PostgreSQL(role_gateway) r=[private.memory_records, private.memory_subjects, private.project_subject_relations,
 //!   private.project_subject_relation_evidence, private.project_task_relations, private.project_task_relation_evidence,
 //!   private.subject_relations, private.subject_relation_evidence, private.subjects, private.evidence_objects]
 //!   x=[private.memory_in_project, private.visibility_allowed]]; env=[];
 //!   modules=[adapters::attribution_repo, adapters::postgres, adapters::read_materialize, application::graph_expansion_port,
-//!   domain::attribution, domain::authority, domain::error, domain::ids, domain::subject, retrieval::graph]
-//! Called-by: [tests]
+//!   contracts::config_registry, domain::attribution, domain::authority, domain::error, domain::ids, domain::subject, retrieval::envelope, retrieval::graph]
+//! Called-by: [gateway::recall, tests]
 //! Invariants: [one REPEATABLE READ READ ONLY gateway transaction; one advisory slot; hidden nodes cannot bridge; mentions and code edges are not traversed]
 //! Spec: ADR-0146; ADR-0145; ADR-0130; ADR-0134
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use humaux_application::graph_expansion_port::{GraphExpansionPort, GraphExpansionRequest};
+use humaux_contracts::config_registry::GraphExpansionConfig;
 use humaux_domain::attribution::{MemoryAttribution, ProjectLink};
 use humaux_domain::authority::MemoryId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::{ProjectId, TaskId};
 use humaux_domain::subject::SubjectId;
+use humaux_retrieval::envelope::graph_expand_capped_degradation;
 use humaux_retrieval::graph::{
     GraphExpansionBudget, GraphItem, GraphLeg, GraphLegStatus, GraphNodeId, GraphPath,
     GraphTruncationReason, MAX_PATHS_PER_ITEM,
@@ -64,29 +66,55 @@ impl GraphExpansionPort for GraphExpansionRepo<'_> {
         set_authorization_local(&mut txn, req.authorization.tenant_id().0, user_id.0).await?;
         if !acquire_slot(&mut txn, req.budget.max_concurrent_queries).await? {
             let _ = txn.rollback().await;
-            return Ok(GraphLeg::skipped_no_slot());
+            return Ok(emit_graph_leg(GraphLeg::skipped_no_slot()));
         }
         let started = Instant::now();
         match expand_in_txn(&mut txn, req, started).await {
             Ok(leg) => {
                 txn.commit().await.map_err(db_error)?;
-                Ok(leg)
+                Ok(emit_graph_leg(leg))
             }
             Err(ExpandFail::TimedOut(layers)) => {
                 let _ = txn.rollback().await;
-                Ok(GraphLeg::timed_out(layers))
+                Ok(emit_graph_leg(GraphLeg::timed_out(layers)))
             }
             Err(ExpandFail::Code(code)) => {
                 let timed_out = cancelled_by_wall_budget(&mut txn, &req.budget, started).await;
                 let _ = txn.rollback().await;
                 if timed_out {
-                    Ok(GraphLeg::timed_out(0))
+                    Ok(emit_graph_leg(GraphLeg::timed_out(0)))
                 } else {
                     Err(code)
                 }
             }
         }
     }
+}
+
+fn emit_graph_leg(leg: GraphLeg) -> GraphLeg {
+    let _ = graph_expand_capped_degradation(&leg);
+    leg
+}
+
+/// ADR-0146 shadow sample rate. Default stays 0 until E-M28-1 and owner approval.
+#[must_use]
+pub fn graph_shadow_sample_rate() -> f64 {
+    GraphExpansionConfig::resolve(&BTreeMap::new())
+        .map(|config| config.shadow_sample_rate)
+        .unwrap_or(0.0)
+}
+
+/// Metrics-only shadow expansion. Rate 0 records nothing and never returns a serving leg.
+pub async fn observe_shadow_graph_expansion(
+    pool: &RuntimeDbPool,
+    req: &GraphExpansionRequest,
+    sample_rate: f64,
+) -> Result<(), ErrorCode> {
+    if sample_rate <= 0.0 {
+        return Ok(());
+    }
+    let _ = GraphExpansionRepo::new(pool).expand(req).await?;
+    Ok(())
 }
 
 enum ExpandFail {
