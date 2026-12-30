@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use humaux_domain::egress::{
-    AuthorizedEgressPayload, EgressPermit, ExternalCall, PrivateDataPurpose, ProcessorId,
+    AuthorizedEgressPayload, EgressPermit, ExternalCall, ExternalCallError, PrivateDataPurpose,
+    ProcessorId,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_infra_network::http::ClientConfig;
@@ -225,27 +226,32 @@ impl HttpExternalCall {
     }
 }
 
-#[async_trait::async_trait]
-impl ExternalCall for HttpExternalCall {
-    async fn call(
+impl HttpExternalCall {
+    async fn send_authorized(
         &self,
         permit: &EgressPermit,
         payload: &AuthorizedEgressPayload,
-    ) -> Result<Vec<u8>, ErrorCode> {
-        let (method, auth_header, billing) = self.request_parts(permit.purpose())?;
+    ) -> Result<Vec<u8>, ExternalCallError> {
+        let (method, auth_header, billing) = self
+            .request_parts(permit.purpose())
+            .map_err(ExternalCallError::Failed)?;
         // §7.4 requires the ledger to identify the actual recipient of the request.
         if permit.processor() != self.processor {
-            return Err(ErrorCode::Forbidden);
+            return Err(ExternalCallError::Failed(ErrorCode::Forbidden));
         }
         // §7.3 binds the permit to the authorized payload before any network I/O.
         if payload.sha256() != permit.payload_sha256() {
-            return Err(ErrorCode::Forbidden);
+            return Err(ExternalCallError::Failed(ErrorCode::Forbidden));
         }
         if permit.is_expired(std::time::Instant::now()) {
-            return Err(ErrorCode::Forbidden);
+            return Err(ExternalCallError::Failed(ErrorCode::Forbidden));
         }
 
-        let credential = self.credential_source.credential().await?;
+        let credential = self
+            .credential_source
+            .credential()
+            .await
+            .map_err(ExternalCallError::Failed)?;
 
         // §73.5: zeroize the formatted credential too and mark its header sensitive to keep it out of debug output and HPACK indexing.
         let bearer = zeroize::Zeroizing::new(if billing {
@@ -253,8 +259,8 @@ impl ExternalCall for HttpExternalCall {
         } else {
             format!("Bearer {}", credential.expose())
         });
-        let mut auth_value =
-            reqwest::header::HeaderValue::from_str(&bearer).map_err(|_| ErrorCode::Internal)?;
+        let mut auth_value = reqwest::header::HeaderValue::from_str(&bearer)
+            .map_err(|_| ExternalCallError::Failed(ErrorCode::Internal))?;
         auth_value.set_sensitive(true);
 
         let mut response = self
@@ -269,29 +275,59 @@ impl ExternalCall for HttpExternalCall {
             .map_err(|e| {
                 // §19.2 and §53 keep malformed local configuration out of the transient retry path.
                 if e.is_builder() {
-                    ErrorCode::Internal
+                    ExternalCallError::Failed(ErrorCode::Internal)
+                } else if e.is_timeout() {
+                    ExternalCallError::TimedOut
                 } else {
-                    ErrorCode::ProviderTransient
+                    ExternalCallError::Failed(ErrorCode::ProviderTransient)
                 }
             })?;
 
         if !response.status().is_success() {
-            return Err((self.status_classifier)(response.status().as_u16()));
+            return Err(ExternalCallError::Failed((self.status_classifier)(
+                response.status().as_u16(),
+            )));
         }
 
         // §83.4 needs a chunked read because `response.bytes()` buffers the whole response before the cap can be checked.
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| ErrorCode::ProviderTransient)?
-        {
-            if body.len() + chunk.len() > self.config.max_response_bytes {
-                return Err(ErrorCode::ProviderPermanent);
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len() + chunk.len() > self.config.max_response_bytes {
+                        return Err(ExternalCallError::Failed(ErrorCode::ProviderPermanent));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(error) if error.is_timeout() => return Err(ExternalCallError::TimedOut),
+                Err(_) => {
+                    return Err(ExternalCallError::Failed(ErrorCode::ProviderTransient));
+                }
             }
-            body.extend_from_slice(&chunk);
         }
         Ok(body)
+    }
+}
+
+#[async_trait::async_trait]
+impl ExternalCall for HttpExternalCall {
+    async fn call(
+        &self,
+        permit: &EgressPermit,
+        payload: &AuthorizedEgressPayload,
+    ) -> Result<Vec<u8>, ErrorCode> {
+        self.send_authorized(permit, payload)
+            .await
+            .map_err(ExternalCallError::error_code)
+    }
+
+    async fn call_timed(
+        &self,
+        permit: &EgressPermit,
+        payload: &AuthorizedEgressPayload,
+    ) -> Result<Vec<u8>, ExternalCallError> {
+        self.send_authorized(permit, payload).await
     }
 }
 
@@ -790,6 +826,52 @@ mod tests {
             .await
             .expect("the transport's own timeout must fire well before this outer bound");
         assert_eq!(result, Err(ErrorCode::ProviderTransient));
+    }
+
+    #[tokio::test]
+    async fn hung_provider_call_timed_reports_a_proven_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let processor = ProcessorId(Uuid::now_v7());
+
+        tokio::spawn(async move {
+            if let Ok((socket, _)) = listener.accept().await {
+                std::mem::forget(socket);
+            }
+        });
+
+        let payload = AuthorizedEgressPayload::new(b"x".to_vec());
+        let permit = authorize(
+            TenantId::new(),
+            processor,
+            PrivateDataPurpose::RetrievalEmbedding,
+            DataClass::Private,
+            &payload,
+            StdDuration::from_secs(60),
+        )
+        .unwrap();
+
+        let config = HttpEgressConfig {
+            request_timeout: StdDuration::from_millis(300),
+            ..HttpEgressConfig::default()
+        };
+        let call = HttpExternalCall::new(
+            format!("http://{addr}/x"),
+            processor,
+            config,
+            std::sync::Arc::new(FixedCredential),
+            test_status_classifier,
+        )
+        .unwrap();
+
+        // dep: HTTP(loopback) — outbound http call
+        let timed = tokio::time::timeout(
+            StdDuration::from_secs(5),
+            call.call_timed(&permit, &payload),
+        )
+        .await
+        .expect("the transport's own timeout must fire well before this outer bound");
+        assert_eq!(timed, Err(ExternalCallError::TimedOut));
     }
 
     #[tokio::test]

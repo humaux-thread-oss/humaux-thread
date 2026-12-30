@@ -42,9 +42,10 @@ use humaux_retrieval::{
     envelope::{
         CompletenessBlock, CompletenessInputs, CountScope, Envelope, EvidenceBlock, FreshnessBlock,
         GroundingBlock, KnowledgeBlock, LaneStatus, MandatoryReport, PendingEnvelope, PinnedReport,
-        PipelineBlock, ProfileBlock, ProvenanceBlock, ProvenanceValue, build_projection_block,
-        dense_lane_outcome_block, dense_lane_substitution, no_serving_projection_envelope,
-        sparse_lane_unavailable, sparse_only_outcome_block,
+        PipelineBlock, ProfileBlock, ProvenanceBlock, ProvenanceValue, QueryEmbedOutcome,
+        build_projection_block, dense_lane_outcome_block, dense_lane_substitution,
+        egress_denied_degradation, embed_provider_timeout_degradation,
+        no_serving_projection_envelope, sparse_lane_unavailable, sparse_only_outcome_block,
     },
     signals::summarize_freshness,
 };
@@ -61,6 +62,7 @@ use uuid::Uuid;
 
 use crate::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
+    TrustedProviderFailure,
 };
 use crate::retrieve::prepare_request;
 
@@ -2748,6 +2750,7 @@ where
         )
         && config.profile.sparse_leg_enabled()
         && config.text_processing_allowed;
+    let mut embed_timeout_degradations = Vec::new();
     let embedding = match embedding_port.embed_query(embedding_input).await? {
         RetrievalEmbeddingOutcome::Embedded {
             vector,
@@ -2778,6 +2781,15 @@ where
             async_support.record_diagnostic(RecallDiagnostic::QueryScanRejected { request_id });
             return Err(ErrorCode::Forbidden);
         }
+        RetrievalEmbeddingOutcome::Unavailable { reason } if reason == "FORBIDDEN" => {
+            async_support.record_diagnostic(RecallDiagnostic::QueryEmbeddingUnavailable {
+                request_id,
+                reason: &reason,
+            });
+            let denied = egress_denied_degradation(Err(ErrorCode::Forbidden));
+            debug_assert_eq!(denied.len(), 1);
+            return Err(ErrorCode::DependencyUnavailable);
+        }
         RetrievalEmbeddingOutcome::Unavailable { reason } => {
             async_support.record_diagnostic(RecallDiagnostic::QueryEmbeddingUnavailable {
                 request_id,
@@ -2790,6 +2802,15 @@ where
                 request_id,
                 reason: failure.reason(),
             });
+            let timeout_outcome = if failure == TrustedProviderFailure::TimedOut {
+                QueryEmbedOutcome::ProviderTimedOut
+            } else {
+                QueryEmbedOutcome::OtherFailure
+            };
+            embed_timeout_degradations = embed_provider_timeout_degradation(timeout_outcome)
+                .into_iter()
+                .map(|code| code.line_format())
+                .collect();
             if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
                 return Err(ErrorCode::DependencyUnavailable);
             }
@@ -3106,6 +3127,7 @@ where
         config.embedding_version,
         &projection_version,
         embedding_model_id.as_deref(),
+        &embed_timeout_degradations,
         cand_k,
         candidate_count,
         qualified_count,
@@ -3400,6 +3422,7 @@ fn accepted_output<T, F>(
     embedding_version: &str,
     projection_version: &str,
     embedding_model_id: Option<&str>,
+    embed_timeout_degradations: &[String],
     log_cand_k: u32,
     candidate_count: usize,
     qualified_count: Option<usize>,
@@ -3525,7 +3548,8 @@ where
                     .iter()
                     .chain(&substituted)
                     .map(|code| code.line_format())
-                    .chain(dense_degradation)
+                    .chain(dense_degradation.filter(|_| embed_timeout_degradations.is_empty()))
+                    .chain(embed_timeout_degradations.iter().cloned())
                     .chain(sparse_degradations.iter().cloned())
                     .chain(rerank_degradations.iter().cloned())
                     .collect(),
@@ -3571,6 +3595,13 @@ where
             completeness_inputs,
             |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
         )
+        .map(|pending| {
+            if embed_timeout_degradations.is_empty() {
+                pending
+            } else {
+                pending.keep_recorded_dense_reason()
+            }
+        })
     }?;
     let counts = RecallQueryLogCounts {
         cand_k: log_cand_k,

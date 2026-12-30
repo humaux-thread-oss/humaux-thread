@@ -1438,6 +1438,11 @@ fn call_sites(lex: &Lexed) -> Vec<(usize, Class)> {
             out.push((lex.line_of(p), Class::EgressCall));
         }
     }
+    for (p, _) in m.match_indices(".call_timed(") {
+        if String::from_utf8_lossy(first_arg(b, p + 11)).contains("permit") {
+            out.push((lex.line_of(p), Class::EgressCall));
+        }
+    }
     for lit in &lex.lits {
         if is_role_switch(&lit.text) {
             out.push((lit.line, Class::PgRoleSwitch));

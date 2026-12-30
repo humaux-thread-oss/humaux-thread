@@ -52,6 +52,8 @@ pub enum RetrievalEmbeddingOutcome {
 pub enum TrustedProviderFailure {
     Transient,
     RateLimited,
+    /// ADR-0140: a proven embedding-provider timeout after the query passed scan.
+    TimedOut,
 }
 
 impl TrustedProviderFailure {
@@ -59,6 +61,7 @@ impl TrustedProviderFailure {
         match self {
             Self::Transient => ErrorCode::ProviderTransient.as_str(),
             Self::RateLimited => ErrorCode::ProviderRateLimited.as_str(),
+            Self::TimedOut => "PROVIDER_TIMEOUT",
         }
     }
 }

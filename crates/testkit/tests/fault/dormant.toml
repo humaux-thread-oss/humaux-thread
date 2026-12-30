@@ -12,16 +12,6 @@
 # Row keys: variant (DegradeCode variant, PascalCase), owner (module card, M<nn> or M<nn>-<card>), reason (required).
 
 [[dormant]]
-variant = "EmbedProviderTimeout"
-owner = "M11"
-reason = "No production emit site yet; the embed provider fallback that emits it belongs to M11 (M01 design D4)."
-
-[[dormant]]
-variant = "EgressDenied"
-owner = "M05"
-reason = "No production emit site yet; the egress layers and the private-content disclosure guard that emit it belong to M05 (M01 design D4)."
-
-[[dormant]]
 variant = "GraphExpandCapped"
 owner = "M28"
 reason = "No production emit site yet; the graph expansion cap that emits it belongs to M28 (M01 design D4)."

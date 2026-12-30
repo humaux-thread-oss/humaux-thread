@@ -86,7 +86,7 @@ pub struct EmbeddedQuery {
 }
 
 #[async_trait]
-pub trait WorkerQueryEmbeddingProvider<Q>: Send + Sync {
+pub trait WorkerQueryEmbeddingProvider<Q: Sync>: Send + Sync {
     type Binding<'a>: Send + Sync;
 
     fn bind_query<'a>(
@@ -101,6 +101,37 @@ pub trait WorkerQueryEmbeddingProvider<Q>: Send + Sync {
         dimension: u32,
         sealed_query: &Q,
     ) -> Result<Option<EmbeddedQuery>, ErrorCode>;
+
+    /// Query embedding that keeps a proven provider timeout distinct from other failures.
+    /// Default maps every error through [`Self::embed_bound_query`].
+    async fn embed_bound_query_timed(
+        &self,
+        binding: &Self::Binding<'_>,
+        dimension: u32,
+        sealed_query: &Q,
+    ) -> Result<Option<EmbeddedQuery>, BoundQueryFailure> {
+        self.embed_bound_query(binding, dimension, sealed_query)
+            .await
+            .map_err(BoundQueryFailure::Failed)
+    }
+}
+
+/// Worker-visible query embedding failure. [`Self::TimedOut`] is a proven provider timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundQueryFailure {
+    TimedOut,
+    Failed(ErrorCode),
+}
+
+impl BoundQueryFailure {
+    /// Wire `failure_code` for the ADR-0012 UNAVAILABLE envelope.
+    #[must_use]
+    pub const fn failure_code(self) -> &'static str {
+        match self {
+            Self::TimedOut => "PROVIDER_TIMEOUT",
+            Self::Failed(code) => code.as_str(),
+        }
+    }
 }
 
 /// Worker-local sealing and purpose-bound embedding dispatch (ADR-0056 D-C).

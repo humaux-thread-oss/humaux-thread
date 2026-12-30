@@ -28,6 +28,7 @@ use humaux_application::recall_read::{
 };
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
+    TrustedProviderFailure,
 };
 use humaux_application::retrieve::{RetrievalIntent, prepare_request};
 use humaux_contracts::retrieval_config::ExperienceLookupBudget;
@@ -45,7 +46,10 @@ use humaux_protocol::{
     mcp::{ToolName, ToolOutput},
     mcp_catalog::CanonicalCatalog,
 };
-use humaux_retrieval::envelope::PendingEnvelope;
+use humaux_retrieval::envelope::{
+    PendingEnvelope, QueryEmbedOutcome, egress_denied_degradation,
+    embed_provider_timeout_degradation,
+};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -1068,6 +1072,18 @@ async fn embed_experience_lookup(
         } if dimension == runtime.dimension && vector.len() == dimension as usize => Ok(vector),
         RetrievalEmbeddingOutcome::Unavailable { reason } if reason == "SCAN_REJECTED" => {
             Err(ErrorCode::Forbidden)
+        }
+        RetrievalEmbeddingOutcome::Unavailable { reason } if reason == "FORBIDDEN" => {
+            let denied = egress_denied_degradation(Err(ErrorCode::Forbidden));
+            debug_assert_eq!(denied.len(), 1);
+            Err(ErrorCode::DependencyUnavailable)
+        }
+        RetrievalEmbeddingOutcome::ProviderUnavailable {
+            failure: TrustedProviderFailure::TimedOut,
+        } => {
+            let timed_out = embed_provider_timeout_degradation(QueryEmbedOutcome::ProviderTimedOut);
+            debug_assert_eq!(timed_out.len(), 1);
+            Err(ErrorCode::DependencyUnavailable)
         }
         _ => Err(ErrorCode::DependencyUnavailable),
     }
