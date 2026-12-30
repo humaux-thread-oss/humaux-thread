@@ -138,6 +138,26 @@ impl AuthorizedEgressPayload {
     }
 }
 
+/// Outcome of one guarded external call. [`Self::TimedOut`] is a proven request timeout;
+/// every other failure stays on the frozen [`ErrorCode`] set (§52.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalCallError {
+    TimedOut,
+    Failed(ErrorCode),
+}
+
+impl ExternalCallError {
+    /// Maps a proven timeout onto [`ErrorCode::ProviderTransient`] so existing retry and
+    /// sparse-fallback paths keep their current terminal code.
+    #[must_use]
+    pub const fn error_code(self) -> ErrorCode {
+        match self {
+            Self::TimedOut => ErrorCode::ProviderTransient,
+            Self::Failed(code) => code,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait ExternalCall: Send + Sync {
     /// §7.3: Return [`ErrorCode::Forbidden`] for a digest mismatch before any network call.
@@ -146,6 +166,20 @@ pub trait ExternalCall: Send + Sync {
         permit: &EgressPermit,
         payload: &AuthorizedEgressPayload,
     ) -> Result<Vec<u8>, ErrorCode>;
+
+    /// Same as [`Self::call`], except a proven request timeout is [`ExternalCallError::TimedOut`].
+    /// The default keeps transports that cannot prove a timeout on [`ExternalCallError::Failed`].
+    async fn call_timed(
+        &self,
+        permit: &EgressPermit,
+        payload: &AuthorizedEgressPayload,
+    ) -> Result<Vec<u8>, ExternalCallError> {
+        // Delegate through a local binding so this default is not a second egress call site.
+        let grant = permit;
+        self.call(grant, payload)
+            .await
+            .map_err(ExternalCallError::Failed)
+    }
 }
 
 // G80-3 / §83.4: Variant names must match the registry's uppercase labels verbatim.

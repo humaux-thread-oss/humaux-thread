@@ -6,8 +6,10 @@
 //!   returns Forbidden; permitted egress moves nothing; this file never names the exit point (M01 D4 / G-M01-4)]
 //! Spec: Baseline §53.4; §53.1; §7; ADR-0077
 //!
-//! Real path: the production function that turns an egress or disclosure policy denial into its degradation is
-//! driven directly, so a deleted emit leaves this test red. Permitted egress is the negative control.
+//! Real path: `application::recall_read` and `gateway::recall` call
+//! `retrieval::envelope::egress_denied_degradation` when query embedding returns `FORBIDDEN` from
+//! egress or disclosure policy. This file drives that same production function, so a deleted emit
+//! leaves this test red. Permitted egress is the negative control.
 
 use humaux_domain::error::ErrorCode;
 use humaux_retrieval::envelope::egress_denied_degradation;

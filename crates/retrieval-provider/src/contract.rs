@@ -181,6 +181,19 @@ pub trait EmbeddingProvider: Send + Sync {
         queries: &[SealedRetrievalQuery],
     ) -> Result<EmbeddingBatch, ErrorCode>;
 
+    /// Query embedding that keeps a proven provider timeout distinct from other failures.
+    /// Default maps every error through [`Self::embed_queries`].
+    async fn embed_queries_timed(
+        &self,
+        context: &RetrievalQueryCallContext<'_>,
+        dimension: u32,
+        queries: &[SealedRetrievalQuery],
+    ) -> Result<EmbeddingBatch, humaux_domain::egress::ExternalCallError> {
+        self.embed_queries(context, dimension, queries)
+            .await
+            .map_err(humaux_domain::egress::ExternalCallError::Failed)
+    }
+
     async fn embed_cards(
         &self,
         tenant_id: TenantId,

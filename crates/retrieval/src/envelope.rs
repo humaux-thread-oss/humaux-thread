@@ -835,6 +835,14 @@ impl<T> PendingEnvelope<T> {
         }
     }
 
+    /// ADR-0140 records one dense failure reason per sparse continuation. A proven provider
+    /// timeout already emitted `EMBED_PROVIDER_TIMEOUT`, so this pending answer must not also
+    /// emit `DenseLaneUnavailable` at [`Self::finish`].
+    pub fn keep_recorded_dense_reason(mut self) -> Self {
+        self.sparse_only = false;
+        self
+    }
+
     /// Commits the one observable final classification after the caller has accepted its output.
     /// The caller supplies the observer for the final class, reason, and returned-envelope intent
     /// (§41.2 "envelope returns", the §53.5 INV-1 denominator; ADR-0061 D-C).

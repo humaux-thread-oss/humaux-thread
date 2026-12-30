@@ -373,6 +373,7 @@ fn parse_http_response(
         let reason = match failure.failure_code {
             Some("PROVIDER_TRANSIENT") => Some(TrustedProviderFailure::Transient),
             Some("PROVIDER_RATE_LIMITED") => Some(TrustedProviderFailure::RateLimited),
+            Some("PROVIDER_TIMEOUT") => Some(TrustedProviderFailure::TimedOut),
             _ => None,
         };
         if let Some(reason) = reason {

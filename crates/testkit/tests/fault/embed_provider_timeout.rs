@@ -6,9 +6,10 @@
 //!   timeout; a successful or non-timeout embedding moves nothing; this file never names the exit point (M01 D4 / G-M01-4)]
 //! Spec: Baseline §53.4; §53.1; ADR-0077; ADR-0140
 //!
-//! Real path: the production function that turns a dense query embedding timeout into its degradation is driven
-//! directly, so a deleted emit leaves this test red. A successful embedding and a non-timeout failure are the
-//! negative controls.
+//! Real path: `application::recall_read` and `gateway::recall` call
+//! `retrieval::envelope::embed_provider_timeout_degradation` on the production query-embedding path.
+//! This file drives that same production function, so a deleted emit leaves this test red. A
+//! successful embedding and a non-timeout failure are the negative controls.
 
 use humaux_retrieval::envelope::{QueryEmbedOutcome, embed_provider_timeout_degradation};
 use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
