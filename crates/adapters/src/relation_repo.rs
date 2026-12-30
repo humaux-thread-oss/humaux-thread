@@ -8,7 +8,8 @@
 //!   private.subject_relation_evidence, private.subject_relations]
 //!   w=[private.assertion_conflict_events, private.assertion_contexts, private.project_subject_relation_evidence,
 //!   private.project_subject_relations, private.project_task_relation_evidence, private.project_task_relations,
-//!   private.subject_relation_evidence, private.subject_relations]]; env=[];
+//!   private.subject_relation_evidence, private.subject_relations]
+//!   x=[private.visibility_allowed]]; env=[];
 //!   modules=[domain::error, domain::lifecycle_types, domain::relation]
 //! Called-by: [adapters::coord_task_repo, tests]
 //! Invariants: [one implementation for all pairs (the pair selects the table, nothing else differs); a write is
@@ -777,13 +778,23 @@ pub async fn close_known_to_in_txn(
     }
 }
 
+/// Caller visibility for [`list_as_of_in_txn`]. An empty workspace list admits no
+/// `WORKSPACE_SHARED` evidence.
+#[derive(Debug, Clone, Copy)]
+pub struct AsOfVisibility<'a> {
+    /// Calling user. `USER_PRIVATE` evidence counts only when this matches the owner.
+    pub user_id: Option<Uuid>,
+    /// Workspaces the caller may read. Empty means no workspace-shared evidence is visible.
+    pub allowed_workspace_ids: &'a [Uuid],
+}
+
 /// As-of read: `known_during` contains `known_at`, known non-empty `valid` contains `valid_at`, and every
-/// factual evidence child is visible under the caller's RLS and optional workspace scope.
+/// factual evidence child is live and visible under `private.visibility_allowed`.
 pub async fn list_as_of_in_txn(
     txn: &mut Txn<'_>,
     pair: RelationPair,
     query: &AsOfQuery,
-    visible_workspace_ids: &[Uuid],
+    visibility: AsOfVisibility<'_>,
 ) -> Result<Vec<BiTemporalRelationRevision>, ErrorCode> {
     let valid_at = finite_micros(query.valid_at)?;
     let known_at = finite_micros(query.known_at)?;
@@ -810,11 +821,14 @@ pub async fn list_as_of_in_txn(
               JOIN private.evidence_objects e \
                 ON e.tenant_id = c.tenant_id AND e.evidence_id = c.evidence_id \
              WHERE c.tenant_id = r.tenant_id AND c.relation_id = r.relation_id AND c.revision = r.revision \
-               AND (cardinality($4::uuid[]) = 0 \
-                    OR e.visibility_class = 'TENANT_SHARED' \
-                    OR (e.visibility_class = 'WORKSPACE_SHARED' \
-                        AND e.visibility_workspace_id = ANY($4::uuid[])) \
-                    OR e.visibility_class = 'USER_PRIVATE') \
+               AND e.visibility_class IS NOT NULL \
+               AND e.payload_sha256 IS NOT NULL \
+               AND e.data_class IS NOT NULL \
+               AND e.data_class <> 'SECRET_MATERIAL' \
+               AND COALESCE(private.visibility_allowed( \
+                     e.visibility_class, true, \
+                     e.visibility_user_id = $5, \
+                     e.visibility_workspace_id = ANY($4::uuid[])), false) \
             ) = r.dependency_count \
           ORDER BY r.relation_id, r.revision",
         table(pair),
@@ -826,7 +840,8 @@ pub async fn list_as_of_in_txn(
         .bind(known_at)
         .bind(valid_at)
         .bind(query.context_id.map(|id| id.0))
-        .bind(visible_workspace_ids)
+        .bind(visibility.allowed_workspace_ids)
+        .bind(visibility.user_id)
         .fetch_all(&mut **txn)
         .await
         .map_err(db_error)?;

@@ -5,8 +5,9 @@
 //! Spec: ADR-0145 D5; ADR-0145 D6; ADR-0145 D7; Baseline §6.2.2; §78.2
 
 use humaux_adapters::relation_repo::{
-    BiTemporalWriteOutcome, append_bitemporal_revision_in_txn, close_known_to_in_txn,
-    ensure_tenant_global_context_in_txn, list_as_of_in_txn, list_conflict_events_in_txn,
+    AsOfVisibility, BiTemporalWriteOutcome, append_bitemporal_revision_in_txn,
+    close_known_to_in_txn, ensure_tenant_global_context_in_txn, list_as_of_in_txn,
+    list_conflict_events_in_txn,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_domain::relation::{
@@ -961,7 +962,10 @@ async fn as_of_revisions(
             known_at: Timestamp::Micros(known_at),
             context_id: Some(context),
         },
-        &[],
+        AsOfVisibility {
+            user_id: None,
+            allowed_workspace_ids: &[],
+        },
     )
     .await
     .unwrap()
@@ -1192,6 +1196,51 @@ fn m28_a2b_owned_by_exclusion_23p01_records_conflict_event_idempotently() {
     });
 }
 
+fn evidence_domain(admin: &mut Client, evidence: Uuid) -> Uuid {
+    admin
+        .query_one(
+            "SELECT reasoning_domain_id FROM private.evidence_objects WHERE evidence_id = $1",
+            &[&evidence],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn insert_named_workspace(admin: &mut Client, tenant: Uuid, name: &str) -> Uuid {
+    admin
+        .query_one(
+            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,$2) RETURNING workspace_id",
+            &[&tenant, &name],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn grant_workspace_member(admin: &mut Client, tenant: Uuid, workspace: Uuid, user: Uuid) {
+    admin
+        .execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state) \
+             VALUES ($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&tenant, &workspace, &user],
+        )
+        .unwrap();
+}
+
+async fn as_of_len(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    user: Option<Uuid>,
+    query: &AsOfQuery,
+    visibility: AsOfVisibility<'_>,
+) -> usize {
+    let mut txn = gateway_txn(conn, tenant, user).await;
+    let rows = list_as_of_in_txn(&mut txn, RelationPair::ProjectTask, query, visibility)
+        .await
+        .unwrap();
+    txn.rollback().await.unwrap();
+    rows.len()
+}
+
 fn insert_member(admin: &mut Client, tenant: Uuid) -> Uuid {
     let user: Uuid = admin
         .query_one(
@@ -1233,37 +1282,13 @@ fn m28_a2b_all_required_visible_evidence_hides_relation_if_any_evidence_hidden()
         return;
     };
     let world = seed(&mut admin);
-    let domain: Uuid = admin
-        .query_one(
-            "SELECT reasoning_domain_id FROM private.evidence_objects WHERE evidence_id = $1",
-            &[&world.evidence],
-        )
-        .unwrap()
-        .get(0);
-    let w1: Uuid = admin
-        .query_one(
-            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'m28-a2b-w1') RETURNING workspace_id",
-            &[&world.tenant],
-        )
-        .unwrap()
-        .get(0);
-    let w2: Uuid = admin
-        .query_one(
-            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'m28-a2b-w2') RETURNING workspace_id",
-            &[&world.tenant],
-        )
-        .unwrap()
-        .get(0);
+    let domain = evidence_domain(&mut admin, world.evidence);
+    let w1 = insert_named_workspace(&mut admin, world.tenant, "m28-a2b-w1");
+    let w2 = insert_named_workspace(&mut admin, world.tenant, "m28-a2b-w2");
     let both = insert_member(&mut admin, world.tenant);
     let only_w1 = insert_member(&mut admin, world.tenant);
     for (user, workspace) in [(both, w1), (both, w2), (only_w1, w1)] {
-        admin
-            .execute(
-                "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state) \
-                 VALUES ($1,$2,$3,'MEMBER','ACTIVE')",
-                &[&world.tenant, &workspace, &user],
-            )
-            .unwrap();
+        grant_workspace_member(&mut admin, world.tenant, workspace, user);
     }
     let e1 = insert_workspace_evidence(&mut admin, world.tenant, domain, w1, "a2b-w1");
     let e2 = insert_workspace_evidence(&mut admin, world.tenant, domain, w2, "a2b-w2");
@@ -1278,18 +1303,21 @@ fn m28_a2b_all_required_visible_evidence_hides_relation_if_any_evidence_hidden()
             kind: RelationKind::References,
             dst_id: world.task,
         };
-        let input = BiTemporalRevisionInput {
-            context_id: context,
-            validity: BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
-            decided_by: rule(),
-            proposed_by: None,
-            factual_evidence_ids: vec![e1, e2],
-            authorization_evidence_id: world.auth,
-        };
         assert_eq!(
-            append_bitemporal_revision_in_txn(&mut txn, &edge, relation, 0, &input)
-                .await
-                .unwrap(),
+            append_bitemporal_revision_in_txn(
+                &mut txn,
+                &edge,
+                relation,
+                0,
+                &revision_input(
+                    context,
+                    BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+                    vec![e1, e2],
+                    world.auth,
+                ),
+            )
+            .await
+            .unwrap(),
             BiTemporalWriteOutcome::Appended { revision: 1 }
         );
         txn.commit().await.unwrap();
@@ -1306,20 +1334,338 @@ fn m28_a2b_all_required_visible_evidence_hides_relation_if_any_evidence_hidden()
             known_at: Timestamp::Micros(recorded),
             context_id: Some(context),
         };
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(both),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(both),
+                    allowed_workspace_ids: &[w1, w2],
+                },
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(only_w1),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(only_w1),
+                    allowed_workspace_ids: &[w1],
+                },
+            )
+            .await,
+            0
+        );
+    });
+}
 
-        let mut txn = gateway_txn(&mut conn, world.tenant, Some(both)).await;
-        let visible = list_as_of_in_txn(&mut txn, RelationPair::ProjectTask, &query, &[w1, w2])
+#[test]
+fn m28_a2b_empty_workspace_scope_hides_workspace_shared_evidence() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let domain = evidence_domain(&mut admin, world.evidence);
+    let workspace = insert_named_workspace(&mut admin, world.tenant, "m28-a2b-empty");
+    let member = insert_member(&mut admin, world.tenant);
+    grant_workspace_member(&mut admin, world.tenant, workspace, member);
+    let evidence =
+        insert_workspace_evidence(&mut admin, world.tenant, domain, workspace, "a2b-empty");
+    let dsn = dsn().unwrap();
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, Some(member)).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let relation = RelationId::new();
+        let edge = RelationEdge {
+            src_id: world.project,
+            kind: RelationKind::References,
+            dst_id: world.task,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(
+                &mut txn,
+                &edge,
+                relation,
+                0,
+                &revision_input(
+                    context,
+                    BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+                    vec![evidence],
+                    world.auth,
+                ),
+            )
             .await
-            .unwrap();
-        assert_eq!(visible.len(), 1);
-        txn.rollback().await.unwrap();
+            .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        txn.commit().await.unwrap();
+        let recorded = recorded_micros(
+            &mut conn,
+            RelationPair::ProjectTask,
+            world.tenant,
+            relation.0,
+            1,
+        )
+        .await;
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + DAY),
+            known_at: Timestamp::Micros(recorded),
+            context_id: Some(context),
+        };
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(member),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(member),
+                    allowed_workspace_ids: &[],
+                },
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(member),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(member),
+                    allowed_workspace_ids: &[workspace],
+                },
+            )
+            .await,
+            1
+        );
+    });
+}
 
-        let mut txn = gateway_txn(&mut conn, world.tenant, Some(only_w1)).await;
-        let hidden = list_as_of_in_txn(&mut txn, RelationPair::ProjectTask, &query, &[w1])
+fn insert_private_evidence(
+    admin: &mut Client,
+    tenant: Uuid,
+    domain: Uuid,
+    user: Uuid,
+    payload: &str,
+) -> Uuid {
+    admin
+        .query_one(
+            "INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,visibility_user_id,reasoning_domain_id) \
+             VALUES ($1,'EVENT',sha256(convert_to($2,'UTF8')),'PRIVATE','DirectUserInput','USER_PRIVATE',$3,$4) \
+             RETURNING evidence_id",
+            &[&tenant, &payload, &user, &domain],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn purge_evidence(admin: &mut Client, evidence: Uuid) {
+    // 0325's purge trigger admits only role_migration_owner inside a frozen deletion request.
+    admin
+        .batch_execute("SET session_replication_role = replica")
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE private.evidence_objects \
+             SET evidence_kind=NULL, payload_sha256=NULL, data_class=NULL, origin_class=NULL, \
+                 origin_principal_id=NULL, origin_connector_id=NULL, visibility_class=NULL, \
+                 visibility_user_id=NULL, visibility_workspace_id=NULL, reasoning_domain_id=NULL \
+             WHERE evidence_id=$1",
+            &[&evidence],
+        )
+        .unwrap();
+    admin
+        .batch_execute("SET session_replication_role = DEFAULT")
+        .unwrap();
+    let class: Option<String> = admin
+        .query_one(
+            "SELECT visibility_class FROM private.evidence_objects WHERE evidence_id=$1",
+            &[&evidence],
+        )
+        .unwrap()
+        .get(0);
+    assert!(class.is_none());
+}
+
+#[test]
+fn m28_a2b_other_user_private_evidence_hides_relation() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let domain = evidence_domain(&mut admin, world.evidence);
+    let owner = insert_member(&mut admin, world.tenant);
+    let other = insert_member(&mut admin, world.tenant);
+    let evidence = insert_private_evidence(&mut admin, world.tenant, domain, owner, "a2b-private");
+    let dsn = dsn().unwrap();
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, Some(owner)).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let relation = RelationId::new();
+        let edge = RelationEdge {
+            src_id: world.project,
+            kind: RelationKind::References,
+            dst_id: world.task,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(
+                &mut txn,
+                &edge,
+                relation,
+                0,
+                &revision_input(
+                    context,
+                    BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+                    vec![evidence],
+                    world.auth,
+                ),
+            )
             .await
-            .unwrap();
-        assert!(hidden.is_empty());
-        txn.rollback().await.unwrap();
+            .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        txn.commit().await.unwrap();
+        let recorded = recorded_micros(
+            &mut conn,
+            RelationPair::ProjectTask,
+            world.tenant,
+            relation.0,
+            1,
+        )
+        .await;
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + DAY),
+            known_at: Timestamp::Micros(recorded),
+            context_id: Some(context),
+        };
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(owner),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(owner),
+                    allowed_workspace_ids: &[],
+                },
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                Some(other),
+                &query,
+                AsOfVisibility {
+                    user_id: Some(other),
+                    allowed_workspace_ids: &[],
+                },
+            )
+            .await,
+            0
+        );
+    });
+}
+
+#[test]
+fn m28_a2b_purged_null_visibility_evidence_hides_relation() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().unwrap();
+    let read_dsn = dsn.clone();
+    let (recorded, context) = runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let relation = RelationId::new();
+        let edge = RelationEdge {
+            src_id: world.project,
+            kind: RelationKind::References,
+            dst_id: world.task,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(
+                &mut txn,
+                &edge,
+                relation,
+                0,
+                &revision_input(
+                    context,
+                    BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+                    vec![world.evidence],
+                    world.auth,
+                ),
+            )
+            .await
+            .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        txn.commit().await.unwrap();
+        let recorded = recorded_micros(
+            &mut conn,
+            RelationPair::ProjectTask,
+            world.tenant,
+            relation.0,
+            1,
+        )
+        .await;
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + DAY),
+            known_at: Timestamp::Micros(recorded),
+            context_id: Some(context),
+        };
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                None,
+                &query,
+                AsOfVisibility {
+                    user_id: None,
+                    allowed_workspace_ids: &[],
+                },
+            )
+            .await,
+            1
+        );
+        (recorded, context)
+    });
+    purge_evidence(&mut admin, world.evidence);
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&read_dsn).await.unwrap();
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + DAY),
+            known_at: Timestamp::Micros(recorded),
+            context_id: Some(context),
+        };
+        assert_eq!(
+            as_of_len(
+                &mut conn,
+                world.tenant,
+                None,
+                &query,
+                AsOfVisibility {
+                    user_id: None,
+                    allowed_workspace_ids: &[],
+                },
+            )
+            .await,
+            0
+        );
     });
 }
 
@@ -1393,9 +1739,17 @@ fn m28_a2b_contains_refused_and_cross_tenant_rls_isolated() {
             known_at: Timestamp::Micros(recorded),
             context_id: None,
         };
-        let seen = list_as_of_in_txn(&mut txn, RelationPair::SubjectSubject, &query, &[])
-            .await
-            .unwrap();
+        let seen = list_as_of_in_txn(
+            &mut txn,
+            RelationPair::SubjectSubject,
+            &query,
+            AsOfVisibility {
+                user_id: None,
+                allowed_workspace_ids: &[],
+            },
+        )
+        .await
+        .unwrap();
         assert!(seen.is_empty());
         let events = list_conflict_events_in_txn(&mut txn, RelationPair::SubjectSubject, clash_id)
             .await

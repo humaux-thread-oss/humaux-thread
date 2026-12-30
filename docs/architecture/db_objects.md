@@ -18747,9 +18747,14 @@ written by:
 executed by:
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::subject_registry_rls`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 ### `private.worktree_overlays`
 - kind: table

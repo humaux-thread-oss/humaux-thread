@@ -502,6 +502,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.project_task_relations`
 - writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -2653,6 +2654,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.project_task_relations`
 - writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -3840,6 +3842,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.project_task_relations`
 - writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -5349,6 +5352,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.project_task_relations`
 - writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -6415,6 +6419,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.project_task_relations`
 - writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -15594,9 +15599,14 @@ written by:
 executed by:
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::subject_registry_rls`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 ### `projection.activate_empty_family`
 read by:
