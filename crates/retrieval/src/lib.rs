@@ -14,6 +14,7 @@ pub mod brief;
 pub mod candidate;
 pub mod compiler;
 pub mod completeness;
+pub mod counterfactual;
 pub mod envelope;
 pub mod fusion;
 pub mod graph;

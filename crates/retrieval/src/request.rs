@@ -1,7 +1,7 @@
 //! `retrieval::request` — Retrieval request construction (§55.1): one typed path shared by every future lane.
 //! Depends-on: crates=[humaux-contracts, humaux-domain, serde]; services=[];
 //!   env=[]; modules=[contracts::config_registry, contracts::retrieval_config, domain::authority, domain::selection, domain::vocab, retrieval::planner, retrieval::predicate_registry]
-//! Called-by: [application::recall_read, application::retrieve, gateway::context, gateway::memory, humaux-local-secret-scan, retrieval-worker::rpc, retrieval::envelope, tests]
+//! Called-by: [application::recall_read, application::retrieve, gateway::context, gateway::memory, humaux-local-secret-scan, retrieval-worker::rpc, retrieval::counterfactual, retrieval::envelope, tests]
 //! Invariants: [build_request records which RetrievalIntent constructor ran as a closed IntentKind; nothing else
 //!   sets it]
 //! Spec: §55.1; §41.2; ADR-0061 D-C
@@ -274,6 +274,13 @@ pub fn build_request(
         cand_k,
         profile_fingerprint: ProfileFingerprint(request_profile_fingerprint(profile, cand_k)),
     })
+}
+
+/// The §55.1 fingerprint of a registered profile, using the same formula as [`build_request`].
+#[must_use]
+pub fn profile_fingerprint(profile: &RegisteredRetrievalProfile) -> ProfileFingerprint {
+    let cand_k = candidate_depth(profile.top_k(), profile.cand_multiplier());
+    ProfileFingerprint(request_profile_fingerprint(profile, cand_k))
 }
 
 fn request_profile_fingerprint(profile: &RegisteredRetrievalProfile, cand_k: u32) -> String {
