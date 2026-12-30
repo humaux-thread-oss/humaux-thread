@@ -91,6 +91,26 @@ migrations = ["0372_bitemporal_relation_evidence.sql"]
 rust = "crates/domain/src/lifecycle_types.rs::AssertionConflictStatus::as_str"
 fixture = "crates/adapters/tests/relation_bitemporal_ddl.rs::enum_contracts_match_pg_catalog"
 
+[contract."private.graph_snapshots/graph_snapshots_scope_kind_check"]
+migrations = ["0373_graph_snapshots.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::GraphSnapshotScopeKind::as_str"
+fixture = "crates/adapters/tests/graph_snapshot_ddl.rs::m28_c2_enum_contracts_match_db_checks"
+
+[contract."private.graph_snapshots/graph_snapshots_completeness_check"]
+migrations = ["0373_graph_snapshots.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::GraphSnapshotCompleteness::as_str"
+fixture = "crates/adapters/tests/graph_snapshot_ddl.rs::m28_c2_enum_contracts_match_db_checks"
+
+[contract."private.graph_snapshots/graph_snapshots_state_check"]
+migrations = ["0373_graph_snapshots.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::GraphSnapshotState::as_str"
+fixture = "crates/adapters/tests/graph_snapshot_ddl.rs::m28_c2_enum_contracts_match_db_checks"
+
+[contract."private.graph_community_members/graph_community_members_kind_check"]
+migrations = ["0373_graph_snapshots.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::GraphCommunityMemberKind::as_str"
+fixture = "crates/adapters/tests/graph_snapshot_ddl.rs::m28_c2_enum_contracts_match_db_checks"
+
 [contract."private.document_receipts/@ingest_channel"]
 migrations = ["0345_document_version_read.sql"]
 rust = "crates/domain/src/document.rs::IngestChannel::as_str"

@@ -7128,6 +7128,7 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `adapters::tests::graph_expansion`
+- (no process): `adapters::tests::graph_snapshot_ddl`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::jobs_claim`
@@ -7900,6 +7901,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -7938,6 +7940,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -8181,6 +8184,7 @@ read by:
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::coord_task_repo`
@@ -8192,6 +8196,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -8489,6 +8494,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -10350,6 +10356,7 @@ written by:
 - (no process): `admin::tests::probes`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -15015,6 +15022,115 @@ written by:
 
 executed by:
 
+### `private.graph_communities`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, snapshot_id -> private.graph_snapshots (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_community_members`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, snapshot_id, community_id -> private.graph_communities (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_snapshots`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_consolidation_worker: UPDATE
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_maintenance: UPDATE
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
 ### `private.guard_erased_evidence_anchor`
 - kind: function
 - owner: role_migration_owner
@@ -15058,6 +15174,38 @@ executed by:
 - RLS: —
 - FORCE: —
 - created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.guard_graph_community_insert`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.guard_graph_snapshot`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
 
 grants (runtime roles):
 - role_migration_owner: EXECUTE
@@ -17575,6 +17723,22 @@ written by:
 
 executed by:
 
+### `private.reject_graph_derived_mutation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.reject_memory_affect_update`
 - kind: function
 - owner: role_migration_owner
@@ -18085,12 +18249,14 @@ read by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 

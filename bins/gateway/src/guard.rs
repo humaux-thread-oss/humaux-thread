@@ -42,7 +42,7 @@ use humaux_protocol::{
         build_client_network_identity, evaluate_ip_policy,
     },
     mcp::{McpHttpContext, McpOperation, ToolName},
-    mcp_catalog::{MeterKind, OperationDescriptor},
+    mcp_catalog::{LaunchOperationDescriptor, MeterKind, OperationDescriptor},
 };
 use humaux_telemetry::metrics::{Family, families, write_family};
 use sha2::{Digest, Sha256};
@@ -361,6 +361,63 @@ struct AdmittedOperation {
     charge_policy: ChargePolicy,
     headless_workspace: Option<WorkspaceId>,
     oauth_access: bool,
+}
+
+/// Borrowed operation metadata derived exclusively from a schema-validated catalog descriptor.
+/// Private to this module so no caller can fabricate admission metadata from raw arguments.
+#[derive(Clone, Copy)]
+struct GuardedOp<'a> {
+    tool: &'static str,
+    operation_key: &'a str,
+    required_scope: &'a str,
+    feature_key: &'a str,
+    meter_kind: MeterKind,
+}
+
+impl<'a> GuardedOp<'a> {
+    fn tool(self) -> &'static str {
+        self.tool
+    }
+
+    fn operation_key(self) -> &'a str {
+        self.operation_key
+    }
+
+    fn required_scope(self) -> &'a str {
+        self.required_scope
+    }
+
+    fn feature_key(self) -> &'a str {
+        self.feature_key
+    }
+
+    fn meter_kind(self) -> MeterKind {
+        self.meter_kind
+    }
+}
+
+impl<'a> From<&'a OperationDescriptor> for GuardedOp<'a> {
+    fn from(descriptor: &'a OperationDescriptor) -> Self {
+        Self {
+            tool: descriptor.tool().as_str(),
+            operation_key: descriptor.operation_key(),
+            required_scope: descriptor.required_scope(),
+            feature_key: descriptor.feature_key(),
+            meter_kind: descriptor.meter_kind(),
+        }
+    }
+}
+
+impl<'a> From<&'a LaunchOperationDescriptor> for GuardedOp<'a> {
+    fn from(descriptor: &'a LaunchOperationDescriptor) -> Self {
+        Self {
+            tool: descriptor.tool().as_str(),
+            operation_key: descriptor.operation_key(),
+            required_scope: descriptor.required_scope(),
+            feature_key: descriptor.feature_key(),
+            meter_kind: descriptor.meter_kind(),
+        }
+    }
 }
 
 struct ReadCompletion<'a, R> {
@@ -876,8 +933,9 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self.admit(context, op, requested_workspace).await?;
             if !matches!(
                 operation.operation_key(),
                 "artifact.get"
@@ -888,17 +946,12 @@ impl GatewayGuard {
                     | "memory.grep"
             ) {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             self.read_admitted(
                 context,
-                operation,
+                op,
                 raw_arguments,
                 &admitted,
                 |request, _| handler(request),
@@ -907,7 +960,47 @@ impl GatewayGuard {
             .await
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
+        result
+    }
+
+    /// Launch-candidate local read entry (ADR-0143): admits `artifact.status` (session_id locator)
+    /// through the single `GatewayGuard` admission, rate, entitlement, BMO, and audit path.
+    pub(crate) async fn run_launch_local_read<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &LaunchOperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+        raw_arguments: &str,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let op = GuardedOp::from(operation);
+        let result = async {
+            let admitted = self.admit(context, op, requested_workspace).await?;
+            if operation.operation_key() != "artifact.status"
+                || operation.required_scope() != "artifact:manage"
+                || operation.meter_kind() != MeterKind::Ordinary
+            {
+                return self
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
+                    .await;
+            }
+            self.read_admitted(
+                context,
+                op,
+                raw_arguments,
+                &admitted,
+                |request, _| handler(request),
+                None,
+            )
+            .await
+        }
+        .await;
+        self.record_request(op, &result);
         result
     }
 
@@ -915,6 +1008,16 @@ impl GatewayGuard {
         &self,
         context: &McpHttpContext,
         operation: &OperationDescriptor,
+        request: &AuthorizedRequest,
+    ) -> Result<(), ErrorCode> {
+        self.recheck_read_scope_op(context, GuardedOp::from(operation), request)
+            .await
+    }
+
+    async fn recheck_read_scope_op(
+        &self,
+        context: &McpHttpContext,
+        operation: GuardedOp<'_>,
         request: &AuthorizedRequest,
     ) -> Result<(), ErrorCode> {
         let network = self.network(context);
@@ -954,8 +1057,9 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self.admit(context, op, requested_workspace).await?;
             // ADR-0028 D-F / ADR-0030 D-C / ADR-0078 Q10 / ADR-0094 D-A: the closed non-destructive write sets (subject
             // registry ops, affect annotation, coordinate.task_*, continuity.publish) — never a generic "any write"
             // admission. The contract's `meter_kind` is the charge: a task op may be zeroControl
@@ -976,17 +1080,12 @@ impl GatewayGuard {
                 };
             if !admissible {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             self.read_admitted(
                 context,
-                operation,
+                op,
                 raw_arguments,
                 &admitted,
                 |request, _| handler(request),
@@ -995,7 +1094,50 @@ impl GatewayGuard {
             .await
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
+        result
+    }
+
+    /// Launch-candidate local write entry (ADR-0143): admits `coordinate.handoff` and
+    /// `coordinate.record_acceptance` through the single `GatewayGuard` admission, rate,
+    /// entitlement, BMO, and audit path.
+    pub(crate) async fn run_launch_local_write<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &LaunchOperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+        raw_arguments: &str,
+        handler: F,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
+        let op = GuardedOp::from(operation);
+        let result = async {
+            let admitted = self.admit(context, op, requested_workspace).await?;
+            let admissible = matches!(
+                operation.operation_key(),
+                "coordinate.handoff" | "coordinate.record_acceptance"
+            ) && operation.required_scope() == "coordination:manage"
+                && operation.meter_kind() == MeterKind::Ordinary;
+            if !admissible {
+                return self
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
+                    .await;
+            }
+            self.read_admitted(
+                context,
+                op,
+                raw_arguments,
+                &admitted,
+                |request, _| handler(request),
+                None,
+            )
+            .await
+        }
+        .await;
+        self.record_request(op, &result);
         result
     }
 
@@ -1065,11 +1207,12 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
             let admitted = self
                 .admit_with_workspace_policy(
                     context,
-                    operation,
+                    op,
                     requested_workspace,
                     WorkspaceAdmission::PreserveContinuityFilter,
                     None,
@@ -1077,17 +1220,12 @@ impl GatewayGuard {
                 .await?;
             if operation.operation_key() != "continuity.get" {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             self.read_admitted(
                 context,
-                operation,
+                op,
                 raw_arguments,
                 &admitted,
                 |request, _| handler(request),
@@ -1096,7 +1234,7 @@ impl GatewayGuard {
             .await
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1118,11 +1256,12 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
             let mut admitted = self
                 .admit_with_workspace_policy(
                     context,
-                    operation,
+                    op,
                     requested_workspace,
                     WorkspaceAdmission::PreserveContinuityFilter,
                     None,
@@ -1131,17 +1270,12 @@ impl GatewayGuard {
             admitted.request.authorization = authorization;
             if operation.operation_key() != "continuity.get" {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             self.read_admitted(
                 context,
-                operation,
+                op,
                 raw_arguments,
                 &admitted,
                 |request, _| handler(request),
@@ -1150,7 +1284,7 @@ impl GatewayGuard {
             .await
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1170,33 +1304,22 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest, Instant) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self.admit(context, op, requested_workspace).await?;
             if !matches!(
                 operation.operation_key(),
                 "recall.search" | "experience_lookup.lookup"
             ) {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
-            self.read_admitted(
-                context,
-                operation,
-                raw_arguments,
-                &admitted,
-                handler,
-                publication,
-            )
-            .await
+            self.read_admitted(context, op, raw_arguments, &admitted, handler, publication)
+                .await
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1222,11 +1345,12 @@ impl GatewayGuard {
             AtomicRememberRequest,
         ) -> Result<AtomicRememberResult, ReceiptWriteError>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
             let admitted = self
                 .admit_with_workspace_policy(
                     context,
-                    operation,
+                    op,
                     requested_workspace,
                     WorkspaceAdmission::NarrowRequested,
                     Some((route.operation_key(), idempotency_key.as_str())),
@@ -1236,18 +1360,13 @@ impl GatewayGuard {
                 || operation.meter_kind() != MeterKind::Ordinary
             {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await
                     .map_err(SourcedPutError::from);
             }
             let command = match prepare(&admitted.request) {
                 Ok(command) => command,
-                Err(code) => return Ok(self.denied(context, operation, &admitted, code).await?),
+                Err(code) => return Ok(self.denied(context, op, &admitted, code).await?),
             };
             let finished_audit = self.audit_event(
                 context,
@@ -1295,7 +1414,7 @@ impl GatewayGuard {
                 }
                 Err(_) if context.request_key_retired() => {}
                 Err(error) if error.code == ErrorCode::DependencyUnavailable => {
-                    self.observe_unknown(context, operation, &admitted).await;
+                    self.observe_unknown(context, op, &admitted).await;
                 }
                 Err(error) => {
                     self.audit(
@@ -1312,7 +1431,7 @@ impl GatewayGuard {
             result
         }
         .await;
-        self.record_request(operation, &result.as_ref().map_err(|error| error.code));
+        self.record_request(op, &result.as_ref().map_err(|error| error.code));
         result
     }
 
@@ -1377,6 +1496,7 @@ impl GatewayGuard {
         F: FnOnce(ConfirmedWrite) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
             let note_key = if gate.op == DestructiveOp::MemoryNoteReplace {
                 #[derive(serde::Deserialize)]
@@ -1393,7 +1513,7 @@ impl GatewayGuard {
             let admitted = self
                 .admit_with_workspace_policy(
                     context,
-                    operation,
+                    op,
                     requested_workspace,
                     WorkspaceAdmission::NarrowRequested,
                     note_key.as_deref().map(|key| ("memory.note_put", key)),
@@ -1403,18 +1523,13 @@ impl GatewayGuard {
                 || operation.meter_kind() != MeterKind::Ordinary
             {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             // D-A: a token binds to a real user; a headless credential cannot confirm.
             if admitted.request.authorization().user_id().is_none() {
                 return self
-                    .denied(context, operation, &admitted, ErrorCode::Forbidden)
+                    .denied(context, op, &admitted, ErrorCode::Forbidden)
                     .await;
             }
             let finished_audit = self.audit_event(
@@ -1453,7 +1568,7 @@ impl GatewayGuard {
                         return Ok(ConfirmedOutcome::Executed(done));
                     }
                     Err(code) if context.request_key_retired() => return Err(code),
-                    Err(code) => return self.denied(context, operation, &admitted, code).await,
+                    Err(code) => return self.denied(context, op, &admitted, code).await,
                 }
                 // §77: the mint's finished audit must not read as an executed write.
                 let mut mint_audit = finished_audit;
@@ -1464,7 +1579,7 @@ impl GatewayGuard {
                     Ok((token, expires_at)) => {
                         Ok(ConfirmedOutcome::ConfirmationRequired { token, expires_at })
                     }
-                    Err(code) => self.denied(context, operation, &admitted, code).await,
+                    Err(code) => self.denied(context, op, &admitted, code).await,
                 };
             };
             let write = ConfirmedWrite {
@@ -1493,7 +1608,7 @@ impl GatewayGuard {
                 }
                 Err(_) if context.request_key_retired() => {}
                 Err(ErrorCode::DependencyUnavailable) => {
-                    self.observe_unknown(context, operation, &admitted).await;
+                    self.observe_unknown(context, op, &admitted).await;
                 }
                 Err(code) => {
                     self.audit(
@@ -1510,7 +1625,7 @@ impl GatewayGuard {
             result.map(ConfirmedOutcome::Executed)
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1527,10 +1642,11 @@ impl GatewayGuard {
         P: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<(Uuid, [u8; 32], T), ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, None).await?;
-            let op = DestructiveOp::MemoryForget;
-            let refused = if operation.operation_key() != op.operation_key()
+            let admitted = self.admit(context, op, None).await?;
+            let destructive = DestructiveOp::MemoryForget;
+            let refused = if operation.operation_key() != destructive.operation_key()
                 || operation.meter_kind() != MeterKind::Ordinary
             {
                 Some(ErrorCode::DependencyUnavailable)
@@ -1543,7 +1659,7 @@ impl GatewayGuard {
                     .then_some(ErrorCode::Forbidden)
             };
             if let Some(code) = refused {
-                return self.denied(context, operation, &admitted, code).await;
+                return self.denied(context, op, &admitted, code).await;
             }
             let prepared = tokio::time::timeout(
                 self.settings.handler_timeout,
@@ -1554,10 +1670,10 @@ impl GatewayGuard {
             let (target_id, intent, view) = match prepared {
                 Ok(view) => view,
                 Err(ErrorCode::Conflict) if evidence_closure => return Ok(None),
-                Err(code) => return self.denied(context, operation, &admitted, code).await,
+                Err(code) => return self.denied(context, op, &admitted, code).await,
             };
             let gate = ConfirmGate {
-                op,
+                op: destructive,
                 target_id,
                 successor_id: None,
                 presented: None,
@@ -1577,11 +1693,11 @@ impl GatewayGuard {
                 .extend([RISK_TAG_CONFIRMATION_MINTED.into()]);
             match self.mint_confirmation(&admitted, &gate, &audit).await {
                 Ok((token, expires)) => Ok(Some((token, expires, target_id, view))),
-                Err(code) => self.denied(context, operation, &admitted, code).await,
+                Err(code) => self.denied(context, op, &admitted, code).await,
             }
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1622,7 +1738,7 @@ impl GatewayGuard {
     async fn observe_unknown(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         admitted: &AdmittedOperation,
     ) {
         // Timeout or a lost COMMIT acknowledgement does not prove rollback.
@@ -1664,18 +1780,14 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self.admit(context, op, requested_workspace).await?;
             if operation.operation_key() != "remember.begin_batch"
                 || operation.meter_kind() != MeterKind::BatchReservation
             {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             match handler(admitted.request.clone()).await {
@@ -1691,11 +1803,11 @@ impl GatewayGuard {
                     .await?;
                     Ok(value)
                 }
-                Err(code) => self.denied(context, operation, &admitted, code).await,
+                Err(code) => self.denied(context, op, &admitted, code).await,
             }
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1712,18 +1824,14 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, None).await?;
+            let admitted = self.admit(context, op, None).await?;
             if operation.operation_key() != "remember.put_batch"
                 || operation.meter_kind() != MeterKind::BatchConsumption
             {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             match handler(admitted.request.clone()).await {
@@ -1739,11 +1847,11 @@ impl GatewayGuard {
                     .await?;
                     Ok(value)
                 }
-                Err(code) => self.denied(context, operation, &admitted, code).await,
+                Err(code) => self.denied(context, op, &admitted, code).await,
             }
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1758,18 +1866,14 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        let op = GuardedOp::from(operation);
         let result = async {
-            let admitted = self.admit(context, operation, None).await?;
+            let admitted = self.admit(context, op, None).await?;
             if operation.operation_key() != "remember.batch_status"
                 || operation.meter_kind() != MeterKind::Zero
             {
                 return self
-                    .denied(
-                        context,
-                        operation,
-                        &admitted,
-                        ErrorCode::DependencyUnavailable,
-                    )
+                    .denied(context, op, &admitted, ErrorCode::DependencyUnavailable)
                     .await;
             }
             match handler(admitted.request.clone()).await {
@@ -1785,11 +1889,11 @@ impl GatewayGuard {
                     .await?;
                     Ok(value)
                 }
-                Err(code) => self.denied(context, operation, &admitted, code).await,
+                Err(code) => self.denied(context, op, &admitted, code).await,
             }
         }
         .await;
-        self.record_request(operation, &result);
+        self.record_request(op, &result);
         result
     }
 
@@ -1798,6 +1902,27 @@ impl GatewayGuard {
         &self,
         context: &McpHttpContext,
         operation: &OperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+    ) -> Result<(), ErrorCode> {
+        self.reject_unsupported_op(context, GuardedOp::from(operation), requested_workspace)
+            .await
+    }
+
+    /// Same fail-closed refusal path for unconfigured launch-candidate handlers.
+    pub(crate) async fn reject_unsupported_launch(
+        &self,
+        context: &McpHttpContext,
+        operation: &LaunchOperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+    ) -> Result<(), ErrorCode> {
+        self.reject_unsupported_op(context, GuardedOp::from(operation), requested_workspace)
+            .await
+    }
+
+    async fn reject_unsupported_op(
+        &self,
+        context: &McpHttpContext,
+        operation: GuardedOp<'_>,
         requested_workspace: Option<WorkspaceId>,
     ) -> Result<(), ErrorCode> {
         let result = async {
@@ -1815,11 +1940,11 @@ impl GatewayGuard {
         result
     }
 
-    fn record_request<T>(&self, operation: &OperationDescriptor, result: &Result<T, ErrorCode>) {
+    fn record_request<T>(&self, operation: GuardedOp<'_>, result: &Result<T, ErrorCode>) {
         self.metrics.increment(
             &families::HUMAUX_MCP_REQUESTS_TOTAL,
             &[
-                operation.tool().as_str(),
+                operation.tool(),
                 result.as_ref().err().map(|e| e.as_str()).unwrap_or("ok"),
                 PLAN_CLASS,
             ],
@@ -1829,7 +1954,7 @@ impl GatewayGuard {
     async fn admit(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         requested_workspace: Option<WorkspaceId>,
     ) -> Result<AdmittedOperation, ErrorCode> {
         self.admit_with_workspace_policy(
@@ -1845,7 +1970,7 @@ impl GatewayGuard {
     async fn admit_with_workspace_policy(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         requested_workspace: Option<WorkspaceId>,
         workspace_policy: WorkspaceAdmission,
         receipt: Option<(&str, &str)>,
@@ -1950,7 +2075,7 @@ impl GatewayGuard {
     async fn debit_after_receipt_check(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         request: &AuthorizedRequest,
         receipt: Option<(&str, &str)>,
     ) -> Result<(), ErrorCode> {
@@ -1984,7 +2109,7 @@ impl GatewayGuard {
     async fn denied<T>(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         admitted: &AdmittedOperation,
         code: ErrorCode,
     ) -> Result<T, ErrorCode> {
@@ -2003,7 +2128,7 @@ impl GatewayGuard {
     async fn read_admitted<T, F, Fut>(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         raw_arguments: &str,
         admitted: &AdmittedOperation,
         handler: F,
@@ -2094,7 +2219,7 @@ impl GatewayGuard {
     async fn publish_read<T>(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         admitted: &AdmittedOperation,
         result: Result<T, ErrorCode>,
         publication: Option<ReadPublication<'_, T>>,
@@ -2112,7 +2237,7 @@ impl GatewayGuard {
         let value = publish(admitted.request.clone(), value).await?;
         tokio::time::timeout(
             self.settings.finalize_timeout,
-            self.recheck_read_scope(context, operation, &admitted.request),
+            self.recheck_read_scope_op(context, operation, &admitted.request),
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
@@ -2122,12 +2247,12 @@ impl GatewayGuard {
     async fn recheck_revocable_read(
         &self,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         admitted: &AdmittedOperation,
     ) -> Result<(), ErrorCode> {
         if admitted.oauth_access {
             return self
-                .recheck_read_scope(context, operation, &admitted.request)
+                .recheck_read_scope_op(context, operation, &admitted.request)
                 .await;
         }
         let Some(workspace) = admitted.headless_workspace else {
@@ -2158,7 +2283,7 @@ impl GatewayGuard {
         &self,
         store: &S,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         raw_arguments: &str,
         admitted: &AdmittedOperation,
     ) -> Result<Option<S::Reservation>, ErrorCode> {
@@ -2199,7 +2324,7 @@ impl GatewayGuard {
         &self,
         store: &S,
         context: &McpHttpContext,
-        operation: &OperationDescriptor,
+        operation: GuardedOp<'_>,
         admitted: &AdmittedOperation,
         completion: ReadCompletion<'_, S::Reservation>,
     ) -> Result<bool, ErrorCode> {

@@ -126,3 +126,51 @@ impl CacheKey for EmbeddingQueryKey {
         self.tenant_id
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// ADR-0140 / M11-EMB4: query keys strictly isolate 1024d cloud (`text-embedding-v4`) from
+    /// 384d local (`bekko-embedding-v1-a8m`) and isolate two 40-hex commit revisions for the
+    /// identical `(tenant, user, query_sha256)` tuple; dimension alone also separates keys.
+    #[test]
+    fn embedding_query_key_isolates_1024d_cloud_from_384d_local_and_commit_revisions() {
+        let tenant = TenantId::new();
+        let user = UserId::new();
+        let query_sha256 = [0x42_u8; 32];
+
+        let fp_v4_1024 = [0x10_u8; 32];
+        let fp_a8m_rev_a = [0x21_u8; 32];
+        let fp_a8m_rev_b = [0x22_u8; 32];
+
+        let k_v4 = EmbeddingQueryKey::for_user(tenant, user, fp_v4_1024, 1024, query_sha256);
+        let k_a8m_a = EmbeddingQueryKey::for_user(tenant, user, fp_a8m_rev_a, 384, query_sha256);
+        let k_a8m_b = EmbeddingQueryKey::for_user(tenant, user, fp_a8m_rev_b, 384, query_sha256);
+        let k_same_fp_diff_dim =
+            EmbeddingQueryKey::for_user(tenant, user, fp_a8m_rev_a, 1024, query_sha256);
+
+        assert_ne!(k_v4, k_a8m_a);
+        assert_ne!(k_a8m_a, k_a8m_b);
+        assert_ne!(k_a8m_a, k_same_fp_diff_dim);
+
+        let v4_vec: Arc<[f32]> = Arc::from(vec![1.0_f32; 1024]);
+        let a8m_a_vec: Arc<[f32]> = Arc::from(vec![2.0_f32; 384]);
+        let a8m_b_vec: Arc<[f32]> = Arc::from(vec![3.0_f32; 384]);
+        assert_eq!(v4_vec.value_bytes(), 1024 * std::mem::size_of::<f32>());
+        assert_eq!(a8m_a_vec.value_bytes(), 384 * std::mem::size_of::<f32>());
+
+        let mut map = HashMap::new();
+        map.insert(k_v4.clone(), Arc::clone(&v4_vec));
+        map.insert(k_a8m_a.clone(), Arc::clone(&a8m_a_vec));
+        map.insert(k_a8m_b.clone(), Arc::clone(&a8m_b_vec));
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.get(&k_v4).map(|v| v.len()), Some(1024));
+        assert_eq!(map.get(&k_a8m_a).map(|v| (v.len(), v[0])), Some((384, 2.0)));
+        assert_eq!(map.get(&k_a8m_b).map(|v| (v.len(), v[0])), Some((384, 3.0)));
+        assert_eq!(map.get(&k_same_fp_diff_dim), None);
+    }
+}

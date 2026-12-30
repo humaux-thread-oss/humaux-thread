@@ -1,6 +1,6 @@
 //! `gateway::acceptance` — Launch-prep admission for `coordinate.record_acceptance` (ADR-0106 D-D).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, tokio, uuid]; services=[]; env=[]; modules=[application::coordination, domain::acceptance, domain::error, domain::identity, domain::ids]
-//! Called-by: [tests]
+//! Called-by: [gateway::mcp_application, tests]
 //! Invariants: [JSON is parsed fail-closed before any port call; client verifier fields are unknown and rejected;
 //!   WAIVED is not an AcceptanceResult; a missing user, empty workspace grant, omitted workspace with several grants,
 //!   or an out-of-scope workspace is Forbidden with zero port calls; v2 MCP dispatch stays unwired]

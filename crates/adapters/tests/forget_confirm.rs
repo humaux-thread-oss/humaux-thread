@@ -1,5 +1,5 @@
 //! `adapters::tests::forget_confirm` — ADR-0092 D-B/D-C round-2 atomicity and scope isolation, on disposable PG.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log] x=[control.deletion_request_accept], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log] x=[control.deletion_request_accept], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::memory_governance_repo, adapters::postgres, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::evidence, domain::identity, domain::ids, domain::subject, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [refusals leave token/request/lifecycle/stream state unchanged; accept re-judges the frozen roots, never the closure, under its own scope (#346); behavioral reads use role_gateway; mint receipt observed by fixture owner; exact ids and counts; fixture writes require disposable PG]
 //! Spec: Baseline §37.2; §33.10 rule 9; §41.2; §78.2; ADR-0092 D-B/D-C; G-M19-2; G-M19-3; G-M19-17; G-DOC-13; #346
@@ -1497,4 +1497,226 @@ fn gauge_counts_memory_targets_without_any_stream_tombstone() {
             );
         },
     );
+}
+
+fn gov_audit(h: &Handle, op: DestructiveOp, request_id: Uuid, minted: bool) -> AuditEvent {
+    AuditEvent {
+        event_id: AuditEventId::new(),
+        ts: SystemTime::now(),
+        tenant_id: h.auth.tenant_id(),
+        actor_type: "SERVICE_CREDENTIAL".into(),
+        actor_id: h.auth.principal().0.to_string(),
+        action: McpAuditAction::McpRequestFinished.as_str().into(),
+        resource_type: "MCP_OPERATION".into(),
+        resource_id: op.operation_key().into(),
+        result: "OK".into(),
+        request_id: request_id.to_string(),
+        trace_id: String::new(),
+        client_ip: "127.0.0.1".into(),
+        user_agent_hash: String::new(),
+        risk_tags: if minted {
+            vec![RISK_TAG_CONFIRMATION_MINTED.into()]
+        } else {
+            Vec::new()
+        },
+        before_fingerprint: None,
+        after_fingerprint: None,
+        metadata: AuditMetadata::new(),
+    }
+}
+
+fn mint_gov_claim(
+    h: &Handle,
+    op: DestructiveOp,
+    target: Uuid,
+    successor: Option<Uuid>,
+) -> ConfirmationClaim {
+    let mut nonce_sha256 = [0_u8; 32];
+    nonce_sha256[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    nonce_sha256[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    h.rt.block_on(humaux_adapters::confirm_token_repo::mint_with_audit(
+        &h.runtime,
+        &h.auth,
+        op,
+        target,
+        successor,
+        Duration::from_secs(600),
+        nonce_sha256,
+        None,
+        &gov_audit(h, op, Uuid::new_v4(), true),
+    ))
+    .expect("mint governance confirm token");
+    ConfirmationClaim {
+        op,
+        target_id: target,
+        successor_id: successor,
+        nonce_sha256,
+        request_sha256: None,
+    }
+}
+
+fn run_correct(
+    h: &Handle,
+    stream: &StreamKey,
+    target: Uuid,
+    body: &str,
+) -> Result<humaux_adapters::memory_governance_repo::CorrectDone, ErrorCode> {
+    let op = DestructiveOp::MemoryCorrect;
+    let claim = mint_gov_claim(h, op, target, None);
+    let request_id = Uuid::now_v7();
+    let content = json!({"title": "M19 corrected", "key_claim": body});
+    let bytes = serde_json::to_vec(&content).expect("serialize correction");
+    h.rt.block_on(humaux_adapters::memory_governance_repo::correct_atomically(
+        &h.runtime,
+        humaux_adapters::postgres::commercial_write_quota(),
+        &h.auth,
+        humaux_adapters::memory_governance_repo::CorrectRequest {
+            request_id,
+            request_fingerprint: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            reservation_ttl: Duration::from_secs(30),
+            target: MemoryId(target),
+            content,
+            payload_sha256: humaux_domain::evidence::payload_sha256(&bytes),
+            stream: stream.clone(),
+            claim,
+            finished_audit: gov_audit(h, op, request_id, false).into(),
+            undo_window: Duration::from_secs(86_400),
+            consistency_token_ttl: Duration::from_secs(600),
+            subjects: humaux_domain::subject::SubjectDeclaration::default(),
+            affects: Vec::new(),
+            mood_half_life: None,
+        },
+        &humaux_adapters::attribution_repo::AttributionLadder,
+    ))
+}
+
+fn run_supersede(
+    h: &Handle,
+    stream: &StreamKey,
+    target: Uuid,
+    successor: Uuid,
+) -> Result<humaux_adapters::memory_governance_repo::SupersedeOutcome, ErrorCode> {
+    let op = DestructiveOp::MemorySupersede;
+    let claim = mint_gov_claim(h, op, target, Some(successor));
+    let request_id = Uuid::now_v7();
+    h.rt.block_on(
+        humaux_adapters::memory_governance_repo::supersede_atomically(
+            &h.runtime,
+            humaux_adapters::postgres::commercial_write_quota(),
+            &h.auth,
+            humaux_adapters::memory_governance_repo::SupersedeRequest {
+                request_id,
+                request_fingerprint: format!(
+                    "{}{}",
+                    Uuid::new_v4().simple(),
+                    Uuid::new_v4().simple()
+                ),
+                reservation_ttl: Duration::from_secs(30),
+                target: MemoryId(target),
+                successor: MemoryId(successor),
+                stream: stream.clone(),
+                claim,
+                finished_audit: gov_audit(h, op, request_id, false).into(),
+                undo_window: Duration::from_secs(86_400),
+            },
+        ),
+    )
+}
+
+/// DOD-011: correction, supersession, and tombstone each produce exact active/history visibility.
+#[test]
+fn dod_011_correction_supersession_and_tombstone_lifecycle() {
+    run_db_fixture::<Fixture, _>("dod_011_correction_supersession_tombstone", |mut h| {
+        h.seed_current_entitlement_and_window(100_000);
+        let world = seed(&mut h);
+        let content = json!({"title": "M19 DOD-011", "key_claim": TOKEN});
+        let to_correct = h
+            .seed_workspace_visible_context_record_with_content(&content)
+            .memory_id;
+        let to_tombstone = h
+            .seed_workspace_visible_context_record_with_content(&content)
+            .memory_id;
+
+        // 1) Correction creates a visible successor and marks the original superseded.
+        let corrected = run_correct(&h, &world.key, to_correct, TOKEN).expect("correct succeeds");
+        let corrected_id = corrected.new_memory_id.0;
+        assert_ne!(corrected_id, to_correct);
+
+        // 2) Supersession hides the target from active views while preserving history.
+        run_supersede(&h, &world.key, world.gated, world.ctrl).expect("supersede succeeds");
+
+        // 3) Tombstone removes the target from active, history, grep, and EXACT census views.
+        let req = freeze(&h, to_tombstone, false);
+        let claim = token(&mut h, &req, DeletionScopeKind::Memory, req.manifest_hash);
+        accept(&h, &req, Some(&claim)).expect("tombstone accept succeeds");
+
+        let active_expected = BTreeSet::from([world.ctrl, corrected_id]);
+        assert_eq!(op_enumerate(&world, &h).ids, active_expected);
+        assert_eq!(op_grep(&world, &h).ids, active_expected);
+        assert_eq!(op_exact(&world, &h).ids, active_expected);
+
+        let history = op_history(&world, &h).ids;
+        assert!(history.contains(&world.ctrl) && history.contains(&corrected_id));
+        assert!(
+            history.contains(&world.gated),
+            "superseded remains in history"
+        );
+        assert!(
+            history.contains(&to_correct),
+            "corrected original remains in history"
+        );
+        assert!(
+            !history.contains(&to_tombstone),
+            "tombstoned is absent even from history"
+        );
+    });
+}
+
+/// DOD-011 negative control: a tombstoned memory refuses both correction and supersession,
+/// and a consumed tombstone confirm token cannot be replayed.
+#[test]
+fn dod_011_fault_tombstoned_memory_refuses_supersede_and_correction() {
+    run_db_fixture::<Fixture, _>("dod_011_fault_tombstone_refusals", |mut h| {
+        h.seed_current_entitlement_and_window(100_000);
+        let world = seed(&mut h);
+        let req = freeze(&h, world.gated, false);
+        let claim = token(&mut h, &req, DeletionScopeKind::Memory, req.manifest_hash);
+        accept(&h, &req, Some(&claim)).expect("tombstone accept");
+
+        // Replaying the consumed confirm token must fail closed.
+        assert!(
+            accept(&h, &req, Some(&claim)).is_err(),
+            "consumed tombstone confirm token must not replay"
+        );
+
+        let tenant_id = h.tenant_id;
+        let before_count: i64 = h
+            .admin
+            .query_one(
+                "SELECT count(*) FROM private.memory_records WHERE tenant_id = $1",
+                &[&tenant_id],
+            )
+            .expect("count memories")
+            .get(0);
+
+        // Neither supersede nor correct may mutate a tombstoned memory.
+        assert_eq!(
+            run_supersede(&h, &world.key, world.gated, world.ctrl).err(),
+            Some(ErrorCode::Conflict)
+        );
+        assert_eq!(
+            run_correct(&h, &world.key, world.gated, "should not write").err(),
+            Some(ErrorCode::Conflict)
+        );
+
+        let after_count: i64 = h
+            .admin
+            .query_one(
+                "SELECT count(*) FROM private.memory_records WHERE tenant_id = $1",
+                &[&tenant_id],
+            )
+            .expect("count memories after refusals")
+            .get(0);
+        assert_eq!(before_count, after_count, "refused correction wrote no row");
+    });
 }

@@ -266,6 +266,23 @@ impl CollectionSpec {
     pub fn create_body(&self) -> Value {
         collection_create_body(self.dimension, &self.config)
     }
+
+    /// Fails closed when a dense vector's length disagrees with this collection generation's
+    /// configured dimension or contains non-finite values (ADR-0086, ADR-0140).
+    pub fn validate_vector(&self, vector: &[f32]) -> Result<(), QdrantTransportError> {
+        if self.dimension == 0
+            || vector.len() != self.dimension as usize
+            || vector.iter().any(|value| !value.is_finite())
+        {
+            return Err(QdrantTransportError::InvalidDenseQuery(format!(
+                "vector dimension mismatch for {}: expected {}, got {}",
+                self.collection_name(),
+                self.dimension,
+                vector.len()
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// `PUT /collections/{name}/shards` request body — required once per shard key before any

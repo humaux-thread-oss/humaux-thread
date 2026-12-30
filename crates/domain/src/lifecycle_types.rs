@@ -499,6 +499,102 @@ impl AssertionConflictStatus {
     }
 }
 
+/// `private.graph_snapshots.scope_kind` (migration 0373, ADR-0147).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphSnapshotScopeKind {
+    User,
+    Workspace,
+}
+
+impl GraphSnapshotScopeKind {
+    pub const ALL: [Self; 2] = [Self::User, Self::Workspace];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "USER",
+            Self::Workspace => "WORKSPACE",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// `private.graph_snapshots.completeness` (migration 0373, ADR-0147).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphSnapshotCompleteness {
+    Complete,
+    Capped,
+    Incomplete,
+}
+
+impl GraphSnapshotCompleteness {
+    pub const ALL: [Self; 3] = [Self::Complete, Self::Capped, Self::Incomplete];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "COMPLETE",
+            Self::Capped => "CAPPED",
+            Self::Incomplete => "INCOMPLETE",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// `private.graph_snapshots.state` (migration 0373, ADR-0147).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphSnapshotState {
+    Building,
+    Ready,
+    Stale,
+}
+
+impl GraphSnapshotState {
+    pub const ALL: [Self; 3] = [Self::Building, Self::Ready, Self::Stale];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Building => "BUILDING",
+            Self::Ready => "READY",
+            Self::Stale => "STALE",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// `private.graph_community_members.member_kind` (migration 0373, ADR-0147).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphCommunityMemberKind {
+    Memory,
+    Subject,
+    Project,
+    Task,
+}
+
+impl GraphCommunityMemberKind {
+    pub const ALL: [Self; 4] = [Self::Memory, Self::Subject, Self::Project, Self::Task];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "MEMORY",
+            Self::Subject => "SUBJECT",
+            Self::Project => "PROJECT",
+            Self::Task => "TASK",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,5 +732,43 @@ mod tests {
             AssertionConflictStatus::as_str,
             &["OPEN", "RESOLVED_BY_RULE", "RESOLVED_BY_USER", "DISMISSED"],
         );
+    }
+
+    #[test]
+    fn migration_0373_closed_sets_keep_distinct_database_labels() {
+        assert_labels(
+            &GraphSnapshotScopeKind::ALL,
+            GraphSnapshotScopeKind::as_str,
+            &["USER", "WORKSPACE"],
+        );
+        assert_labels(
+            &GraphSnapshotCompleteness::ALL,
+            GraphSnapshotCompleteness::as_str,
+            &["COMPLETE", "CAPPED", "INCOMPLETE"],
+        );
+        assert_labels(
+            &GraphSnapshotState::ALL,
+            GraphSnapshotState::as_str,
+            &["BUILDING", "READY", "STALE"],
+        );
+        assert_labels(
+            &GraphCommunityMemberKind::ALL,
+            GraphCommunityMemberKind::as_str,
+            &["MEMORY", "SUBJECT", "PROJECT", "TASK"],
+        );
+        for kind in GraphSnapshotScopeKind::ALL {
+            assert_eq!(GraphSnapshotScopeKind::parse(kind.as_str()), Some(kind));
+        }
+        for kind in GraphSnapshotCompleteness::ALL {
+            assert_eq!(GraphSnapshotCompleteness::parse(kind.as_str()), Some(kind));
+        }
+        for kind in GraphSnapshotState::ALL {
+            assert_eq!(GraphSnapshotState::parse(kind.as_str()), Some(kind));
+        }
+        for kind in GraphCommunityMemberKind::ALL {
+            assert_eq!(GraphCommunityMemberKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(GraphSnapshotScopeKind::parse("TENANT"), None);
+        assert_eq!(GraphSnapshotState::parse("FAILED"), None);
     }
 }
