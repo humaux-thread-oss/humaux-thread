@@ -248,7 +248,66 @@ fn request(
     }
 }
 
+const GRAPH_EXPANSION_TEST_LOCK_NAMESPACE: i32 = 0x4D32_3854;
+const GRAPH_EXPANSION_TEST_LOCK_KEY: i32 = 1;
+
+struct ExpansionTestLock {
+    client: Client,
+    exclusive: bool,
+}
+
+impl ExpansionTestLock {
+    fn shared() -> Self {
+        Self::acquire(false)
+    }
+
+    fn exclusive() -> Self {
+        Self::acquire(true)
+    }
+
+    fn acquire(exclusive: bool) -> Self {
+        let mut client = connect_admin();
+        let sql = if exclusive {
+            "SELECT pg_advisory_lock($1, $2)"
+        } else {
+            "SELECT pg_advisory_lock_shared($1, $2)"
+        };
+        client
+            .query_one(
+                sql,
+                &[
+                    &GRAPH_EXPANSION_TEST_LOCK_NAMESPACE,
+                    &GRAPH_EXPANSION_TEST_LOCK_KEY,
+                ],
+            )
+            .expect("expansion test lock");
+        Self { client, exclusive }
+    }
+}
+
+impl Drop for ExpansionTestLock {
+    fn drop(&mut self) {
+        let sql = if self.exclusive {
+            "SELECT pg_advisory_unlock($1, $2)"
+        } else {
+            "SELECT pg_advisory_unlock_shared($1, $2)"
+        };
+        let _ = self.client.query_one(
+            sql,
+            &[
+                &GRAPH_EXPANSION_TEST_LOCK_NAMESPACE,
+                &GRAPH_EXPANSION_TEST_LOCK_KEY,
+            ],
+        );
+    }
+}
+
 fn expand(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
+    let _lock = ExpansionTestLock::shared();
+    expand_unguarded(req)
+}
+
+fn expand_unguarded(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
     let dsn = gateway_dsn(&admin_dsn());
     tokio::runtime::Runtime::new()
         .expect("runtime")
@@ -542,6 +601,7 @@ fn g_m28_7_statement_timeout_cancels_cleanly() {
 #[test]
 fn g_m28_8_four_advisory_slots_block_fifth_concurrent_caller() {
     let _guard = serial();
+    let _slot_guard = ExpansionTestLock::exclusive();
     let mut admin = connect_admin();
     let world = seed_world(&mut admin);
     let subject = insert_subject(&mut admin, world.tenant, "slot");
@@ -584,7 +644,7 @@ fn g_m28_8_four_advisory_slots_block_fifth_concurrent_caller() {
         vec![seed],
         GraphExpansionBudget::adr_defaults(),
     );
-    let blocked = expand(&req);
+    let blocked = expand_unguarded(&req);
     assert_eq!(blocked.status, GraphLegStatus::SkippedNoSlot);
     assert_eq!(
         blocked.truncation_reason,
@@ -598,7 +658,7 @@ fn g_m28_8_four_advisory_slots_block_fifth_concurrent_caller() {
         .expect("holder")
         .batch_execute("ROLLBACK")
         .expect("release one slot");
-    let admitted = expand(&req);
+    let admitted = expand_unguarded(&req);
     assert_ne!(admitted.status, GraphLegStatus::SkippedNoSlot);
     assert!(item_ids(&admitted).contains(&target));
 
