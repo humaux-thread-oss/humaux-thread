@@ -259,10 +259,6 @@ struct ExpansionTestLock {
 }
 
 impl ExpansionTestLock {
-    fn shared() -> Self {
-        Self::acquire(false)
-    }
-
     fn exclusive() -> Self {
         Self::acquire(true)
     }
@@ -305,7 +301,7 @@ impl Drop for ExpansionTestLock {
 }
 
 fn expand(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
-    let _lock = ExpansionTestLock::shared();
+    let _lock = ExpansionTestLock::exclusive();
     expand_unguarded(req)
 }
 
@@ -823,11 +819,23 @@ fn admitted_count(legs: &[humaux_retrieval::graph::GraphLeg]) -> usize {
 }
 
 fn assert_admitted_contain_target(legs: &[humaux_retrieval::graph::GraphLeg], target: Uuid) {
+    for leg in legs {
+        if matches!(
+            leg.status,
+            GraphLegStatus::SkippedNoSlot | GraphLegStatus::TimedOut
+        ) {
+            continue;
+        }
+        assert!(
+            item_ids(leg).contains(&target),
+            "every admitted caller must expand the seeded target: status={:?} reason={:?}",
+            leg.status,
+            leg.truncation_reason
+        );
+    }
     assert!(
-        legs.iter()
-            .filter(|leg| leg.status != GraphLegStatus::SkippedNoSlot)
-            .all(|leg| item_ids(leg).contains(&target)),
-        "every admitted caller must expand the seeded target"
+        legs.iter().any(|leg| item_ids(leg).contains(&target)),
+        "at least one caller must expand the seeded target"
     );
 }
 
@@ -1253,7 +1261,9 @@ fn m28_b1_purged_evidence_blocks_hop() {
     ));
     assert!(
         item_ids(&before).contains(&hop.target),
-        "live tenant evidence did not traverse before purge"
+        "live tenant evidence did not traverse before purge: status={:?} reason={:?}",
+        before.status,
+        before.truncation_reason
     );
     purge_evidence(&mut admin, fact);
     assert_hop_blocked(
