@@ -1163,6 +1163,24 @@ owner = "M06"
 basis = "map:905; FK closure (ADR-0121 D-A)"
 reason = "FK closure: requires EXCLUDED coord.task_runs (ADR-0121 D-A)"
 
+["private.graph_communities"]
+class = "EXCLUDED"
+owner = "M28"
+basis = "created-in 0373_graph_snapshots; ADR-0147; D1 principle"
+reason = "derived offline graph community; restore invalidates the parent snapshot and M28 rebuilds from authorized facts (ADR-0147)"
+
+["private.graph_community_members"]
+class = "EXCLUDED"
+owner = "M28"
+basis = "created-in 0373_graph_snapshots; ADR-0147; D1 principle"
+reason = "derived offline graph community member; restore invalidates the parent snapshot and M28 rebuilds from authorized facts (ADR-0147)"
+
+["private.graph_snapshots"]
+class = "EXCLUDED"
+owner = "M28"
+basis = "created-in 0373_graph_snapshots; ADR-0147; D1 principle"
+reason = "derived offline graph snapshot; restore watermark mismatch marks STALE and M28 rebuilds from authorized facts (ADR-0147)"
+
 ["private.identity_note_materializations"]
 class = "KNOWLEDGE"
 owner = "M06"

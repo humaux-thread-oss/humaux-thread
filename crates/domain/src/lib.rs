@@ -79,7 +79,8 @@ pub mod lifecycle;
 mod lifecycle_types;
 pub use lifecycle_types::{
     AssertionConflictKind, AssertionConflictStatus, AssertionContextKind, EvidenceMentionStatus,
-    PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState, ReasoningProbeLevel,
+    GraphCommunityMemberKind, GraphSnapshotCompleteness, GraphSnapshotScopeKind,
+    GraphSnapshotState, PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState, ReasoningProbeLevel,
     ReasoningProbeModality, ReasoningProbeResult, RelationPairWire, RelationTimeMode,
     SubjectResolutionEventKind, UploadSessionMediaKind, UploadSessionState,
     UploadSessionVisibilityClass,

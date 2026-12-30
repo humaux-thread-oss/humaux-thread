@@ -1202,6 +1202,9 @@ legacy_m = ["M28"]
 owned_tables = [
   "private.entities",
   "private.evidence_mentions",
+  "private.graph_communities",
+  "private.graph_community_members",
+  "private.graph_snapshots",
   "private.relations",
 ]
 may_depend_on = [
@@ -2524,6 +2527,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 [[shared_file]]
 path = "crates/adapters/tests/g80_31_handoff.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/graph_snapshot_ddl.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_association", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
 path = "crates/adapters/tests/health_snapshot.rs"
