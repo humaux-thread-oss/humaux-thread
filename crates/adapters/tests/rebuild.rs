@@ -385,22 +385,32 @@ mod c37_s1 {
                     )))
                     .expect("role_retrieval_worker pool");
                 let label = format!("{LABEL}-adapter");
-                let bind = |revision: &str| {
+                let bind = |provider: &str, model: &str, revision: &str, dim: u32| {
                     rt.block_on(bind_embedding_fingerprint(
                         &pool,
                         &label,
-                        &worker_fingerprint_inputs("c37-test", "c37-model", revision, 4, VERSION),
+                        &worker_fingerprint_inputs(provider, model, revision, dim, VERSION),
                     ))
                 };
-                let bound = bind("r1").expect("first adapter binding");
-                assert_eq!(bind("r1").expect("same fingerprint again"), bound);
-                assert!(
-                    matches!(
-                        bind("r2"),
-                        Err(PrivateProjectionRegistryError::FingerprintMismatch)
-                    ),
-                    "a second model under the same label must be refused by the adapter"
+                let bound = bind("c37-test", "c37-model", "r1", 4).expect("first adapter binding");
+                assert_eq!(
+                    bind("c37-test", "c37-model", "r1", 4).expect("same fingerprint again"),
+                    bound
                 );
+                for (axis, attempt) in [
+                    ("provider", bind("other-provider", "c37-model", "r1", 4)),
+                    ("model", bind("c37-test", "other-model", "r1", 4)),
+                    ("revision", bind("c37-test", "c37-model", "r2", 4)),
+                    ("dimension", bind("c37-test", "c37-model", "r1", 8)),
+                ] {
+                    assert!(
+                        matches!(
+                            attempt,
+                            Err(PrivateProjectionRegistryError::FingerprintMismatch)
+                        ),
+                        "changing {axis} under the same label must be refused by the adapter"
+                    );
+                }
             },
         );
     }

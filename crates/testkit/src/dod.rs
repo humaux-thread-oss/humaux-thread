@@ -60,6 +60,27 @@ pub const PHASE_0: &[DodVerifier] = &[
 
 pub const PHASE_3: &[DodVerifier] = &[
     DodVerifier {
+        id: "DOD-037",
+        phase: 3,
+        fault: "g_m02_3_consumed_code_fails_on_the_second_verify",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::login_challenge::g_m02_3_",
+    },
+    DodVerifier {
+        id: "DOD-039",
+        phase: 3,
+        fault: "g_m02_3_existing_cooling_down_and_unknown_mailbox_answer_identically",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-gateway::auth_pages::g_m02_3_",
+    },
+    DodVerifier {
+        id: "DOD-040",
+        phase: 3,
+        fault: "g_m02_4_revoked_expired_and_idle_sessions_are_refused",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::console_session::g_m02_4_",
+    },
+    DodVerifier {
         id: "DOD-041",
         phase: 3,
         fault: "dod_041_fault_epoch_bump_failure_rolls_back_membership_state",
@@ -67,11 +88,39 @@ pub const PHASE_3: &[DodVerifier] = &[
         verifier_ref: "test-bin::humaux-adapters::membership_lifecycle::dod_041_",
     },
     DodVerifier {
+        id: "DOD-043",
+        phase: 3,
+        fault: "g_m02_7_wrong_verifier_spends_the_code",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-gateway::oauth_flow::m02_11_cimd_resolves_and_commits_with_consent",
+    },
+    DodVerifier {
         id: "DOD-044",
         phase: 3,
         fault: "missing_unknown_scopes_and_workspace_expansion_fail_closed",
         kind: "test",
         verifier_ref: "test-ignored-bin::humaux-gateway::service_credentials",
+    },
+    DodVerifier {
+        id: "DOD-045",
+        phase: 3,
+        fault: "dod_045_subscription_entitlement_quota_cost_four_way_separation",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::billing_doors::dod_045_",
+    },
+    DodVerifier {
+        id: "DOD-046",
+        phase: 3,
+        fault: "a_published_version_is_pinned_against_the_owner_and_the_door",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::plan_catalog::_",
+    },
+    DodVerifier {
+        id: "DOD-047",
+        phase: 3,
+        fault: "replay_and_reordered_delivery",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-billing-worker::process::replay_and_reordered_delivery",
     },
     DodVerifier {
         id: "DOD-048",
@@ -157,6 +206,13 @@ pub const PHASE_6: &[DodVerifier] = &[
         verifier_ref: "test-bin::humaux-adapters::exact_completeness_eval::all_cases_match_expected_readouts",
     },
     DodVerifier {
+        id: "DOD-011",
+        phase: 6,
+        fault: "dod_011_fault_tombstoned_memory_refuses_supersede_and_correction",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::forget_confirm::dod_011_",
+    },
+    DodVerifier {
         id: "DOD-013",
         phase: 6,
         // Use the write's returned consistency token so the read-your-write verifier follows the write it just observed (§15.5).
@@ -208,6 +264,13 @@ pub const PHASE_7: &[DodVerifier] = &[
         verifier_ref: "test-lib::humaux-retrieval::one_mandatory_survives_two_hundred_higher_scoring_supplementals",
     },
     DodVerifier {
+        id: "DOD-021",
+        phase: 7,
+        fault: "a_label_bound_to_another_fingerprint_is_refused",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-adapters::rebuild::a_label_bound_to_another_fingerprint_is_refused",
+    },
+    DodVerifier {
         id: "DOD-017",
         phase: 7,
         fault: "g80_2_fails_with_second_construction_site_in_real_evals_dir",
@@ -222,11 +285,25 @@ pub const PHASE_7: &[DodVerifier] = &[
         verifier_ref: "test-bin::humaux-adapters::model_call_ledger::cost",
     },
     DodVerifier {
+        id: "DOD-057",
+        phase: 7,
+        fault: "every_bound_of_the_request_is_invalid_request",
+        kind: "test",
+        verifier_ref: "test-bin::humaux-retrieval-worker::rerank_route::every_bound_of_the_request_is_invalid_request",
+    },
+    DodVerifier {
         id: "DOD-058",
         phase: 7,
         fault: "burst_cap_is_floored_at_head_cost_so_an_expensive_item_still_clears",
         kind: "test",
         verifier_ref: "test-lib::humaux-retrieval-provider::admission::tests",
+    },
+    DodVerifier {
+        id: "DOD-059",
+        phase: 7,
+        fault: "every_field_change_is_a_distinct_key_and_a_miss",
+        kind: "test",
+        verifier_ref: "test::humaux-cache::_",
     },
 ];
 
