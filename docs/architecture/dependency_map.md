@@ -1012,6 +1012,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_sources`
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
+- reads `private.graph_communities`
+- reads `private.graph_community_members`
+- reads `private.graph_snapshots`
 - reads `private.identity_note_materializations`
 - reads `private.lower`
 - reads `private.memory_affects`
@@ -4485,6 +4488,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_sources`
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
+- reads `private.graph_communities`
+- reads `private.graph_community_members`
+- reads `private.graph_snapshots`
 - reads `private.identity_note_materializations`
 - reads `private.lower`
 - reads `private.memory_affects`
@@ -9925,6 +9931,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_snapshot_ddl`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::jobs_claim`
@@ -13609,6 +13616,39 @@ executed by:
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
+### `private.graph_communities`
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_community_members`
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_snapshots`
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
 ### `private.guard_erased_evidence_anchor`
 read by:
 
@@ -17191,6 +17231,7 @@ executed by:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
 - `adapters::tests::ledger_frontier`
@@ -17337,6 +17378,7 @@ executed by:
 - `adapters::tests::consolidate_snapshot`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::forget_race`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::jobs_claim`
 - `adapters::tests::memory_subjects_link`
 - `consolidation-worker::bootstrap`
@@ -17409,6 +17451,7 @@ executed by:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::jobs_claim`
 - `adapters::tests::ledger_frontier`
@@ -17531,6 +17574,7 @@ executed by:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_race`
 - `adapters::tests::forget_repo`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
 - `adapters::tests::maintenance_doors`
@@ -17628,6 +17672,7 @@ executed by:
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
 - `adapters::tests::forget_race`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::jobs_claim`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
@@ -17690,6 +17735,7 @@ executed by:
 - `adapters::stream_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::forget_race`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::ledger_frontier`
 - `adapters::tests::maintenance_doors`
 - `adapters::tests::model_call_ledger`
@@ -18463,6 +18509,7 @@ modules naming it:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ledger_frontier`
 - `adapters::tests::login_challenge`
@@ -19233,6 +19280,7 @@ modules naming it:
 - `adapters::tests::exact_completeness_eval`
 - `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
 - `adapters::tests::mcp_chooser_read`
@@ -19500,6 +19548,7 @@ modules naming it:
 - `adapters::tests::forget_race`
 - `adapters::tests::forget_repo`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::hot_path_indexes`
 - `adapters::tests::ingest_ticket_expiry`
@@ -19660,6 +19709,7 @@ modules naming it:
 - `adapters::tests::exact_completeness_eval`
 - `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
 - `adapters::tests::mcp_chooser_read`
@@ -25104,6 +25154,15 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/governance_quota.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/graph_snapshot_ddl.rs`
 db-bound (default run): yes
 
 services (computed):

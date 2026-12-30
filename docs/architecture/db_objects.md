@@ -7125,6 +7125,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_snapshot_ddl`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::jobs_claim`
@@ -15012,6 +15013,115 @@ written by:
 
 executed by:
 
+### `private.graph_communities`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, snapshot_id -> private.graph_snapshots (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_community_members`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+- fk: tenant_id, snapshot_id, community_id -> private.graph_communities (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
+### `private.graph_snapshots`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_consolidation_worker: INSERT
+- role_consolidation_worker: SELECT
+- role_consolidation_worker: UPDATE
+- role_gateway: SELECT
+- role_maintenance: SELECT
+- role_maintenance: UPDATE
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+- role_private_worker: SELECT
+- role_retrieval_worker: SELECT
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::graph_snapshot_ddl`
+
+executed by:
+
 ### `private.guard_erased_evidence_anchor`
 - kind: function
 - owner: role_migration_owner
@@ -15055,6 +15165,38 @@ executed by:
 - RLS: —
 - FORCE: —
 - created in: 0371_subject_key_normalization_aliases
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.guard_graph_community_insert`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.guard_graph_snapshot`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
 
 grants (runtime roles):
 - role_migration_owner: EXECUTE
@@ -17555,6 +17697,22 @@ executed by:
 - created in: 0348_document_storage
 
 grants (runtime roles):
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.reject_graph_derived_mutation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0373_graph_snapshots
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
 
 read by:
 
