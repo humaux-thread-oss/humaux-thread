@@ -6916,6 +6916,7 @@ modules:
 - `adapters::tests::forget_repo`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::hot_path_indexes`
 - `adapters::tests::ingest_ticket_expiry`
