@@ -1,15 +1,26 @@
-//! `adapters::tests::relation_bitemporal_ddl` — M28-A2a checks migration 0372 bi-temporal relation columns, predicate forgery, evidence dependency counts, and conflict-event idempotency.
-//! Depends-on: crates=[humaux-domain, postgres, uuid]; services=[PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, coord.tasks, private.assertion_conflict_events, private.assertion_contexts, private.continuity_projects, private.evidence_objects, private.project_subject_relations, private.project_task_relation_evidence, private.project_task_relations, private.relation_predicates, private.subject_relations, private.subjects], PostgreSQL(role_gateway) r=[private.assertion_conflict_events, private.assertion_contexts, private.project_subject_relation_evidence, private.project_task_relation_evidence, private.relation_predicates, private.subject_relation_evidence] w=[private.assertion_conflict_events, private.project_task_relation_evidence, private.project_task_relations, private.subject_relations]]; env=[HUMAUX_TEST_PG_DSN]; modules=[domain::lifecycle_types]
+//! `adapters::tests::relation_bitemporal_ddl` — M28-A2a checks migration 0372 bi-temporal relation columns, predicate forgery, evidence dependency counts, and conflict-event idempotency; M28-A2b checks the adapter writer, 23P01 conflict recorder, and all-evidence as-of reader.
+//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.project_task_relation_evidence, private.subject_relation_evidence, private.subject_relations] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.tasks, private.assertion_conflict_events, private.assertion_contexts, private.continuity_projects, private.evidence_objects, private.project_subject_relations, private.project_task_relation_evidence, private.project_task_relations, private.relation_predicates, private.subject_relations, private.subjects], PostgreSQL(role_gateway) r=[private.assertion_conflict_events, private.assertion_contexts, private.project_subject_relation_evidence, private.project_task_relation_evidence, private.relation_predicates, private.subject_relation_evidence, private.subject_relations] w=[private.assertion_conflict_events, private.assertion_contexts, private.project_task_relation_evidence, private.project_task_relations, private.subject_relations]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::relation_repo, domain::error, domain::lifecycle_types, domain::relation]
 //! Called-by: [cargo-test]
 //! Invariants: [the fixture refuses the shared humaux_thread_dev database; each case uses its own tenant; legacy inserts omit the 0372 columns]
 //! Spec: ADR-0145 D5; ADR-0145 D6; ADR-0145 D7; Baseline §6.2.2; §78.2
 
+use humaux_adapters::relation_repo::{
+    BiTemporalWriteOutcome, append_bitemporal_revision_in_txn, close_known_to_in_txn,
+    ensure_tenant_global_context_in_txn, list_as_of_in_txn, list_conflict_events_in_txn,
+};
+use humaux_domain::error::ErrorCode;
+use humaux_domain::relation::{
+    AsOfQuery, AssertionContextId, BiTemporalRevisionInput, BiTemporalValidity, DecidedBy,
+    RelationEdge, RelationId, RelationKind, RelationPair, RuleRef, Timestamp, Validity,
+};
 use humaux_domain::{
     AssertionConflictKind, AssertionConflictStatus, AssertionContextKind, RelationPairWire,
     RelationTimeMode,
 };
 use postgres::{Client, NoTls, error::SqlState};
+use sqlx::{Connection, PgConnection};
 use std::collections::BTreeSet;
+use std::ops::Bound::{Excluded, Included};
 use uuid::Uuid;
 
 struct World {
@@ -843,4 +854,553 @@ fn enum_contracts_match_pg_catalog() {
         let expected: BTreeSet<String> = expected.into_iter().map(str::to_owned).collect();
         assert_eq!(got, expected, "{constraint}");
     }
+}
+
+const T0: i64 = 1_767_225_600_000_000;
+const DAY: i64 = 86_400_000_000;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn window(start: i64, end: i64) -> Validity {
+    Validity::new(&[(
+        Included(Timestamp::Micros(start)),
+        Excluded(Timestamp::Micros(end)),
+    )])
+    .unwrap()
+}
+
+fn rule() -> DecidedBy {
+    DecidedBy::Rule(RuleRef::new("m28_a2b", 1).unwrap())
+}
+
+async fn gateway_txn<'a>(
+    conn: &'a mut PgConnection,
+    tenant: Uuid,
+    user: Option<Uuid>,
+) -> sqlx::Transaction<'a, sqlx::Postgres> {
+    // dep: PostgreSQL(role_gateway) — caller transaction for the bi-temporal adapter APIs.
+    let mut txn = conn.begin().await.unwrap();
+    // dep: PostgreSQL(role_gateway) — runtime writes and RLS reads run as the gateway role.
+    sqlx::query("SET LOCAL ROLE role_gateway")
+        .execute(&mut *txn)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *txn)
+        .await
+        .unwrap();
+    if let Some(user) = user {
+        sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
+            .bind(user.to_string())
+            .execute(&mut *txn)
+            .await
+            .unwrap();
+    }
+    txn
+}
+
+async fn recorded_micros(
+    conn: &mut PgConnection,
+    pair: RelationPair,
+    tenant: Uuid,
+    relation_id: Uuid,
+    revision: i64,
+) -> i64 {
+    let table = match pair {
+        RelationPair::ProjectTask => "private.project_task_relations",
+        RelationPair::ProjectSubject => "private.project_subject_relations",
+        RelationPair::SubjectSubject => "private.subject_relations",
+    };
+    sqlx::query_scalar(&format!(
+        "SELECT (extract(epoch FROM recorded_at) * 1000000)::bigint \
+           FROM {table} \
+          WHERE tenant_id = $1 AND relation_id = $2 AND revision = $3"
+    ))
+    .bind(tenant)
+    .bind(relation_id)
+    .bind(revision)
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
+fn revision_input(
+    context: AssertionContextId,
+    validity: BiTemporalValidity,
+    evidence: Vec<Uuid>,
+    auth: Uuid,
+) -> BiTemporalRevisionInput {
+    BiTemporalRevisionInput {
+        context_id: context,
+        validity,
+        decided_by: rule(),
+        proposed_by: None,
+        factual_evidence_ids: evidence,
+        authorization_evidence_id: auth,
+    }
+}
+
+async fn as_of_revisions(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    valid_at: i64,
+    known_at: i64,
+    context: AssertionContextId,
+) -> Vec<i64> {
+    list_as_of_in_txn(
+        txn,
+        RelationPair::ProjectTask,
+        &AsOfQuery {
+            valid_at: Timestamp::Micros(valid_at),
+            known_at: Timestamp::Micros(known_at),
+            context_id: Some(context),
+        },
+        &[],
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.revision)
+    .collect()
+}
+
+async fn close_once_then_append_successor(
+    conn: &mut PgConnection,
+    world: &World,
+    edge: &RelationEdge,
+    relation: RelationId,
+    context: AssertionContextId,
+    recorded: i64,
+) {
+    let mut txn = gateway_txn(conn, world.tenant, None).await;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let closed_at = recorded + 10_000;
+    close_known_to_in_txn(
+        &mut txn,
+        RelationPair::ProjectTask,
+        relation,
+        1,
+        Timestamp::Micros(closed_at),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        close_known_to_in_txn(
+            &mut txn,
+            RelationPair::ProjectTask,
+            relation,
+            1,
+            Timestamp::Micros(closed_at + 1),
+        )
+        .await,
+        Err(ErrorCode::Conflict)
+    );
+    txn.commit().await.unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut txn = gateway_txn(conn, world.tenant, None).await;
+    let second = revision_input(
+        context,
+        BiTemporalValidity::Known(window(T0 + 10 * DAY, T0 + 20 * DAY)),
+        vec![world.evidence],
+        world.auth,
+    );
+    assert_eq!(
+        append_bitemporal_revision_in_txn(&mut txn, edge, relation, 1, &second)
+            .await
+            .unwrap(),
+        BiTemporalWriteOutcome::Appended { revision: 2 }
+    );
+    txn.commit().await.unwrap();
+}
+
+async fn writer_as_of_case(world: World, dsn: String) {
+    let mut conn = PgConnection::connect(&dsn).await.unwrap();
+    let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+    let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+    let relation = RelationId::new();
+    let edge = RelationEdge {
+        src_id: world.project,
+        kind: RelationKind::References,
+        dst_id: world.task,
+    };
+    let first = revision_input(
+        context,
+        BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+        vec![world.evidence, world.evidence_b],
+        world.auth,
+    );
+    assert_eq!(
+        append_bitemporal_revision_in_txn(&mut txn, &edge, relation, 0, &first)
+            .await
+            .unwrap(),
+        BiTemporalWriteOutcome::Appended { revision: 1 }
+    );
+    txn.commit().await.unwrap();
+
+    let recorded = recorded_micros(
+        &mut conn,
+        RelationPair::ProjectTask,
+        world.tenant,
+        relation.0,
+        1,
+    )
+    .await;
+    let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+    assert_eq!(
+        as_of_revisions(&mut txn, T0 + DAY, recorded, context).await,
+        vec![1]
+    );
+    let children: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM private.project_task_relation_evidence \
+          WHERE relation_id = $1 AND revision = 1",
+    )
+    .bind(relation.0)
+    .fetch_one(&mut *txn)
+    .await
+    .unwrap();
+    assert_eq!(children, 2);
+    txn.commit().await.unwrap();
+
+    close_once_then_append_successor(&mut conn, &world, &edge, relation, context, recorded).await;
+
+    let recorded2 = recorded_micros(
+        &mut conn,
+        RelationPair::ProjectTask,
+        world.tenant,
+        relation.0,
+        2,
+    )
+    .await;
+    let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+    assert_eq!(
+        as_of_revisions(&mut txn, T0 + DAY, recorded, context).await,
+        vec![1]
+    );
+    assert_eq!(
+        as_of_revisions(&mut txn, T0 + 11 * DAY, recorded2, context).await,
+        vec![2]
+    );
+
+    let retracted = revision_input(context, BiTemporalValidity::retracted(), vec![], world.auth);
+    assert_eq!(
+        append_bitemporal_revision_in_txn(&mut txn, &edge, relation, 2, &retracted)
+            .await
+            .unwrap(),
+        BiTemporalWriteOutcome::Appended { revision: 3 }
+    );
+    assert!(
+        as_of_revisions(&mut txn, T0 + 11 * DAY, recorded2 + 1_000_000, context)
+            .await
+            .is_empty()
+    );
+    txn.commit().await.unwrap();
+}
+
+#[test]
+fn m28_a2b_writer_inserts_children_and_as_of_reads_both_axes() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    runtime().block_on(writer_as_of_case(world, dsn().unwrap()));
+}
+
+#[test]
+fn m28_a2b_owned_by_exclusion_23p01_records_conflict_event_idempotently() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().unwrap();
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let decided = rule();
+        let first_id = RelationId::new();
+        let first_edge = RelationEdge {
+            src_id: world.website,
+            kind: RelationKind::OwnedBy,
+            dst_id: world.brand,
+        };
+        let input = BiTemporalRevisionInput {
+            context_id: context,
+            validity: BiTemporalValidity::Known(window(T0, T0 + 150 * DAY)),
+            decided_by: decided.clone(),
+            proposed_by: None,
+            factual_evidence_ids: vec![world.evidence],
+            authorization_evidence_id: world.auth,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(&mut txn, &first_edge, first_id, 0, &input)
+                .await
+                .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        let second_id = RelationId::new();
+        let second_edge = RelationEdge {
+            src_id: world.website,
+            kind: RelationKind::OwnedBy,
+            dst_id: world.brand_b,
+        };
+        let blocked =
+            append_bitemporal_revision_in_txn(&mut txn, &second_edge, second_id, 0, &input)
+                .await
+                .unwrap();
+        let BiTemporalWriteOutcome::ConflictBlocked {
+            conflict_event_id,
+            detail_code,
+        } = blocked
+        else {
+            panic!("expected ConflictBlocked, got {blocked:?}");
+        };
+        assert_eq!(detail_code, "subject_relations_owned_by_excl");
+        let still_open: i64 = sqlx::query_scalar("SELECT 1::bigint")
+            .fetch_one(&mut *txn)
+            .await
+            .unwrap();
+        assert_eq!(still_open, 1);
+        let replay =
+            append_bitemporal_revision_in_txn(&mut txn, &second_edge, second_id, 0, &input)
+                .await
+                .unwrap();
+        assert_eq!(
+            replay,
+            BiTemporalWriteOutcome::ConflictBlocked {
+                conflict_event_id,
+                detail_code: "subject_relations_owned_by_excl".to_owned(),
+            }
+        );
+        let events = list_conflict_events_in_txn(&mut txn, RelationPair::SubjectSubject, second_id)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].conflict_event_id, conflict_event_id);
+        assert_eq!(
+            events[0].conflict_kind,
+            AssertionConflictKind::StructuralBlocked
+        );
+        assert_eq!(events[0].resolution_status, AssertionConflictStatus::Open);
+        txn.commit().await.unwrap();
+    });
+}
+
+fn insert_member(admin: &mut Client, tenant: Uuid) -> Uuid {
+    let user: Uuid = admin
+        .query_one(
+            "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO control.memberships(tenant_id,user_id,role,state) VALUES ($1,$2,'MEMBER','ACTIVE')",
+            &[&tenant, &user],
+        )
+        .unwrap();
+    user
+}
+
+fn insert_workspace_evidence(
+    admin: &mut Client,
+    tenant: Uuid,
+    domain: Uuid,
+    workspace: Uuid,
+    payload: &str,
+) -> Uuid {
+    admin
+        .query_one(
+            "INSERT INTO private.evidence_objects(tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,visibility_workspace_id,reasoning_domain_id) \
+             VALUES ($1,'EVENT',sha256(convert_to($2,'UTF8')),'PRIVATE','DirectUserInput','WORKSPACE_SHARED',$3,$4) \
+             RETURNING evidence_id",
+            &[&tenant, &payload, &workspace, &domain],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn m28_a2b_all_required_visible_evidence_hides_relation_if_any_evidence_hidden() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let domain: Uuid = admin
+        .query_one(
+            "SELECT reasoning_domain_id FROM private.evidence_objects WHERE evidence_id = $1",
+            &[&world.evidence],
+        )
+        .unwrap()
+        .get(0);
+    let w1: Uuid = admin
+        .query_one(
+            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'m28-a2b-w1') RETURNING workspace_id",
+            &[&world.tenant],
+        )
+        .unwrap()
+        .get(0);
+    let w2: Uuid = admin
+        .query_one(
+            "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'m28-a2b-w2') RETURNING workspace_id",
+            &[&world.tenant],
+        )
+        .unwrap()
+        .get(0);
+    let both = insert_member(&mut admin, world.tenant);
+    let only_w1 = insert_member(&mut admin, world.tenant);
+    for (user, workspace) in [(both, w1), (both, w2), (only_w1, w1)] {
+        admin
+            .execute(
+                "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state) \
+                 VALUES ($1,$2,$3,'MEMBER','ACTIVE')",
+                &[&world.tenant, &workspace, &user],
+            )
+            .unwrap();
+    }
+    let e1 = insert_workspace_evidence(&mut admin, world.tenant, domain, w1, "a2b-w1");
+    let e2 = insert_workspace_evidence(&mut admin, world.tenant, domain, w2, "a2b-w2");
+    let dsn = dsn().unwrap();
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, Some(both)).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let relation = RelationId::new();
+        let edge = RelationEdge {
+            src_id: world.project,
+            kind: RelationKind::References,
+            dst_id: world.task,
+        };
+        let input = BiTemporalRevisionInput {
+            context_id: context,
+            validity: BiTemporalValidity::Known(window(T0, T0 + 10 * DAY)),
+            decided_by: rule(),
+            proposed_by: None,
+            factual_evidence_ids: vec![e1, e2],
+            authorization_evidence_id: world.auth,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(&mut txn, &edge, relation, 0, &input)
+                .await
+                .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        txn.commit().await.unwrap();
+        let recorded = recorded_micros(
+            &mut conn,
+            RelationPair::ProjectTask,
+            world.tenant,
+            relation.0,
+            1,
+        )
+        .await;
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + DAY),
+            known_at: Timestamp::Micros(recorded),
+            context_id: Some(context),
+        };
+
+        let mut txn = gateway_txn(&mut conn, world.tenant, Some(both)).await;
+        let visible = list_as_of_in_txn(&mut txn, RelationPair::ProjectTask, &query, &[w1, w2])
+            .await
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        txn.rollback().await.unwrap();
+
+        let mut txn = gateway_txn(&mut conn, world.tenant, Some(only_w1)).await;
+        let hidden = list_as_of_in_txn(&mut txn, RelationPair::ProjectTask, &query, &[w1])
+            .await
+            .unwrap();
+        assert!(hidden.is_empty());
+        txn.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn m28_a2b_contains_refused_and_cross_tenant_rls_isolated() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let dsn = dsn().unwrap();
+    runtime().block_on(async move {
+        let mut conn = PgConnection::connect(&dsn).await.unwrap();
+        let mut txn = gateway_txn(&mut conn, world.tenant, None).await;
+        let context = ensure_tenant_global_context_in_txn(&mut txn).await.unwrap();
+        let contains = RelationEdge {
+            src_id: world.project,
+            kind: RelationKind::Contains,
+            dst_id: world.task,
+        };
+        let input = BiTemporalRevisionInput {
+            context_id: context,
+            validity: BiTemporalValidity::Known(window(T0, T0 + DAY)),
+            decided_by: rule(),
+            proposed_by: None,
+            factual_evidence_ids: vec![world.evidence],
+            authorization_evidence_id: world.auth,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(&mut txn, &contains, RelationId::new(), 0, &input)
+                .await,
+            Err(ErrorCode::InvalidInput)
+        );
+        let relation = RelationId::new();
+        let edge = RelationEdge {
+            src_id: world.website,
+            kind: RelationKind::OwnedBy,
+            dst_id: world.brand,
+        };
+        assert_eq!(
+            append_bitemporal_revision_in_txn(&mut txn, &edge, relation, 0, &input)
+                .await
+                .unwrap(),
+            BiTemporalWriteOutcome::Appended { revision: 1 }
+        );
+        let clash_id = RelationId::new();
+        let clash = RelationEdge {
+            src_id: world.website,
+            kind: RelationKind::OwnedBy,
+            dst_id: world.brand_b,
+        };
+        let blocked = append_bitemporal_revision_in_txn(&mut txn, &clash, clash_id, 0, &input)
+            .await
+            .unwrap();
+        assert!(matches!(
+            blocked,
+            BiTemporalWriteOutcome::ConflictBlocked { .. }
+        ));
+        txn.commit().await.unwrap();
+
+        let recorded = recorded_micros(
+            &mut conn,
+            RelationPair::SubjectSubject,
+            world.tenant,
+            relation.0,
+            1,
+        )
+        .await;
+        let mut txn = gateway_txn(&mut conn, world.other, None).await;
+        let query = AsOfQuery {
+            valid_at: Timestamp::Micros(T0 + 1),
+            known_at: Timestamp::Micros(recorded),
+            context_id: None,
+        };
+        let seen = list_as_of_in_txn(&mut txn, RelationPair::SubjectSubject, &query, &[])
+            .await
+            .unwrap();
+        assert!(seen.is_empty());
+        let events = list_conflict_events_in_txn(&mut txn, RelationPair::SubjectSubject, clash_id)
+            .await
+            .unwrap();
+        assert!(events.is_empty());
+        txn.rollback().await.unwrap();
+    });
 }
