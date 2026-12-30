@@ -8240,6 +8240,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::mcp_chooser_read`
 - (no process): `adapters::tests::mcp_chooser_storage`
@@ -8891,6 +8892,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `adapters::tests::mandatory_context_lane`
@@ -9997,6 +9999,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::ingest_ticket_expiry`
@@ -10247,6 +10250,7 @@ written by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::login_challenge`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `adapters::tests::mandatory_context_lane`
@@ -10345,6 +10349,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::project_continuity_0136`
@@ -10399,6 +10404,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::mcp_chooser_read`
@@ -13348,6 +13354,7 @@ read by:
 
 written by:
 - (no process): `adapters::evidence_mention_repo`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::subject_graph_ddl`
 
 executed by:
@@ -13357,6 +13364,7 @@ read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::coord_acceptance_repo`
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -13498,6 +13506,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::freshness`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::ingest_ticket_expiry`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `adapters::tests::mandatory_context_lane`
@@ -14182,6 +14191,7 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_evidence_grounding`
@@ -14247,6 +14257,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::memory_in_project`
 - process(cargo-xtask): `adapters::exact_census`
@@ -14333,6 +14344,7 @@ executed by:
 read by:
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::a2_point_identity`
 - (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::continuity_publish`
@@ -14487,6 +14499,7 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::freshness`
 - (no process): `adapters::tests::g80_31_handoff`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_evidence_grounding`
@@ -14666,6 +14679,7 @@ executed by:
 
 ### `private.memory_subjects`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -14696,6 +14710,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
@@ -14904,6 +14919,7 @@ executed by:
 
 ### `private.project_subject_relation_evidence`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -14924,6 +14940,7 @@ executed by:
 
 ### `private.project_subject_relations`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_kernel`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -14971,6 +14988,7 @@ executed by:
 
 ### `private.project_task_relation_evidence`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -14993,6 +15011,7 @@ executed by:
 ### `private.project_task_relations`
 read by:
 - (no process): `adapters::brief_read`
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -15441,6 +15460,7 @@ executed by:
 
 ### `private.subject_relation_evidence`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -15461,6 +15481,7 @@ executed by:
 
 ### `private.subject_relations`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - process(cargo-xtask): `adapters::attribution_repo`
@@ -15483,6 +15504,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
@@ -15538,6 +15560,7 @@ executed by:
 
 ### `private.subjects`
 read by:
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::document_storage`
 - (no process): `adapters::tests::subject_graph_ddl`
 - (no process): `adapters::tests::subject_keys_converge`
@@ -15563,6 +15586,7 @@ written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::graph_expansion`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_subjects_link`
@@ -15638,6 +15662,7 @@ written by:
 
 executed by:
 - (no process): `adapters::dedup_repo`
+- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::subject_registry_rls`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -17364,6 +17389,7 @@ executed by:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
@@ -17533,6 +17559,7 @@ executed by:
 - `adapters::document_repo`
 - `adapters::entitlement_repo`
 - `adapters::evidence_mention_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::grep_repo`
 - `adapters::ingest_ticket_repo`
 - `adapters::maintenance_repo`
@@ -17584,6 +17611,7 @@ executed by:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::jobs_claim`
@@ -18265,6 +18293,7 @@ modules naming it:
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_repo`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
 - `adapters::tests::jobs_claim`
@@ -18365,6 +18394,7 @@ modules naming it:
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::ingest_ticket_repo`
@@ -18553,6 +18583,7 @@ modules naming it:
 - `adapters::evidence_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
@@ -18644,6 +18675,7 @@ modules naming it:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ledger_frontier`
@@ -18736,6 +18768,7 @@ modules naming it:
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_read`
 - `adapters::exact_census`
+- `adapters::graph_expansion_repo`
 - `adapters::processing_status`
 - `adapters::read_materialize`
 - `adapters::retrieval_query_source`
@@ -18747,6 +18780,7 @@ modules naming it:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
@@ -18818,6 +18852,7 @@ modules naming it:
 - `adapters::entitlement_repo`
 - `adapters::exact_census`
 - `adapters::forget_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
@@ -18882,6 +18917,7 @@ modules naming it:
 - `adapters::tests::forget_repo`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::jobs_claim`
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
@@ -19038,6 +19074,7 @@ modules naming it:
 - `adapters::email::test_double`
 - `adapters::entitlement_repo`
 - `adapters::forget_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
@@ -19245,6 +19282,7 @@ modules naming it:
 - `adapters::tests::billing_slot_handover`
 - `adapters::tests::consolidate_snapshot`
 - `adapters::tests::core_never_auto`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::oauth_persistence`
 - `adapters::tests::operation_receipts`
 - `adapters::tests::projection_claim`
@@ -19364,6 +19402,7 @@ modules naming it:
 - `adapters::dedup_repo`
 - `adapters::distill_reasoner`
 - `adapters::entitlement_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
 - `adapters::meter`
@@ -19415,6 +19454,7 @@ modules naming it:
 - `adapters::tests::exact_completeness_eval`
 - `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
@@ -19534,6 +19574,7 @@ modules naming it:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
 - `adapters::tests::jobs_claim`
@@ -19684,6 +19725,7 @@ modules naming it:
 - `adapters::tests::forget_race`
 - `adapters::tests::forget_repo`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::hot_path_indexes`
@@ -19794,6 +19836,7 @@ modules naming it:
 - `adapters::dedup_repo`
 - `adapters::distill_reasoner`
 - `adapters::entitlement_repo`
+- `adapters::graph_expansion_repo`
 - `adapters::membership_repo`
 - `adapters::memory_governance_repo`
 - `adapters::meter`
@@ -19845,6 +19888,7 @@ modules naming it:
 - `adapters::tests::exact_completeness_eval`
 - `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
@@ -19945,6 +19989,7 @@ modules naming it:
 - `adapters::tests::forget_repo`
 - `adapters::tests::freshness`
 - `adapters::tests::governance_quota`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::hot_path_indexes`
 - `adapters::tests::ingest_ticket_expiry`
@@ -20071,6 +20116,7 @@ modules naming it:
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_repo`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::ingest_ticket_expiry`
 - `adapters::tests::jobs_claim`
@@ -20153,6 +20199,7 @@ modules naming it:
 - `application::document_upload`
 - `application::entitlement`
 - `application::forget`
+- `application::graph_expansion_port`
 - `application::health`
 - `application::independent_audit`
 - `application::lifecycle_execution`
@@ -20194,6 +20241,7 @@ why: assemble_handoff's return type crosses into retrieval::handoff
 modules naming it:
 - `application::brief`
 - `application::continuity`
+- `application::graph_expansion_port`
 - `application::recall_read`
 - `application::retrieve`
 - `tests`
@@ -20350,6 +20398,7 @@ modules naming it:
 - `application::document_read`
 - `application::document_upload`
 - `application::forget`
+- `application::graph_expansion_port`
 - `application::health`
 - `application::independent_audit`
 - `application::knowledge_backup`
@@ -20398,6 +20447,7 @@ modules naming it:
 - `application::document_read`
 - `application::document_upload`
 - `application::forget`
+- `application::graph_expansion_port`
 - `application::knowledge_backup`
 - `application::knowledge_backup::drill_projection`
 - `application::lifecycle_execution`
@@ -20441,6 +20491,7 @@ modules naming it:
 - `application::distill`
 - `application::distill_execution`
 - `application::document_upload`
+- `application::graph_expansion_port`
 - `application::health`
 - `application::knowledge_backup`
 - `application::lifecycle_execution`
@@ -25294,6 +25345,15 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/governance_quota.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/graph_expansion.rs`
 db-bound (default run): yes
 
 services (computed):

@@ -685,3 +685,383 @@ fn m28_b1_hidden_evidence_on_relation_blocks_hop() {
         "relation with a hidden factual evidence row was traversed"
     );
 }
+
+fn scope_workspaces(tenant: Uuid, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope {
+    let ids = workspaces.iter().copied().map(WorkspaceId);
+    AuthorizationScope::new(
+        TenantId(tenant),
+        PrincipalId(user),
+        Some(UserId(user)),
+        BoundedSet::new(ids).expect("workspace set"),
+    )
+}
+
+fn insert_subject_kind(admin: &mut Client, tenant: Uuid, kind: &str, name: &str) -> Uuid {
+    admin
+        .query_one(
+            "INSERT INTO private.subjects(tenant_id,kind,display_name) VALUES ($1,$2,$3) RETURNING subject_id",
+            &[&tenant, &kind, &name],
+        )
+        .expect("subject")
+        .get(0)
+}
+
+fn insert_private_evidence(
+    admin: &mut Client,
+    tenant: Uuid,
+    domain: Uuid,
+    user: Uuid,
+    payload: &str,
+) -> Uuid {
+    admin
+        .query_one(
+            "INSERT INTO private.evidence_objects(\
+               tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,\
+               visibility_user_id,reasoning_domain_id) \
+             VALUES ($1,'EVENT',sha256(convert_to($2,'UTF8')),'PRIVATE','DirectUserInput',\
+               'USER_PRIVATE',$3,$4) \
+             RETURNING evidence_id",
+            &[&tenant, &payload, &user, &domain],
+        )
+        .expect("private evidence")
+        .get(0)
+}
+
+fn purge_evidence(admin: &mut Client, evidence: Uuid) {
+    admin
+        .batch_execute("SET session_replication_role = replica")
+        .expect("replica role");
+    admin
+        .execute(
+            "UPDATE private.evidence_objects \
+             SET evidence_kind=NULL, payload_sha256=NULL, data_class=NULL, origin_class=NULL, \
+                 origin_principal_id=NULL, origin_connector_id=NULL, visibility_class=NULL, \
+                 visibility_user_id=NULL, visibility_workspace_id=NULL, reasoning_domain_id=NULL \
+             WHERE evidence_id=$1",
+            &[&evidence],
+        )
+        .expect("purge evidence");
+    admin
+        .batch_execute("SET session_replication_role = DEFAULT")
+        .expect("restore role");
+}
+
+fn insert_owned_by(
+    admin: &mut Client,
+    tenant: Uuid,
+    src: Uuid,
+    dst: Uuid,
+    factual: &[Uuid],
+    auth: Uuid,
+) {
+    let relation_id = Uuid::now_v7();
+    admin
+        .execute(
+            "INSERT INTO private.subject_relations(\
+               tenant_id,relation_id,revision,src_id,dst_id,relation_kind,valid,decided_by,\
+               factual_evidence_ids,authorization_evidence_id) \
+             VALUES ($1,$2,1,$3,$4,'OWNED_BY',tstzmultirange(tstzrange(now() - interval '1 day', NULL, '[)')),\
+               'rule:m28_b1@1',$5,$6)",
+            &[&tenant, &relation_id, &src, &dst, &factual.to_vec(), &auth],
+        )
+        .expect("owned_by relation");
+}
+
+struct RelationHop {
+    seed: Uuid,
+    target: Uuid,
+    website: Uuid,
+    brand: Uuid,
+}
+
+fn seed_relation_hop(admin: &mut Client, world: &World, label: &str) -> RelationHop {
+    let website = insert_subject(admin, world.tenant, &format!("{label}-site"));
+    let brand = insert_brand(admin, world.tenant, &format!("{label}-brand"));
+    let seed = insert_memory(
+        admin,
+        world.tenant,
+        world.domain,
+        &format!("{label}-seed"),
+        "TENANT_SHARED",
+        None,
+    );
+    let target = insert_memory(
+        admin,
+        world.tenant,
+        world.domain,
+        &format!("{label}-target"),
+        "TENANT_SHARED",
+        None,
+    );
+    link_about(admin, world.tenant, seed, website);
+    link_about(admin, world.tenant, target, brand);
+    RelationHop {
+        seed,
+        target,
+        website,
+        brand,
+    }
+}
+
+fn tenant_evidence(admin: &mut Client, world: &World, label: &str) -> Uuid {
+    insert_evidence(
+        admin,
+        world.tenant,
+        world.domain,
+        label,
+        "TENANT_SHARED",
+        None,
+    )
+}
+
+fn assert_hop_blocked(world: &World, hop: &RelationHop, scope: AuthorizationScope, why: &str) {
+    let leg = expand(&request(
+        scope,
+        vec![hop.seed],
+        GraphExpansionBudget::adr_defaults(),
+    ));
+    assert!(
+        !item_ids(&leg).contains(&hop.target),
+        "{why}: {:?}",
+        item_ids(&leg)
+    );
+    let _ = world;
+}
+
+#[test]
+fn m28_b1_workspace_shared_evidence_respects_request_scope() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    insert_workspace_member(&mut admin, world.tenant, world.hidden_workspace, world.user);
+
+    let visible_hop = seed_relation_hop(&mut admin, &world, "ws-visible");
+    let visible_fact = insert_evidence(
+        &mut admin,
+        world.tenant,
+        world.domain,
+        "ws-visible-fact",
+        "WORKSPACE_SHARED",
+        Some(world.workspace),
+    );
+    let visible_auth = tenant_evidence(&mut admin, &world, "ws-visible-auth");
+    insert_owned_by(
+        &mut admin,
+        world.tenant,
+        visible_hop.website,
+        visible_hop.brand,
+        &[visible_fact],
+        visible_auth,
+    );
+    let allowed = expand(&request(
+        scope(world.tenant, world.user, world.workspace),
+        vec![visible_hop.seed],
+        GraphExpansionBudget::adr_defaults(),
+    ));
+    assert!(
+        item_ids(&allowed).contains(&visible_hop.target),
+        "in-scope workspace evidence did not traverse"
+    );
+
+    let empty_hop = seed_relation_hop(&mut admin, &world, "ws-empty");
+    let empty_fact = insert_evidence(
+        &mut admin,
+        world.tenant,
+        world.domain,
+        "ws-empty-fact",
+        "WORKSPACE_SHARED",
+        Some(world.workspace),
+    );
+    let empty_auth = tenant_evidence(&mut admin, &world, "ws-empty-auth");
+    insert_owned_by(
+        &mut admin,
+        world.tenant,
+        empty_hop.website,
+        empty_hop.brand,
+        &[empty_fact],
+        empty_auth,
+    );
+    assert_hop_blocked(
+        &world,
+        &empty_hop,
+        scope_workspaces(world.tenant, world.user, &[]),
+        "empty workspace scope traversed WORKSPACE_SHARED evidence",
+    );
+
+    let narrowed_hop = seed_relation_hop(&mut admin, &world, "ws-narrow");
+    let narrowed_fact = insert_evidence(
+        &mut admin,
+        world.tenant,
+        world.domain,
+        "ws-narrow-fact",
+        "WORKSPACE_SHARED",
+        Some(world.hidden_workspace),
+    );
+    let narrowed_auth = tenant_evidence(&mut admin, &world, "ws-narrow-auth");
+    insert_owned_by(
+        &mut admin,
+        world.tenant,
+        narrowed_hop.website,
+        narrowed_hop.brand,
+        &[narrowed_fact],
+        narrowed_auth,
+    );
+    assert_hop_blocked(
+        &world,
+        &narrowed_hop,
+        scope(world.tenant, world.user, world.workspace),
+        "request scope outside the evidence workspace still traversed",
+    );
+}
+
+#[test]
+fn m28_b1_other_user_private_evidence_blocks_hop() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    let peer = insert_member(&mut admin, world.tenant);
+    let hop = seed_relation_hop(&mut admin, &world, "private");
+    let fact =
+        insert_private_evidence(&mut admin, world.tenant, world.domain, peer, "private-fact");
+    let auth = tenant_evidence(&mut admin, &world, "private-auth");
+    insert_owned_by(
+        &mut admin,
+        world.tenant,
+        hop.website,
+        hop.brand,
+        &[fact],
+        auth,
+    );
+    assert_hop_blocked(
+        &world,
+        &hop,
+        scope(world.tenant, world.user, world.workspace),
+        "another user's USER_PRIVATE evidence traversed",
+    );
+}
+
+#[test]
+fn m28_b1_purged_evidence_blocks_hop() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    let hop = seed_relation_hop(&mut admin, &world, "purged");
+    let fact = tenant_evidence(&mut admin, &world, "purged-fact");
+    let auth = tenant_evidence(&mut admin, &world, "purged-auth");
+    insert_owned_by(
+        &mut admin,
+        world.tenant,
+        hop.website,
+        hop.brand,
+        &[fact],
+        auth,
+    );
+    let before = expand(&request(
+        scope(world.tenant, world.user, world.workspace),
+        vec![hop.seed],
+        GraphExpansionBudget::adr_defaults(),
+    ));
+    assert!(
+        item_ids(&before).contains(&hop.target),
+        "live tenant evidence did not traverse before purge"
+    );
+    purge_evidence(&mut admin, fact);
+    assert_hop_blocked(
+        &world,
+        &hop,
+        scope(world.tenant, world.user, world.workspace),
+        "purged NULL-visibility evidence traversed",
+    );
+}
+
+#[test]
+fn m28_b1_superseded_memory_does_not_bridge() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    let (memory_a, memory_b, memory_c) = seed_hidden_bridge(&mut admin, &world);
+    admin
+        .execute(
+            "UPDATE private.memory_records \
+             SET visibility_class='WORKSPACE_SHARED', visibility_workspace_id=$2 \
+             WHERE memory_id=$1",
+            &[&memory_b, &world.workspace],
+        )
+        .expect("reveal bridge memory");
+    let successor = insert_memory(
+        &mut admin,
+        world.tenant,
+        world.domain,
+        "B-next",
+        "WORKSPACE_SHARED",
+        Some(world.workspace),
+    );
+    let updated = admin
+        .execute(
+            "UPDATE private.memory_records \
+             SET status='superseded', superseded_by=$2, superseded_at=clock_timestamp() \
+             WHERE memory_id=$1",
+            &[&memory_b, &successor],
+        )
+        .expect("supersede bridge");
+    assert_eq!(updated, 1);
+    let leg = expand(&request(
+        scope(world.tenant, world.user, world.workspace),
+        vec![memory_a],
+        GraphExpansionBudget::adr_defaults(),
+    ));
+    let ids = item_ids(&leg);
+    assert!(
+        !ids.contains(&memory_b),
+        "superseded bridge memory surfaced"
+    );
+    assert!(
+        !ids.contains(&memory_c),
+        "superseded intermediate bridged to C"
+    );
+}
+
+#[test]
+fn m28_b1_traversal_state_cap_trips_before_output_nodes() {
+    let _guard = serial();
+    let mut admin = connect_admin();
+    let world = seed_world(&mut admin);
+    let website = insert_subject(&mut admin, world.tenant, "state-site");
+    let brand = insert_brand(&mut admin, world.tenant, "state-brand");
+    let business = insert_subject_kind(&mut admin, world.tenant, "BUSINESS", "state-biz");
+    let seed = insert_memory(
+        &mut admin,
+        world.tenant,
+        world.domain,
+        "state-seed",
+        "TENANT_SHARED",
+        None,
+    );
+    link_about(&mut admin, world.tenant, seed, website);
+    let fact_a = tenant_evidence(&mut admin, &world, "state-fact-a");
+    let auth_a = tenant_evidence(&mut admin, &world, "state-auth-a");
+    insert_owned_by(&mut admin, world.tenant, website, brand, &[fact_a], auth_a);
+    let fact_b = tenant_evidence(&mut admin, &world, "state-fact-b");
+    let auth_b = tenant_evidence(&mut admin, &world, "state-auth-b");
+    insert_owned_by(&mut admin, world.tenant, brand, business, &[fact_b], auth_b);
+
+    let budget = GraphExpansionBudget {
+        max_traversal_states: 3,
+        max_output_nodes: 8,
+        ..GraphExpansionBudget::adr_defaults()
+    }
+    .checked()
+    .expect("budget");
+    let leg = expand(&request(
+        scope(world.tenant, world.user, world.workspace),
+        vec![seed],
+        budget,
+    ));
+    assert!(!leg.complete);
+    assert_eq!(leg.status, GraphLegStatus::Truncated);
+    assert_eq!(
+        leg.truncation_reason,
+        GraphTruncationReason::TraversalStateCap
+    );
+    assert!(leg.items.len() < 8);
+}

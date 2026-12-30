@@ -3,7 +3,7 @@
 //!   services=[PostgreSQL(role_gateway) r=[private.memory_records, private.memory_subjects, private.project_subject_relations,
 //!   private.project_subject_relation_evidence, private.project_task_relations, private.project_task_relation_evidence,
 //!   private.subject_relations, private.subject_relation_evidence, private.subjects, private.evidence_objects]
-//!   x=[private.memory_in_project]]; env=[];
+//!   x=[private.memory_in_project, private.visibility_allowed]]; env=[];
 //!   modules=[adapters::attribution_repo, adapters::postgres, adapters::read_materialize, application::graph_expansion_port,
 //!   domain::attribution, domain::authority, domain::error, domain::ids, domain::subject, retrieval::graph]
 //! Called-by: [tests]
@@ -558,6 +558,14 @@ CROSS JOIN LATERAL (
             WHERE e.tenant_id = r.tenant_id
               AND e.relation_id = r.relation_id
               AND e.revision = r.revision
+              AND o.visibility_class IS NOT NULL
+              AND o.payload_sha256 IS NOT NULL
+              AND o.data_class IS NOT NULL
+              AND o.data_class <> 'SECRET_MATERIAL'
+              AND COALESCE(private.visibility_allowed(
+                    o.visibility_class, true,
+                    o.visibility_user_id = $7,
+                    o.visibility_workspace_id = ANY($8::uuid[])), false)
           ) = r.dependency_count
         UNION ALL
         SELECT 'project', r.src_id
@@ -576,6 +584,14 @@ CROSS JOIN LATERAL (
             WHERE e.tenant_id = r.tenant_id
               AND e.relation_id = r.relation_id
               AND e.revision = r.revision
+              AND o.visibility_class IS NOT NULL
+              AND o.payload_sha256 IS NOT NULL
+              AND o.data_class IS NOT NULL
+              AND o.data_class <> 'SECRET_MATERIAL'
+              AND COALESCE(private.visibility_allowed(
+                    o.visibility_class, true,
+                    o.visibility_user_id = $7,
+                    o.visibility_workspace_id = ANY($8::uuid[])), false)
           ) = r.dependency_count
         UNION ALL
         SELECT 'subject', r.dst_id
@@ -594,6 +610,14 @@ CROSS JOIN LATERAL (
             WHERE e.tenant_id = r.tenant_id
               AND e.relation_id = r.relation_id
               AND e.revision = r.revision
+              AND o.visibility_class IS NOT NULL
+              AND o.payload_sha256 IS NOT NULL
+              AND o.data_class IS NOT NULL
+              AND o.data_class <> 'SECRET_MATERIAL'
+              AND COALESCE(private.visibility_allowed(
+                    o.visibility_class, true,
+                    o.visibility_user_id = $7,
+                    o.visibility_workspace_id = ANY($8::uuid[])), false)
           ) = r.dependency_count
         UNION ALL
         SELECT 'task', r.dst_id
@@ -612,6 +636,14 @@ CROSS JOIN LATERAL (
             WHERE e.tenant_id = r.tenant_id
               AND e.relation_id = r.relation_id
               AND e.revision = r.revision
+              AND o.visibility_class IS NOT NULL
+              AND o.payload_sha256 IS NOT NULL
+              AND o.data_class IS NOT NULL
+              AND o.data_class <> 'SECRET_MATERIAL'
+              AND COALESCE(private.visibility_allowed(
+                    o.visibility_class, true,
+                    o.visibility_user_id = $7,
+                    o.visibility_workspace_id = ANY($8::uuid[])), false)
           ) = r.dependency_count
         UNION ALL
         SELECT 'project', r.src_id
@@ -630,10 +662,18 @@ CROSS JOIN LATERAL (
             WHERE e.tenant_id = r.tenant_id
               AND e.relation_id = r.relation_id
               AND e.revision = r.revision
+              AND o.visibility_class IS NOT NULL
+              AND o.payload_sha256 IS NOT NULL
+              AND o.data_class IS NOT NULL
+              AND o.data_class <> 'SECRET_MATERIAL'
+              AND COALESCE(private.visibility_allowed(
+                    o.visibility_class, true,
+                    o.visibility_user_id = $7,
+                    o.visibility_workspace_id = ANY($8::uuid[])), false)
           ) = r.dependency_count
     ) edges
     ORDER BY kind, id
-    LIMIT $7
+    LIMIT $9
 ) n
 "#;
 
@@ -657,6 +697,14 @@ async fn layer_neighbors(
         .bind(req.known_at)
         .bind(req.valid_at)
         .bind(req.context_id)
+        .bind(req.authorization.user_id().map(|id| id.0))
+        .bind(
+            req.authorization
+                .allowed_workspace_ids()
+                .iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>(),
+        )
         .bind(limit)
         .fetch_all(&mut **txn)
         .await
