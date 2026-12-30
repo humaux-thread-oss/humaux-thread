@@ -1314,14 +1314,20 @@ fn assert_clean_teardown(admin: &mut Client, tenants: &[Uuid]) {
         .get(0);
     let jobs: i64 = admin
         .query_one(
-            "SELECT count(*) FROM ops.jobs WHERE tenant_id = ANY($1) \
-             AND status IN ('PENDING','PROCESSING','WAITING_KEY','RETRY_WAIT')",
+            "SELECT count(*) FROM ops.jobs WHERE tenant_id = ANY($1)",
             &[&tenants],
         )
         .expect("job count")
         .get(0);
     assert_eq!(checkpoints, 0, "leaked stream_checkpoints");
-    assert_eq!(jobs, 0, "leaked claimable jobs");
+    assert_eq!(jobs, 0, "leaked jobs");
+}
+
+fn regression_pct(baseline_p99_ms: f64, combined_p99_ms: f64) -> Option<f64> {
+    if !baseline_p99_ms.is_finite() || baseline_p99_ms <= 0.0 {
+        return None;
+    }
+    Some(((combined_p99_ms - baseline_p99_ms) / baseline_p99_ms) * 100.0)
 }
 
 fn percentile_ms(sorted: &[f64], pct: f64) -> f64 {
@@ -1465,11 +1471,8 @@ fn e_m28_1_latency_and_regression_matrix() {
     let graph_p99_ms = percentile_ms(&graph_only, 99.0);
     let baseline_p99_ms = percentile_ms(&baseline, 99.0);
     let combined_p99_ms = percentile_ms(&combined, 99.0);
-    let regression_pct = if baseline_p99_ms == 0.0 {
-        0.0
-    } else {
-        ((combined_p99_ms - baseline_p99_ms) / baseline_p99_ms) * 100.0
-    };
+    let regression_pct = regression_pct(baseline_p99_ms, combined_p99_ms)
+        .expect("baseline_p99_ms must be positive to measure regression");
     assert!(regression_pct.is_finite());
 
     println!(
@@ -1498,4 +1501,10 @@ regression_pct={regression_pct:.3} strict={strict}"
         &[&tenants.as_slice()],
     );
     assert_clean_teardown(&mut admin, &tenants);
+}
+
+#[test]
+fn regression_pct_rejects_non_positive_baseline() {
+    assert!(regression_pct(0.0, 5.0).is_none());
+    assert!(regression_pct(-1.0, 5.0).is_none());
 }
