@@ -31,7 +31,18 @@ ACCEPTANCE_INPUT = "launch-candidate/coordinate-record-acceptance.schema.json"
 ACCEPTANCE_OUTPUT = "launch-candidate/coordinate-record-acceptance.output.schema.json"
 LOCK_RELEASE_FREEZE = "retired_by_adr_0105_v2_retained"
 VERIFIER_AUTHORIZATION = "server_derived_evidence_origin"
-FREEZE_GATE = "READY_PENDING_K3_K5_AND_OWNER_GATE"
+FREEZE_GATE = "READY_PENDING_OWNER_GATE"
+K3_CATALOG = Path("crates/protocol/src/mcp_catalog.rs")
+K3_PROFILE = Path("crates/protocol/src/mcp_profile.rs")
+K3_MCP = Path("crates/protocol/src/mcp.rs")
+K4_ADAPTER = Path("bins/gateway/src/mcp_application.rs")
+K5_TESTS = Path("bins/gateway/tests/mcp_gateway.rs")
+LAUNCH_PROFILES = {"/mcp": "2026-07-28", "/mcp/legacy": "2025-06-18"}
+LAUNCH_TOOLS = (
+    "context", "continuity", "continuity_publish", "remember", "ingest_status",
+    "recall", "memory", "experience_lookup", "memory_manage", "memory_forget",
+    "artifact", "artifact_upload", "coordinate",
+)
 ORDINARY_METER = "mcp.billable_operations.per_period"
 HANDOFF_INPUT_DIGEST = "fb633c179f8102101d42702872ef745082a8dc5643f48c39449af95e8c232e06"
 HANDOFF_OUTPUT_DIGEST = "6feaf272f11f7d2708fc57ef42a1dd28c1522f5a4f459df7e588e448f1c9e098"
@@ -376,6 +387,61 @@ def launch_contract(adr, v2):
              "removed": dict.fromkeys(removed), "m16_deferred": dict.fromkeys(deferred)}, retired)
 
 
+def check_profile_versions(mapping):
+    if mapping != LAUNCH_PROFILES:
+        raise ValueError("wrong profile/version")
+
+
+def check_advertised_tools(names):
+    listed = list(names)
+    if len(listed) != len(set(listed)):
+        raise ValueError("duplicate tool")
+    if set(listed) != set(LAUNCH_TOOLS) or len(listed) != 13:
+        raise ValueError("launch catalog must advertise 13 unique tools")
+
+
+def check_launch_exclusions(candidate):
+    launch = candidate["launch"]
+    if "coordinate.lock_release" in launch:
+        raise ValueError("coordinate.lock_release reintroduced")
+    leaked = [key for key in launch if "canvas" in key or key.startswith("task_canvas")]
+    tools = {key.split(".", 1)[0] for key in launch}
+    if leaked or "task_canvas" in tools or "coordinate_board" in tools:
+        raise ValueError("task_canvas leaked")
+    if candidate.get("default_exposure") is not False:
+        raise ValueError("candidate default exposure is forbidden")
+
+
+def check_k3_launch_catalog():
+    catalog = K3_CATALOG.read_text()
+    for needle in ("pub struct LaunchCatalog", "load_for_protocol", "catalog_fingerprint", "trusted_catalog"):
+        assert needle in catalog, f"K3 LaunchCatalog missing {needle}"
+    profile = K3_PROFILE.read_text()
+    assert "flat_launch_profile" in profile and "validate_launch" in profile, "K3 launch profile missing"
+    mcp = K3_MCP.read_text()
+    assert 'MCP_NATIVE_PROTOCOL: &str = "2026-07-28"' in mcp, "K3 native protocol"
+    assert 'MCP_LEGACY_PROTOCOL: &str = "2025-06-18"' in mcp, "K3 legacy protocol"
+    assert "LAUNCH_TOOL_SET: [LaunchToolName; 13]" in mcp, "K3 13-tool set"
+
+
+def check_k4_adapter_parity(launch):
+    adapter = K4_ADAPTER.read_text()
+    assert "pub async fn invoke_launch" in adapter, "K4 invoke_launch missing"
+    assert "LAUNCH_SUPPORTED_OPERATION_KEYS: [&str; 26]" in adapter, "K4 26-op table missing"
+    missing = [key for key in launch if f'"{key}"' not in adapter]
+    if missing:
+        raise ValueError("K4 adapter missing launch op: " + ", ".join(missing))
+
+
+def check_k5_evidence_markers():
+    tests = K5_TESTS.read_text()
+    for name in (
+        "m26_k5_dual_profile_launch_catalog_parity_and_v2_replay",
+        "m26_k5_s_m1_same_header_handshake_both_profiles",
+    ):
+        assert f"fn {name}" in tests, f"K5 evidence missing {name}"
+
+
 def reconcile_launch(candidate, v2, contract, *, freeze=False):
     actions, changed, inputs, new_scopes, v2_only, retired = contract
     launch = candidate["launch"]
@@ -607,6 +673,31 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
             with self.assertRaisesRegex(ValueError, "retirement disposition missing or drifted"):
                 reconcile_launch({**candidate, "retired": missing_freeze}, v2, contract)
 
+        def test_rejects_wrong_profile_version(self):
+            with self.assertRaisesRegex(ValueError, "wrong profile/version"):
+                check_profile_versions({"/mcp": "2025-06-18", "/mcp/legacy": "2026-07-28"})
+            with self.assertRaisesRegex(ValueError, "wrong profile/version"):
+                check_profile_versions({"/mcp": "2026-07-28"})
+
+        def test_rejects_duplicate_tool(self):
+            with self.assertRaisesRegex(ValueError, "duplicate tool"):
+                check_advertised_tools([*LAUNCH_TOOLS, "artifact"])
+
+        def test_rejects_lock_release_reintroduced_into_launch(self):
+            leaked = {**candidate, "launch": {**launch, "coordinate.lock_release": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "lock_release reintroduced"):
+                check_launch_exclusions(leaked)
+            with self.assertRaisesRegex(ValueError, "unexpected launch action: coordinate.lock_release"):
+                reconcile_launch(leaked, v2, contract)
+
+        def test_rejects_task_canvas_leak(self):
+            leaked = {**candidate, "launch": {**launch, "coordinate.canvas_update": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "task_canvas leaked"):
+                check_launch_exclusions(leaked)
+            board = {**candidate, "launch": {**launch, "coordinate_board.canvas_get": launch["coordinate.handoff"]}}
+            with self.assertRaisesRegex(ValueError, "task_canvas leaked"):
+                check_launch_exclusions(board)
+
         def test_rejects_handoff_and_acceptance_schema_drift(self):
             with self.assertRaisesRegex(AssertionError, "coordinate.handoff: additionalProperties"):
                 check_handoff_schemas({**handoff_input, "additionalProperties": True}, handoff_output,
@@ -620,6 +711,12 @@ def candidate_gate(raw_lock, lock, *, freeze=False):
                                          acceptance_output, launch["coordinate.record_acceptance"])
 
     inventory = reconcile_launch(candidate, v2, contract)
+    check_profile_versions(PROTOCOL)
+    check_advertised_tools(sorted({action.split(".", 1)[0] for action in launch}))
+    check_launch_exclusions(candidate)
+    check_k3_launch_catalog()
+    check_k4_adapter_parity(launch)
+    check_k5_evidence_markers()
     cases = unittest.defaultTestLoader.loadTestsFromTestCase(LaunchReconciliation)
     assert unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful(), "M00-PRELOCK launch reconciliation failed"
     if freeze:

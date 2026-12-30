@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.handoffs, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal, private.ingest_tickets, private.run_acceptances] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.candidate_members, coord.candidates, coord.handoffs, coord.task_plan_revisions, coord.task_runs, coord.tasks, ops.jobs, private.artifacts, private.continuity_projects, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.ingest_tickets, private.memory_applicability, private.observations, private.processing_runs, private.run_acceptances, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::batch, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, protocol::mcp_profile, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.handoffs, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal, private.ingest_tickets, private.run_acceptances] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.candidate_members, coord.candidates, coord.handoffs, coord.task_plan_revisions, coord.task_runs, coord.tasks, ops.jobs, private.artifacts, private.continuity_projects, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.event_identity, private.events, private.evidence_objects, private.ingest_tickets, private.memory_applicability, private.observations, private.processing_runs, private.run_acceptances, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::batch, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::error_map, protocol::mcp, protocol::mcp_catalog, protocol::mcp_profile, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use axum::response::IntoResponse;
 use humaux_adapters::{
     batch::PostgresBatchIssuer,
     coord_repo, forget_repo,
@@ -70,10 +71,11 @@ use humaux_projection::stream::StreamKey;
 use humaux_protocol::{
     edge::{TrustedProxyConfig, compute_api_key_hash},
     mcp::{
-        LaunchToolName, McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation,
-        McpToolArguments, ToolName, ToolOutput,
+        CatalogVersion, LAUNCH_TOOL_SET, LaunchToolName, MCP_LEGACY_PROTOCOL, MCP_NATIVE_PROTOCOL,
+        McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments,
+        ToolName, ToolOutput,
     },
-    mcp_catalog::CanonicalCatalog,
+    mcp_catalog::{CanonicalCatalog, LaunchCatalog},
 };
 use humaux_retrieval_provider::{
     adapters::TestDoubleProvider,
@@ -34626,6 +34628,1095 @@ fn launch_adapter_dispatches_coordinate_handoff_and_record_acceptance() {
                 server.abort();
             });
             cleanup_launch_coord_world(&mut handle);
+        },
+    );
+}
+
+struct LaunchMcpServers {
+    outer: SocketAddr,
+    outer_task: tokio::task::JoinHandle<()>,
+    inner_task: tokio::task::JoinHandle<()>,
+}
+
+impl LaunchMcpServers {
+    fn abort(self) {
+        self.outer_task.abort();
+        self.inner_task.abort();
+    }
+}
+
+fn find_http_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn http_content_length(headers: &str) -> usize {
+    headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+}
+
+fn http_header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then_some(value.trim())
+    })
+}
+
+async fn read_http_message(stream: &mut TcpStream) -> Result<(String, Vec<u8>), String> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|_| "read launch proxy".to_owned())?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(end) = find_http_header_end(&buf) {
+            let headers = String::from_utf8(buf[..end].to_vec())
+                .map_err(|_| "launch proxy headers utf8".to_owned())?;
+            let mut body = buf[end + 4..].to_vec();
+            let want = http_content_length(&headers);
+            while body.len() < want {
+                let n = stream
+                    .read(&mut tmp)
+                    .await
+                    .map_err(|_| "read launch proxy body".to_owned())?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&tmp[..n]);
+            }
+            body.truncate(want.min(body.len()));
+            return Ok((headers, body));
+        }
+        if buf.len() > 128 * 1024 {
+            return Err("launch proxy headers too large".to_owned());
+        }
+    }
+    Err("incomplete launch proxy message".to_owned())
+}
+
+fn launch_proxy_target(path: &str) -> Option<&'static str> {
+    match path {
+        "/mcp" => Some("/startup/v1"),
+        "/mcp/legacy" => Some("/startup/v1/legacy"),
+        _ => None,
+    }
+}
+
+fn launch_proxy_protocol_ok(path: &str, headers: &str) -> bool {
+    let version = http_header_value(headers, "mcp-protocol-version");
+    match path {
+        "/mcp" => version == Some(MCP_NATIVE_PROTOCOL),
+        "/mcp/legacy" => version.is_none() || version == Some(MCP_LEGACY_PROTOCOL),
+        _ => false,
+    }
+}
+
+fn rewrite_launch_proxy_request(headers: &str, mapped: &str) -> Result<String, String> {
+    let mut lines = headers.lines();
+    let start = lines
+        .next()
+        .ok_or_else(|| "missing request line".to_owned())?;
+    let mut parts = start.split_whitespace();
+    let method = parts.next().unwrap_or("POST");
+    let version = parts
+        .next()
+        .and_then(|_| parts.next())
+        .unwrap_or("HTTP/1.1");
+    let mut out = format!("{method} {mapped} {version}\r\n");
+    for line in lines {
+        if line.to_ascii_lowercase().starts_with("connection:") {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    Ok(out)
+}
+
+async fn write_http_status(client: &mut TcpStream, status: u16, body: &str) {
+    let reason = if status == 404 {
+        "Not Found"
+    } else {
+        "Bad Request"
+    };
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = client.write_all(response.as_bytes()).await;
+}
+
+async fn proxy_launch_mcp_conn(mut client: TcpStream, inner: SocketAddr) -> Result<(), String> {
+    let (headers, body) = read_http_message(&mut client).await?;
+    let path = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("");
+    let Some(mapped) = launch_proxy_target(path) else {
+        write_http_status(&mut client, 404, "{\"error\":\"NOT_FOUND\"}").await;
+        return Ok(());
+    };
+    if !launch_proxy_protocol_ok(path, &headers) {
+        write_http_status(&mut client, 400, "{\"error\":\"INVALID_INPUT\"}").await;
+        return Ok(());
+    }
+    let request = rewrite_launch_proxy_request(&headers, mapped)?;
+    // dep: HTTP(gateway) — test helper dials the gateway's own HTTP listener as an upstream proxy hop
+    let mut upstream = TcpStream::connect(inner)
+        .await
+        .map_err(|_| "connect launch inner".to_owned())?;
+    upstream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|_| "write launch inner headers".to_owned())?;
+    upstream
+        .write_all(&body)
+        .await
+        .map_err(|_| "write launch inner body".to_owned())?;
+    let mut response = Vec::new();
+    upstream
+        .read_to_end(&mut response)
+        .await
+        .map_err(|_| "read launch inner".to_owned())?;
+    client
+        .write_all(&response)
+        .await
+        .map_err(|_| "write launch proxy response".to_owned())?;
+    Ok(())
+}
+
+async fn serve_launch_mcp_proxy(inner: SocketAddr) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind launch MCP proxy");
+    let address = listener.local_addr().expect("launch MCP proxy address");
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((client, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = proxy_launch_mcp_conn(client, inner).await;
+            });
+        }
+    });
+    (address, task)
+}
+
+fn launch_profile_protocol(context: &McpHttpContext) -> Result<&'static str, ErrorCode> {
+    let resource = context.expected_resource().ok_or(ErrorCode::InvalidInput)?;
+    if resource.ends_with("/mcp/legacy") {
+        LaunchCatalog::load_for_protocol(MCP_LEGACY_PROTOCOL)?;
+        Ok(MCP_LEGACY_PROTOCOL)
+    } else if resource.ends_with("/mcp") {
+        LaunchCatalog::load_for_protocol(MCP_NATIVE_PROTOCOL)?;
+        Ok(MCP_NATIVE_PROTOCOL)
+    } else {
+        Err(ErrorCode::InvalidInput)
+    }
+}
+
+fn launch_listed_tools() -> Result<Vec<Value>, ErrorCode> {
+    let trusted = LaunchCatalog::load()?.trusted_catalog()?;
+    let mut tools = Vec::with_capacity(LAUNCH_TOOL_SET.len());
+    for tool in LAUNCH_TOOL_SET {
+        let schema = trusted
+            .tool_profile(tool)
+            .cloned()
+            .ok_or(ErrorCode::Internal)?;
+        tools.push(json!({
+            "name": tool.as_str(),
+            "inputSchema": schema,
+        }));
+    }
+    Ok(tools)
+}
+
+fn launch_initialize_result(
+    app: &GatewayMcpApplication,
+    protocol: &str,
+) -> Result<Value, ErrorCode> {
+    let catalog = app.launch_catalog()?;
+    Ok(json!({
+        "protocolVersion": protocol,
+        "capabilities": {"tools": {}},
+        "serverInfo": {
+            "name": "humaux-launch-candidate",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "catalogVersion": CatalogVersion::LaunchCandidate.as_str(),
+        "catalogFingerprint": catalog.catalog_fingerprint(),
+        "toolCount": LAUNCH_TOOL_SET.len(),
+        "operationCount": catalog.operations().count(),
+    }))
+}
+
+fn launch_rpc_error(id: &Value, code: ErrorCode) -> (u16, Value) {
+    let mapping = humaux_protocol::error_map::lookup(code);
+    match mapping.mcp_error {
+        humaux_protocol::error_map::McpError::Protocol { json_rpc_code } => (
+            mapping.http_status,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": json_rpc_code,
+                    "message": code.as_str(),
+                    "data": {"code": code.as_str()},
+                }
+            }),
+        ),
+        humaux_protocol::error_map::McpError::ToolError { code: tool_code } => (
+            200,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{"type": "text", "text": tool_code}],
+                    "structuredContent": {"code": tool_code},
+                    "isError": true,
+                }
+            }),
+        ),
+    }
+}
+
+async fn launch_mcp_tools_call(
+    app: &GatewayMcpApplication,
+    context: &McpHttpContext,
+    id: &Value,
+    params: &Value,
+) -> (u16, Value) {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let Some(tool) = LaunchToolName::parse(name) else {
+        return launch_rpc_error(id, ErrorCode::InvalidInput);
+    };
+    let raw = match serde_json::value::to_raw_value(&arguments) {
+        Ok(raw) => raw,
+        Err(_) => return launch_rpc_error(id, ErrorCode::InvalidInput),
+    };
+    let validated = match humaux_protocol::mcp_profile::validate_launch(tool, &arguments) {
+        Ok(validated) => validated,
+        Err(error) => return launch_rpc_error(id, error.code()),
+    };
+    let Some(decoded) = validated.args.as_object() else {
+        return launch_rpc_error(id, ErrorCode::InvalidInput);
+    };
+    match app
+        .invoke_launch(
+            context,
+            tool,
+            McpToolArguments::from_local_json(decoded, raw.as_ref()),
+        )
+        .await
+    {
+        Ok(output) => (
+            200,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{"type": "text", "text": output.text}],
+                    "structuredContent": output.structured_content,
+                    "isError": output.is_error,
+                }
+            }),
+        ),
+        Err(code) => launch_rpc_error(id, code),
+    }
+}
+
+async fn launch_mcp_dispatch(
+    app: &GatewayMcpApplication,
+    context: &McpHttpContext,
+    body: &str,
+) -> (u16, Value) {
+    let request: Value = match serde_json::from_str(body) {
+        Ok(request) => request,
+        Err(_) => return launch_rpc_error(&Value::Null, ErrorCode::InvalidInput),
+    };
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let Some(method) = request.get("method").and_then(Value::as_str) else {
+        return launch_rpc_error(&id, ErrorCode::InvalidInput);
+    };
+    if let Err(code) = launch_profile_protocol(context) {
+        return launch_rpc_error(&id, code);
+    }
+    if method == "tools/call" {
+        let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+        return launch_mcp_tools_call(app, context, &id, &params).await;
+    }
+    let operation = match method {
+        "initialize" => McpOperation::Initialize,
+        "tools/list" => McpOperation::Catalog,
+        "ping" => McpOperation::Ping,
+        _ => return launch_rpc_error(&id, ErrorCode::InvalidInput),
+    };
+    if let Err(code) = app.check_access(context, operation).await {
+        return launch_rpc_error(&id, code);
+    }
+    launch_mcp_control_result(app, context, method, &id)
+}
+
+fn launch_mcp_control_result(
+    app: &GatewayMcpApplication,
+    context: &McpHttpContext,
+    method: &str,
+    id: &Value,
+) -> (u16, Value) {
+    if method == "ping" {
+        return (200, json!({"jsonrpc":"2.0","id": id, "result": {}}));
+    }
+    if method == "tools/list" {
+        return match launch_listed_tools() {
+            Ok(tools) => (
+                200,
+                json!({"jsonrpc":"2.0","id": id, "result": {"tools": tools}}),
+            ),
+            Err(code) => launch_rpc_error(id, code),
+        };
+    }
+    let protocol = match launch_profile_protocol(context) {
+        Ok(protocol) => protocol,
+        Err(code) => return launch_rpc_error(id, code),
+    };
+    match launch_initialize_result(app, protocol) {
+        Ok(result) => (200, json!({"jsonrpc":"2.0","id": id, "result": result})),
+        Err(code) => launch_rpc_error(id, code),
+    }
+}
+
+fn launch_mcp_router(app: Arc<GatewayMcpApplication>) -> axum::routing::MethodRouter {
+    axum::routing::post({
+        move |axum::Extension(context): axum::Extension<McpHttpContext>, body: String| {
+            let app = Arc::clone(&app);
+            async move {
+                let (status, value) = launch_mcp_dispatch(&app, &context, &body).await;
+                (
+                    axum::http::StatusCode::from_u16(status)
+                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    value.to_string(),
+                )
+                    .into_response()
+            }
+        }
+    })
+}
+
+async fn serve_launch_mcp_profiles(app: Arc<GatewayMcpApplication>) -> LaunchMcpServers {
+    let router = launch_mcp_router(Arc::clone(&app));
+    let (inner, inner_task) = serve_fixture_host_http(app, router).await;
+    let (outer, outer_task) = serve_launch_mcp_proxy(inner).await;
+    LaunchMcpServers {
+        outer,
+        outer_task,
+        inner_task,
+    }
+}
+
+fn launch_mcp_path(legacy: bool) -> &'static str {
+    if legacy { "/mcp/legacy" } else { "/mcp" }
+}
+
+fn launch_mcp_protocol(legacy: bool) -> &'static str {
+    if legacy {
+        MCP_LEGACY_PROTOCOL
+    } else {
+        MCP_NATIVE_PROTOCOL
+    }
+}
+
+async fn launch_mcp_rpc(
+    address: SocketAddr,
+    legacy: bool,
+    bearer: Option<&str>,
+    method: &str,
+    mut params: Value,
+) -> (u16, Value) {
+    if legacy {
+        if let Some(object) = params.as_object_mut() {
+            object.remove("_meta");
+        }
+    } else if params.get("_meta").is_none() {
+        params["_meta"] = metadata();
+    }
+    let body = rpc(1, method, params);
+    let protocol = launch_mcp_protocol(legacy);
+    match bearer {
+        Some(bearer) => try_raw_request_at(
+            address,
+            launch_mcp_path(legacy),
+            &[
+                ("MCP-Protocol-Version", protocol),
+                ("Mcp-Method", method),
+                ("Authorization", bearer),
+            ],
+            &body,
+        )
+        .await
+        .expect("launch MCP request"),
+        None => try_raw_request_at(
+            address,
+            launch_mcp_path(legacy),
+            &[("MCP-Protocol-Version", protocol), ("Mcp-Method", method)],
+            &body,
+        )
+        .await
+        .expect("unauthenticated launch MCP request"),
+    }
+}
+
+async fn launch_mcp_tool(
+    address: SocketAddr,
+    legacy: bool,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+) -> (u16, Value) {
+    let params = json!({"name": tool, "arguments": arguments, "_meta": metadata()});
+    let mut params = params;
+    if legacy {
+        params
+            .as_object_mut()
+            .expect("legacy params")
+            .remove("_meta");
+    }
+    let body = rpc(1, "tools/call", params);
+    try_raw_request_at(
+        address,
+        launch_mcp_path(legacy),
+        &[
+            ("MCP-Protocol-Version", launch_mcp_protocol(legacy)),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", tool),
+            ("Authorization", bearer),
+        ],
+        &body,
+    )
+    .await
+    .expect("launch MCP tools/call")
+}
+
+fn launch_mcp_error_code(body: &Value) -> &str {
+    body["error"]["data"]["code"]
+        .as_str()
+        .or_else(|| body["result"]["structuredContent"]["code"].as_str())
+        .or_else(|| body["error"].as_str())
+        .unwrap_or("")
+}
+
+fn launch_tool_names(list: &Value) -> BTreeSet<String> {
+    list["result"]["tools"]
+        .as_array()
+        .expect("listed tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name").to_owned())
+        .collect()
+}
+
+fn expected_launch_tool_names() -> BTreeSet<String> {
+    LAUNCH_TOOL_SET
+        .into_iter()
+        .map(|tool| tool.as_str().to_owned())
+        .collect()
+}
+
+fn launch_ops_default_exposure() -> bool {
+    let raw = std::fs::read_to_string("tests/clients/reference/launch_ops.json")
+        .or_else(|_| std::fs::read_to_string("../../tests/clients/reference/launch_ops.json"))
+        .expect("launch_ops.json");
+    serde_json::from_str::<Value>(&raw).expect("launch_ops json")["default_exposure"]
+        .as_bool()
+        .expect("default_exposure bool")
+}
+
+async fn assert_launch_mcp_inventory(address: SocketAddr, legacy: bool, bearer: &str) {
+    let (status, list) = launch_mcp_rpc(
+        address,
+        legacy,
+        Some(bearer),
+        "tools/list",
+        json!({"_meta": metadata()}),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let names = launch_tool_names(&list);
+    assert_eq!(names, expected_launch_tool_names());
+    assert_eq!(names.len(), 13);
+    assert!(!names.contains("code"));
+    assert!(!names.contains("coordinate_board"));
+    assert!(!names.contains("task_canvas"));
+    let ops: usize = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| {
+            tool["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(0)
+        })
+        .sum();
+    assert_eq!(ops, 26, "{list}");
+}
+
+async fn assert_launch_mcp_fail_closed(
+    address: SocketAddr,
+    legacy: bool,
+    bearer: &str,
+    denied: &str,
+) {
+    for (tool, args) in [
+        (
+            "coordinate",
+            json!({"action":"lock_release","task_id": Uuid::now_v7()}),
+        ),
+        (
+            "coordinate",
+            json!({"action":"canvas_get","project_id": Uuid::now_v7()}),
+        ),
+        (
+            "coordinate",
+            json!({"action":"handoff","task_id": Uuid::now_v7(), "extra": true}),
+        ),
+        ("code", json!({"action":"search","query":"x"})),
+        ("task_canvas", json!({"action":"get"})),
+        (
+            "artifact",
+            json!({"action":"status","artifact_id": Uuid::now_v7()}),
+        ),
+    ] {
+        let (status, body) = launch_mcp_tool(address, legacy, bearer, tool, args).await;
+        assert_eq!(status, 400, "{tool}: {body}");
+        assert_eq!(launch_mcp_error_code(&body), "INVALID_INPUT", "{body}");
+    }
+    let (status, denied_body) = launch_mcp_tool(
+        address,
+        legacy,
+        denied,
+        "artifact",
+        json!({"action":"search","query":"shared-token"}),
+    )
+    .await;
+    assert_eq!(status, 403, "{denied_body}");
+    assert_eq!(
+        launch_mcp_error_code(&denied_body),
+        "FORBIDDEN",
+        "{denied_body}"
+    );
+}
+
+async fn assert_launch_mcp_search_and_status(
+    address: SocketAddr,
+    legacy: bool,
+    bearer: &str,
+    visible: &SearchDoc,
+) {
+    let (status, hit) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "artifact",
+        json!({"action":"search","query":"shared-token","limit":10}),
+    )
+    .await;
+    assert_eq!(status, 200, "{hit}");
+    let hits = hit["result"]["structuredContent"]["hits"]
+        .as_array()
+        .expect("search hits");
+    assert_eq!(hits.len(), 1, "{hit}");
+    assert_eq!(hits[0]["artifact_id"], json!(visible.artifact));
+
+    let (status, created) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "artifact_upload",
+        json!({
+            "action": "create_upload",
+            "filename": "k5.txt",
+            "content_type": "text/plain",
+            "size_bytes": 16
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    let session_id = created["result"]["structuredContent"]["session_id"]
+        .as_str()
+        .expect("session_id");
+    let (status, session_status) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "artifact",
+        json!({"action":"status","session_id": session_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "{session_status}");
+    assert_eq!(
+        session_status["result"]["structuredContent"]["session_id"],
+        session_id
+    );
+}
+
+async fn assert_launch_mcp_batch(address: SocketAddr, legacy: bool, bearer: &str) {
+    let (status, batch) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "remember",
+        json!({
+            "action": "begin_batch",
+            "client_batch_id": Uuid::now_v7(),
+            "declared_count": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{batch}");
+    let batch_id = batch["result"]["structuredContent"]["batch_id"]
+        .as_str()
+        .expect("batch_id")
+        .to_owned();
+    let (status, batch_status) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "ingest_status",
+        json!({"action":"batch_status","batch_id": batch_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "{batch_status}");
+    assert_eq!(batch_status["result"]["structuredContent"]["expected"], 1);
+    let (status, put) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "remember",
+        json!({
+            "action": "put_batch",
+            "content": format!("k5 batch {legacy}"),
+            "batch_id": batch_id
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{put}");
+    assert_eq!(put["result"]["structuredContent"]["status"], "accepted");
+}
+
+fn launch_handoff_args(world: &LaunchCoordWorld) -> Value {
+    json!({
+        "action": "handoff",
+        "task_id": world.handoff_task,
+        "project_id": world.project_id,
+        "task_run_id": world.handoff_run,
+        "fencing_token": 1,
+        "idempotency_key": format!("k5-handoff-{}", world.handoff_task),
+        "summary": "seal via launch MCP",
+        "remaining_items": [{"id": "item-1"}],
+        "original_receipts": [{"receipt": "r-1"}],
+        "artifact_pointers": [],
+        "facet": {
+            "facet_kind": "GOAL",
+            "body": {"goal": "sealed goal"},
+            "memories": [{"memory_id": world.memory_id, "content_sha256": world.memory_sha}],
+            "evidence": [],
+            "removals": [],
+            "list_merge_attempts": 2
+        }
+    })
+}
+
+fn launch_acceptance_args(world: &LaunchCoordWorld) -> Value {
+    json!({
+        "action": "record_acceptance",
+        "task_id": world.accept_task,
+        "candidate_id": world.candidate_id,
+        "task_run_id": world.accept_run,
+        "gate_kind": "STRUCTURE",
+        "evidence_id": world.evidence_id,
+        "receipt_head_sha": LAUNCH_ACCEPT_HEAD,
+        "receipt_environment": "ci",
+        "receipt_attempt": 1,
+        "criterion_id": "structure.schema",
+        "criterion_version": "1",
+        "result": "PASS",
+        "reviewer_instance_id": world.reviewer_id
+    })
+}
+
+async fn assert_launch_mcp_coord(
+    address: SocketAddr,
+    legacy: bool,
+    app: &GatewayMcpApplication,
+    bearer: &str,
+    denied: &str,
+    world: &LaunchCoordWorld,
+) {
+    let (status, denied_handoff) = launch_mcp_tool(
+        address,
+        legacy,
+        denied,
+        "coordinate",
+        launch_handoff_args(world),
+    )
+    .await;
+    assert_eq!(status, 403, "{denied_handoff}");
+    let (status, handoff) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "coordinate",
+        launch_handoff_args(world),
+    )
+    .await;
+    assert_eq!(status, 200, "{handoff}");
+    app.launch_catalog()
+        .unwrap()
+        .validate_output(
+            "coordinate.handoff",
+            &handoff["result"]["structuredContent"],
+        )
+        .expect("handoff output");
+    let (status, denied_accept) = launch_mcp_tool(
+        address,
+        legacy,
+        denied,
+        "coordinate",
+        launch_acceptance_args(world),
+    )
+    .await;
+    assert_eq!(status, 403, "{denied_accept}");
+    let (status, accepted) = launch_mcp_tool(
+        address,
+        legacy,
+        bearer,
+        "coordinate",
+        launch_acceptance_args(world),
+    )
+    .await;
+    assert_eq!(status, 200, "{accepted}");
+    app.launch_catalog()
+        .unwrap()
+        .validate_output(
+            "coordinate.record_acceptance",
+            &accepted["result"]["structuredContent"],
+        )
+        .expect("acceptance output");
+}
+
+async fn assert_v2_default_replay(address: SocketAddr, bearer: &str) {
+    for (path, protocol, legacy) in [
+        ("/mcp", MCP_NATIVE_PROTOCOL, false),
+        ("/mcp/legacy", MCP_LEGACY_PROTOCOL, true),
+    ] {
+        let mut params = json!({"_meta": metadata()});
+        if legacy {
+            params.as_object_mut().expect("legacy list").remove("_meta");
+        }
+        let (status, list) = try_raw_request_at(
+            address,
+            path,
+            &[
+                ("MCP-Protocol-Version", protocol),
+                ("Mcp-Method", "tools/list"),
+                ("Authorization", bearer),
+            ],
+            &rpc(2, "tools/list", params),
+        )
+        .await
+        .expect("v2 tools/list");
+        assert_eq!(status, 200, "{path}: {list}");
+        let names = launch_tool_names(&list);
+        assert_eq!(names.len(), 9, "{path}: {names:?}");
+        assert!(names.contains("code"), "{path}");
+        assert!(!names.contains("ingest_status"), "{path}");
+        assert!(!names.contains("artifact_upload"), "{path}");
+    }
+    let (status, declared) = tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({"action":"status","artifact_id": Uuid::now_v7()}),
+    )
+    .await;
+    assert_eq!(status, 200, "{declared}");
+    assert_eq!(
+        declared["result"]["structuredContent"]["code"],
+        "DEPENDENCY_UNAVAILABLE"
+    );
+    assert!(!launch_ops_default_exposure());
+}
+
+fn m26_k5_launch_app(
+    handle: &Handle,
+    pool: Arc<RuntimeDbPool>,
+    issuer: BatchIssuerDbPool,
+    upload_root: PathBuf,
+) -> GatewayMcpApplication {
+    let mut app = application_with_guard(
+        handle,
+        guard(Arc::clone(&pool)),
+        pool.clone(),
+        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+    )
+    .with_continuity_list_merge_attempts(4)
+    .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))))
+    .with_task_coordination(pool, Duration::from_secs(300))
+    .expect("positive task lease");
+    humaux_gateway::bootstrap::configure_artifact_upload(&mut app, Some(upload_root))
+        .expect("configure artifact upload");
+    app
+}
+
+fn cleanup_m26_k5_rows(handle: &mut Handle, foreign_tenant: Uuid, foreign_user: Uuid) {
+    let tenant_id = handle.tenant_id;
+    for sql in [
+        "DELETE FROM private.memory_evidence WHERE evidence_id IN \
+         (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
+        "DELETE FROM private.ingest_tickets WHERE tenant_id=$1",
+        "DELETE FROM private.upload_sessions WHERE tenant_id=$1",
+        "DELETE FROM ops.outbox WHERE tenant_id=$1",
+        "DELETE FROM private.event_identity WHERE event_id IN \
+         (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
+        "DELETE FROM private.events WHERE event_id IN \
+         (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
+    ] {
+        handle
+            .admin
+            .execute(sql, &[&tenant_id])
+            .expect("cleanup k5 launch rows");
+    }
+    cleanup_launch_coord_world(handle);
+    cleanup_search_tenant(handle, tenant_id);
+    cleanup_foreign_search_tenant(handle, foreign_tenant, foreign_user);
+}
+
+#[test]
+fn m26_k5_dual_profile_launch_catalog_parity_and_v2_replay() {
+    run_db_fixture::<Fixture, _>(
+        "m26_k5_dual_profile_launch_catalog_parity_and_v2_replay",
+        |mut handle| {
+            let all = seed_scoped_credential(
+                &mut handle,
+                "k5a",
+                &[
+                    "context:read",
+                    "memory:write",
+                    "artifact:manage",
+                    "coordination:manage",
+                ],
+                Some(256),
+            );
+            let denied = seed_scoped_credential(&mut handle, "k5d", &["context:read"], None);
+            let (visible, _foreign, _session, foreign_tenant, foreign_user) =
+                seed_search_fixture(&mut handle);
+            let source = handle.seed_workspace_visible_context_record();
+            let memory_sha = memory_sha256_hex(&mut handle, source.memory_id);
+            let native_world = seed_launch_coord_world(
+                &mut handle,
+                all.api_key_id,
+                source.memory_id,
+                memory_sha.clone(),
+            );
+            let legacy_world =
+                seed_launch_coord_world(&mut handle, all.api_key_id, source.memory_id, memory_sha);
+            let upload_root =
+                std::env::temp_dir().join(format!("humaux-k5-upload-{}", Uuid::now_v7()));
+            std::fs::create_dir_all(&upload_root).expect("temp upload root");
+            let rt = handle.rt.handle().clone();
+            let pool = Arc::new(
+                rt.block_on(handle.fresh_runtime())
+                    .expect("fresh checked gateway pool"),
+            );
+            let issuer = rt.block_on(issuer_pool());
+            let app = Arc::new(m26_k5_launch_app(
+                &handle,
+                Arc::clone(&pool),
+                issuer,
+                upload_root.clone(),
+            ));
+            let v2_runtime = rt.block_on(handle.fresh_runtime()).expect("v2 replay pool");
+            let v2_app = application(&handle, v2_runtime);
+            rt.block_on(async {
+                let servers = serve_launch_mcp_profiles(Arc::clone(&app)).await;
+                for legacy in [false, true] {
+                    assert_launch_mcp_inventory(servers.outer, legacy, &all.bearer).await;
+                    assert_launch_mcp_fail_closed(
+                        servers.outer,
+                        legacy,
+                        &all.bearer,
+                        &denied.bearer,
+                    )
+                    .await;
+                    assert_launch_mcp_search_and_status(
+                        servers.outer,
+                        legacy,
+                        &all.bearer,
+                        &visible,
+                    )
+                    .await;
+                    assert_launch_mcp_batch(servers.outer, legacy, &all.bearer).await;
+                }
+                assert_launch_mcp_coord(
+                    servers.outer,
+                    false,
+                    &app,
+                    &all.bearer,
+                    &denied.bearer,
+                    &native_world,
+                )
+                .await;
+                assert_launch_mcp_coord(
+                    servers.outer,
+                    true,
+                    &app,
+                    &all.bearer,
+                    &denied.bearer,
+                    &legacy_world,
+                )
+                .await;
+                servers.abort();
+                let (v2_address, v2_server) = start_mcp(v2_app, true).await;
+                assert_v2_default_replay(v2_address, &all.bearer).await;
+                v2_server.abort();
+            });
+            let _ = std::fs::remove_dir_all(&upload_root);
+            cleanup_m26_k5_rows(&mut handle, foreign_tenant, foreign_user);
+        },
+    );
+}
+
+async fn assert_s_m1_profile(
+    address: SocketAddr,
+    legacy: bool,
+    bearer: &str,
+) -> (Value, BTreeSet<String>) {
+    let protocol = launch_mcp_protocol(legacy);
+    let initialize = json!({
+        "protocolVersion": protocol,
+        "capabilities": {},
+        "clientInfo": {"name": "k5-s-m1", "version": "1"},
+        "_meta": metadata()
+    });
+    let (status, init) =
+        launch_mcp_rpc(address, legacy, Some(bearer), "initialize", initialize).await;
+    assert_eq!(status, 200, "{init}");
+    assert_eq!(init["result"]["protocolVersion"], protocol);
+    assert_eq!(
+        init["result"]["catalogVersion"],
+        CatalogVersion::LaunchCandidate.as_str()
+    );
+    assert_eq!(init["result"]["toolCount"], 13);
+    assert_eq!(init["result"]["operationCount"], 26);
+    let (status, list) = launch_mcp_rpc(
+        address,
+        legacy,
+        Some(bearer),
+        "tools/list",
+        json!({"_meta": metadata()}),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    (init["result"].clone(), launch_tool_names(&list))
+}
+
+#[test]
+fn m26_k5_s_m1_same_header_handshake_both_profiles() {
+    run_db_fixture::<Fixture, _>(
+        "m26_k5_s_m1_same_header_handshake_both_profiles",
+        |mut handle| {
+            let all = seed_scoped_credential(
+                &mut handle,
+                "k5h",
+                &["context:read", "memory:write"],
+                Some(32),
+            );
+            let rt = handle.rt.handle().clone();
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("fresh checked gateway pool");
+            let app = Arc::new(application(&handle, runtime));
+            rt.block_on(async {
+                let servers = serve_launch_mcp_profiles(app).await;
+                let (native_init, native_tools) =
+                    assert_s_m1_profile(servers.outer, false, &all.bearer).await;
+                let (legacy_init, legacy_tools) =
+                    assert_s_m1_profile(servers.outer, true, &all.bearer).await;
+                assert_eq!(native_tools, expected_launch_tool_names());
+                assert_eq!(native_tools, legacy_tools);
+                assert_eq!(native_init["serverInfo"], legacy_init["serverInfo"]);
+                assert_eq!(
+                    native_init["catalogFingerprint"],
+                    legacy_init["catalogFingerprint"]
+                );
+                assert_eq!(native_init["catalogVersion"], legacy_init["catalogVersion"]);
+                for legacy in [false, true] {
+                    let (status, unauth) = launch_mcp_rpc(
+                        servers.outer,
+                        legacy,
+                        None,
+                        "initialize",
+                        json!({
+                            "protocolVersion": launch_mcp_protocol(legacy),
+                            "capabilities": {},
+                            "clientInfo": {"name": "k5-s-m1", "version": "1"},
+                            "_meta": metadata()
+                        }),
+                    )
+                    .await;
+                    assert_eq!(status, 401, "unauthenticated handshake: {unauth}");
+                    let (status, listed) = launch_mcp_rpc(
+                        servers.outer,
+                        legacy,
+                        None,
+                        "tools/list",
+                        json!({"_meta": metadata()}),
+                    )
+                    .await;
+                    assert_eq!(status, 401, "unauthenticated tools/list: {listed}");
+                }
+                let (wrong_status, wrong) = try_raw_request_at(
+                    servers.outer,
+                    "/mcp",
+                    &[
+                        ("MCP-Protocol-Version", MCP_LEGACY_PROTOCOL),
+                        ("Mcp-Method", "initialize"),
+                        ("Authorization", all.bearer.as_str()),
+                    ],
+                    &rpc(
+                        1,
+                        "initialize",
+                        json!({
+                            "protocolVersion": MCP_LEGACY_PROTOCOL,
+                            "capabilities": {},
+                            "clientInfo": {"name": "k5-s-m1", "version": "1"},
+                            "_meta": metadata()
+                        }),
+                    ),
+                )
+                .await
+                .expect("wrong native protocol");
+                assert_eq!(wrong_status, 400, "{wrong}");
+                servers.abort();
+            });
         },
     );
 }
