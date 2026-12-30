@@ -6918,6 +6918,7 @@ modules:
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::graph_analysis`
+- `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`
 - `adapters::tests::hot_path_indexes`

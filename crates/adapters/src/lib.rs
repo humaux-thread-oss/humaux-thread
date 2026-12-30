@@ -68,6 +68,7 @@ pub mod exact_census;
 pub mod forget_repo;
 /// ADR-0147: bounded deterministic petgraph analysis for offline snapshots.
 pub mod graph_analysis;
+pub mod graph_expansion_repo;
 /// ADR-0147: authorized graph snapshot export, persist, invalidate, and serve-time M08 recheck.
 pub mod graph_snapshot_repo;
 pub mod grep_repo;

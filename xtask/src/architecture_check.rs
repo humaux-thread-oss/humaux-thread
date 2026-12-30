@@ -27949,10 +27949,7 @@ async fn bypass(
         assert_eq!(RAW_POOL_CALL_ROOTS, &["crates/public-pool/"]);
         assert_eq!(raw_pool_call_sites(&real_root()), Verdict::Pass);
         assert_eq!(no_bridge_sources(&real_root(), false), Verdict::Pass);
-        assert_eq!(
-            no_bridge_sources(&real_root(), true),
-            Verdict::NotApplicable("crates/adapters/src/*graph* or crates/graph".into())
-        );
+        assert_eq!(no_bridge_sources(&real_root(), true), Verdict::Pass);
         assert_eq!(
             no_bridge_entities(&real_root()),
             Verdict::NotApplicable("public.entities table".into())

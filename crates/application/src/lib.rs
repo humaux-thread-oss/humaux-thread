@@ -25,6 +25,7 @@ pub mod document_read;
 pub mod document_upload;
 pub mod entitlement;
 pub mod forget;
+pub mod graph_expansion_port;
 pub mod independent_audit;
 pub mod ingest;
 pub mod knowledge_backup;

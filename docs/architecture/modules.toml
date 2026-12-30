@@ -1197,7 +1197,9 @@ id = "knowledge_association"
 files = [
   "crates/adapters/src/evidence_mention_repo.rs",
   "crates/adapters/src/graph_analysis.rs",
+  "crates/adapters/src/graph_expansion_repo.rs",
   "crates/adapters/src/graph_snapshot_repo.rs",
+  "crates/adapters/tests/graph_expansion.rs",
 ]
 kind = "core"
 legacy_m = ["M28"]
@@ -1241,6 +1243,7 @@ files = [
   "crates/adapters/src/serving_repo.rs",
   "crates/adapters/src/stream_repo.rs",
   "crates/adapters/src/valkey.rs",
+  "crates/application/src/graph_expansion_port.rs",
   "crates/application/src/projection_execution.rs",
   "crates/application/src/projection_maintenance.rs",
   "crates/application/src/recall_read.rs",
