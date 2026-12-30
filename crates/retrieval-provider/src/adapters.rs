@@ -545,7 +545,6 @@ fn validate_local_vectors(
 }
 
 /// Zero-egress local embedding adapter. Construction does not open a network or DashScope path.
-#[allow(dead_code, reason = "EMB-1: wired in EMB-3")]
 pub fn local_onnx_embedding_provider(
     model: EmbeddingModelDescriptor,
     engine: Arc<dyn LocalEmbeddingEngine>,

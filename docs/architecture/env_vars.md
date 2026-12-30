@@ -5625,9 +5625,11 @@ kind:
 
 processes:
 - process(cargo-xtask)
+- process(humaux-maintenance)
 - process(humaux-retrieval-worker)
 
 modules:
+- `maintenance::deploy_check`
 - `retrieval-worker::main`
 - `retrieval-worker::tests::exit_codes`
 - `retrieval-worker::tests::ops_listener`
@@ -5686,10 +5688,12 @@ kind:
 processes:
 - process(cargo-xtask)
 - process(humaux-gateway)
+- process(humaux-maintenance)
 - process(humaux-retrieval-worker)
 
 modules:
 - `gateway::bootstrap`
+- `maintenance::deploy_check`
 - `retrieval-worker::main`
 - `retrieval-worker::tests::exit_codes`
 - `retrieval-worker::tests::ops_listener`
@@ -5697,6 +5701,40 @@ modules:
 - `retrieval-worker::tests::same_uid_boot`
 - `retrieval-worker::tests::serve_drain`
 - `xtask::e2e_onboard`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
 
 ### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER`
 - witness: literal
@@ -5708,14 +5746,118 @@ kind:
 processes:
 - process(cargo-xtask)
 - process(humaux-gateway)
+- process(humaux-maintenance)
 - process(humaux-retrieval-worker)
 
 modules:
 - `gateway::bootstrap`
+- `maintenance::deploy_check`
 - `retrieval-worker::main`
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::same_uid_boot`
 - `xtask::e2e_onboard`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
+
+### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
+- process(humaux-retrieval-worker)
+
+modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
 
 ### `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION`
 - witness: literal
@@ -5891,10 +6033,12 @@ kind:
 processes:
 - process(cargo-xtask)
 - process(humaux-gateway)
+- process(humaux-maintenance)
 - process(humaux-retrieval-worker)
 
 modules:
 - `gateway::bootstrap`
+- `maintenance::deploy_check`
 - `retrieval-worker::main`
 - `retrieval-worker::tests::exit_codes`
 - `retrieval-worker::tests::ops_listener`
@@ -5911,9 +6055,14 @@ kind:
 - runtime
 
 processes:
+- process(cargo-xtask)
+- process(humaux-maintenance)
 - process(humaux-retrieval-worker)
 
 modules:
+- `maintenance::deploy_check`
+- `retrieval-worker::local_embed`
+- `retrieval-worker::main`
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_parity`
 - `retrieval-worker::tests::rerank_pin`

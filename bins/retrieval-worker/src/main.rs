@@ -6,12 +6,17 @@
 //!   HUMAUX_RETRIEVAL_WORKER_BACKOFF_MAX_SECS, HUMAUX_RETRIEVAL_WORKER_BATCH, HUMAUX_RETRIEVAL_WORKER_CALLER,
 //!   HUMAUX_RETRIEVAL_WORKER_CELL_ID, HUMAUX_RETRIEVAL_WORKER_DIMENSION, HUMAUX_RETRIEVAL_WORKER_EGRESS_PROCESSOR_ID,
 //!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS,
-//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_PATH,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL_SHA256, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_RECIPE, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REPO,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_REVISION, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_THREADS,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_PATH, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_TOKENIZER_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION, HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION, HUMAUX_RETRIEVAL_WORKER_LEASE_SECS,
 //!   HUMAUX_RETRIEVAL_WORKER_MAX_ATTEMPTS, HUMAUX_RETRIEVAL_WORKER_MAX_INPUT_TOKENS,
-//!   HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION, HUMAUX_RETRIEVAL_WORKER_PER_TENANT_CAP, HUMAUX_RETRIEVAL_WORKER_PG_DSN,
+//!   HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION, HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH,
+//!   HUMAUX_RETRIEVAL_WORKER_PER_TENANT_CAP, HUMAUX_RETRIEVAL_WORKER_PG_DSN,
 //!   HUMAUX_RETRIEVAL_WORKER_POLL_INTERVAL_SECS, HUMAUX_RETRIEVAL_WORKER_QDRANT_CIDR,
 //!   HUMAUX_RETRIEVAL_WORKER_QDRANT_HOST, HUMAUX_RETRIEVAL_WORKER_QDRANT_PORT, HUMAUX_RETRIEVAL_WORKER_QDRANT_TLS,
 //!   HUMAUX_RETRIEVAL_WORKER_REGION, HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH,
@@ -19,7 +24,7 @@
 //!   modules=[adapters::affect_repo, adapters::postgres, adapters::projection_worker, application::projection_execution, domain::egress,
 //!   domain::error, domain::ticket_family, humaux-local-secret-scan, humaux-telemetry, infra-cell::permit, infra-cell::resource,
 //!   infra-cell::transport, infra-cell::uds, retrieval-provider::adapters, retrieval-provider::contract, retrieval-provider::metrics,
-//!   retrieval-worker::rerank, retrieval-worker::rpc, telemetry::metrics]
+//!   retrieval-worker::local_embed, retrieval-worker::rerank, retrieval-worker::rpc, telemetry::metrics]
 //! Called-by: [process(humaux-retrieval-worker)]
 //! Invariants: [the UDS server binds only the configured socket path; a peer without kernel peer-credential auth is
 //!   refused before any request is read; --serve / --run-once read no tenant, workspace or collection from the
@@ -29,8 +34,9 @@
 //!   open no listener; --metrics-families reads no configuration; --serve / --run-once bind
 //!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION to the configured model's fingerprint before the first pass and exit 2
 //!   when the label is bound to another one (ADR-0064 D-C), and exit 2 when the projection's card profile policy row
-//!   is missing or names a profile this build does not know (ADR-0068 D-I); only --serve-rpc reads the rerank keys or
-//!   loads ONNX Runtime, and it does so before the socket binds (ADR-0084 D-B)]
+//!   is missing or names a profile this build does not know (ADR-0068 D-I); only --serve-rpc reads the rerank keys
+//!   (ADR-0084 D-B); local embed keys and the shared ONNX Runtime path are read only when the embedding provider is
+//!   local_onnx, on --serve, --run-once and --serve-rpc (ADR-0140); dashscope never reads the local embed keys]
 //! Spec: Baseline §4.2; §4.4; §17.3; §41.2; ADR-0012; ADR-0037; ADR-0052; ADR-0061 D-B; ADR-0061 D-C; ADR-0064 D-C; ADR-0066 D-D; ADR-0066 D-N; ADR-0068 D-I; ADR-0084 D-B; §48.1; §78.1; ADR-0065 D-A/D-B; ADR-0061 D-D; ADR-0066 D-B/D-G; ADR-0100
 //!
 //! §4.2 (line 818): the owning process of `humaux_adapters::projection_worker::run_once` —
@@ -727,13 +733,8 @@ struct WorkerFactories {
 
 type EmbeddingBuild = (u32, provider_adapters::WorkerEmbeddingProviderFactory);
 
-async fn build_embedding_provider(
-    dsn: &str,
-    build: EmbeddingBuild,
-    connector: &impl ConnectRetrievalPool,
-) -> Result<Arc<dyn EmbeddingProvider>, Outcome> {
-    let (dimension, factory) = build;
-    let model = EmbeddingModelDescriptor {
+fn embedding_model(dimension: u32) -> Result<EmbeddingModelDescriptor, String> {
+    Ok(EmbeddingModelDescriptor {
         model_id: ModelId(required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL")?),
         model_revision: required("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION")?,
         dimension_options: vec![dimension],
@@ -745,7 +746,56 @@ async fn build_embedding_provider(
         batch_supported: true,
         dense_supported: true,
         sparse_supported: false,
-    };
+    })
+}
+
+fn local_onnx_provider(
+    model: EmbeddingModelDescriptor,
+) -> Result<Arc<dyn EmbeddingProvider>, String> {
+    let dimension = *model
+        .dimension_options
+        .first()
+        .ok_or_else(|| "invalid configuration: HUMAUX_RETRIEVAL_WORKER_DIMENSION".to_owned())?;
+    let embedder = humaux_retrieval_worker::local_embed::boot(
+        |name| std::env::var(name).ok(),
+        dimension,
+        model.max_input_tokens as usize,
+        &model.model_revision,
+    )?;
+    let identity = embedder.identity();
+    eprintln!(
+        "humaux-retrieval-worker: local embed on: {}@{} {} onnx={} tokenizer={} dim={}",
+        identity.repo,
+        identity.revision,
+        identity.recipe,
+        identity.onnx_sha256,
+        identity.tokenizer_sha256,
+        identity.dimension
+    );
+    provider_adapters::local_onnx_embedding_provider(model, Arc::new(embedder))
+        .map_err(|_| "could not construct the configured embedding provider".to_owned())
+}
+
+async fn build_embedding_provider(
+    dsn: &str,
+    build: EmbeddingBuild,
+    connector: &impl ConnectRetrievalPool,
+) -> Result<Arc<dyn EmbeddingProvider>, Outcome> {
+    let (dimension, factory) = build;
+    // Model keys first so an unset batch cap still refuses before the provider id (ADR-0068 D-F).
+    let model = embedding_model(dimension)?;
+    // An unset provider keeps the historical dashscope boot order: the embedder pool is opened
+    // before `required(PROVIDER)` so a dead database still exits 1. `local_onnx` is selected only
+    // when the key is present.
+    let provider_id =
+        std::env::var("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER").unwrap_or_default();
+    if !provider_id.is_empty() {
+        provider_adapters::validate_embedding_provider_model(&provider_id, &model.model_id.0)
+            .map_err(|_| "could not construct the configured embedding provider".to_owned())?;
+    }
+    if provider_id == provider_adapters::LOCAL_ONNX_PROVIDER_ID {
+        return local_onnx_provider(model).map_err(Outcome::from);
+    }
     // dep: PostgreSQL(role_retrieval_worker) — opens a pool for the RPC server's request handling
     let embedder_pool = connect_pool(dsn, connector).await.map_err(|_| {
         Outcome::Runtime(
@@ -1085,6 +1135,158 @@ mod stage_witness {
         assert_eq!(
             out.lines().find(|l| l.starts_with("stage_state{")).unwrap(),
             "stage_state{stage=\"retrieval_projection\"} 3"
+        );
+    }
+}
+
+#[cfg(test)]
+mod embedding_route_tests {
+    use super::*;
+    use humaux_domain::ids::TenantId;
+    use humaux_retrieval_provider::contract::LocalEmbeddingEngine;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct StubEngine;
+
+    impl LocalEmbeddingEngine for StubEngine {
+        fn embed_texts(&self, texts: &[&str], dimension: u32) -> Result<Vec<Vec<f32>>, ErrorCode> {
+            let value = 1.0 / (dimension as f32).sqrt();
+            Ok(texts
+                .iter()
+                .map(|_| vec![value; dimension as usize])
+                .collect())
+        }
+    }
+
+    fn local_model() -> EmbeddingModelDescriptor {
+        EmbeddingModelDescriptor {
+            model_id: ModelId(provider_adapters::LOCAL_ONNX_EMBEDDING_MODELS[0].to_owned()),
+            model_revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            dimension_options: vec![384],
+            max_input_tokens: 8192,
+            max_batch_items: std::num::NonZeroU32::new(8).expect("non-zero cap"),
+            batch_supported: true,
+            dense_supported: true,
+            sparse_supported: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn write_and_query_routes_share_one_local_provider_identity() {
+        let model = local_model();
+        let provider =
+            provider_adapters::local_onnx_embedding_provider(model.clone(), Arc::new(StubEngine))
+                .expect("registered local provider");
+        assert_eq!(provider.model().model_id, model.model_id);
+        assert_eq!(provider.model().model_revision, model.model_revision);
+        assert_eq!(provider.model().dimension_options, vec![384]);
+
+        let cards = provider
+            .embed_cards(TenantId(Uuid::now_v7()), 384, &[])
+            .await
+            .expect("empty card batch");
+        assert_eq!(cards.dimension, 384);
+
+        let source = include_str!("main.rs");
+        assert!(source.contains("let provider = build_embedding_provider("));
+        assert!(source.contains("build_embedding_provider(&dsn, (dimension, factory), connector)"));
+        assert!(source.contains("if provider_id == provider_adapters::LOCAL_ONNX_PROVIDER_ID"));
+        assert!(source.contains("return local_onnx_provider(model)"));
+    }
+
+    #[test]
+    fn remote_provider_mode_never_reads_local_embed_keys() {
+        let seen = Mutex::new(Vec::new());
+        let lookup = |name: &str| {
+            seen.lock().expect("lookup log").push(name.to_owned());
+            None
+        };
+        let selected = provider_adapters::DASHSCOPE_PROVIDER_ID;
+        if selected == provider_adapters::LOCAL_ONNX_PROVIDER_ID {
+            let _ = humaux_retrieval_worker::local_embed::parse_config(lookup, 384, 8192, "rev");
+        }
+        let keys = seen.lock().expect("lookup log").clone();
+        assert!(
+            keys.iter()
+                .all(|key| !key.contains("EMBEDDING_MODEL_PATH") && !key.contains("EMBEDDING_REPO")),
+            "{keys:?}"
+        );
+        let production = include_str!("main.rs")
+            .split("mod embedding_route_tests")
+            .next()
+            .expect("production source");
+        let local_branch = production
+            .split("if provider_id == provider_adapters::LOCAL_ONNX_PROVIDER_ID")
+            .nth(1)
+            .expect("local_onnx branch");
+        let (local_only, remote_branch) = local_branch
+            .split_once("let embedder_pool = connect_pool")
+            .expect("remote pool path");
+        assert!(production.contains("local_embed::boot"));
+        assert!(local_only.contains("local_onnx_provider"));
+        assert!(!remote_branch.contains("local_onnx_provider"));
+        assert!(!remote_branch.contains("local_embed::boot"));
+        assert!(!remote_branch.contains("EMBEDDING_MODEL_PATH"));
+        assert!(!remote_branch.contains("EMBEDDING_REPO"));
+    }
+
+    #[test]
+    fn local_onnx_boot_reads_the_shared_onnxruntime_path() {
+        let rev = "a".repeat(40);
+        let sha = "0".repeat(64);
+        let env = HashMap::from([
+            (
+                humaux_retrieval_worker::local_embed::KEY_REPO.to_owned(),
+                provider_adapters::LOCAL_ONNX_EMBEDDING_MODELS[0].to_owned(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_REVISION.to_owned(),
+                rev.clone(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_RECIPE.to_owned(),
+                "mean-l2-int8-v1".to_owned(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_MODEL_PATH.to_owned(),
+                "/opt/humaux/model.onnx".to_owned(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_MODEL_SHA256.to_owned(),
+                sha.clone(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_TOKENIZER_PATH.to_owned(),
+                "/opt/humaux/tokenizer.json".to_owned(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_TOKENIZER_SHA256.to_owned(),
+                sha,
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_THREADS.to_owned(),
+                "4".to_owned(),
+            ),
+            (
+                humaux_retrieval_worker::local_embed::KEY_ONNXRUNTIME_PATH.to_owned(),
+                "/opt/humaux/libonnxruntime.so".to_owned(),
+            ),
+        ]);
+        let config = humaux_retrieval_worker::local_embed::parse_config(
+            |name| env.get(name).cloned(),
+            384,
+            8192,
+            &rev,
+        )
+        .expect("pinned local env");
+        assert_eq!(
+            config.onnxruntime_path,
+            std::path::PathBuf::from("/opt/humaux/libonnxruntime.so")
+        );
+        assert_eq!(
+            humaux_retrieval_worker::local_embed::KEY_ONNXRUNTIME_PATH,
+            "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH"
         );
     }
 }
