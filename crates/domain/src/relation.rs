@@ -1,9 +1,11 @@
 //! `domain::relation` — the §6.1.4 relation kernel's closed sets and validated values (ADR-0078 D-C, M29 T05).
-//! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error, domain::identity, domain::subject]
+//! Depends-on: crates=[uuid]; services=[]; env=[]; modules=[domain::error, domain::identity, domain::lifecycle_types, domain::subject]
 //! Called-by: [adapters::attribution_repo, adapters::coord_task_repo, adapters::relation_repo, tests]
 //! Invariants: [WHITELIST is the only Rust list of allowed (src_kind, relation_kind, dst_kind) triples and every
-//!   other relation set derives from it; a Validity always has the shape private.relation_valid_shape admits]
-//! Spec: Baseline §6.1.4; §78.2; ADR-0078 D-C
+//!   other relation set derives from it; a Validity always has the shape private.relation_valid_shape admits;
+//!   AssertionContext admits TENANT_GLOBAL iff scope_id is none; BiTemporalValidity::Unknown is admitted only
+//!   when time_mode is UNKNOWN_ALLOWED, and an empty Validity remains a retraction]
+//! Spec: Baseline §6.1.4; §78.2; ADR-0078 D-C; ADR-0145 D5; ADR-0145 D6; ADR-0145 D7
 //!
 //! One kernel serves every relation pair: the pair is a value ([`RelationPair`]), never a per-pair copy of the
 //! revision / CAS / interval logic. The DB mirrors of this module (migration `0249_relation_kernel.sql`):
@@ -19,6 +21,9 @@ use std::ops::Bound;
 
 use crate::error::ErrorCode;
 use crate::identity::PrincipalId;
+use crate::lifecycle_types::{
+    AssertionConflictKind, AssertionConflictStatus, AssertionContextKind, RelationTimeMode,
+};
 use crate::subject::SubjectKind;
 use uuid::Uuid;
 
@@ -137,6 +142,16 @@ impl RelationKind {
     /// Parse a wire string; unknown / lowercase input is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+
+    /// ADR-0145 D5 / 0372: `OWNED_BY` is the only single-valued predicate in the frozen dictionary.
+    pub fn single_valued(self) -> bool {
+        matches!(self, RelationKind::OwnedBy)
+    }
+
+    /// ADR-0145 D5 / 0372: every first-slice predicate is `TEMPORAL`.
+    pub fn time_mode(self) -> RelationTimeMode {
+        RelationTimeMode::Temporal
     }
 
     /// The pair this kind belongs to: the pair of its first [`WHITELIST`] triple. The unit tests pin that every
@@ -415,6 +430,131 @@ impl ModelRef {
     }
 }
 
+/// `private.assertion_contexts.context_id` (0372, ADR-0145 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AssertionContextId(pub Uuid);
+
+/// One tenant assertion context. `TENANT_GLOBAL` requires `scope_id` to be absent; `WORKSPACE` and `PROJECT`
+/// require it to be present (0372 `assertion_contexts_scope_shape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssertionContext {
+    /// Context id.
+    pub context_id: AssertionContextId,
+    /// Closed context kind.
+    pub context_kind: AssertionContextKind,
+    /// Workspace or project id; absent only for `TENANT_GLOBAL`.
+    pub scope_id: Option<Uuid>,
+}
+
+impl AssertionContext {
+    /// Builds a context after checking `(context_kind == TenantGlobal) == scope_id.is_none()`.
+    pub fn new(
+        context_id: AssertionContextId,
+        context_kind: AssertionContextKind,
+        scope_id: Option<Uuid>,
+    ) -> Result<Self, ErrorCode> {
+        if (context_kind == AssertionContextKind::TenantGlobal) != scope_id.is_none() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(Self {
+            context_id,
+            context_kind,
+            scope_id,
+        })
+    }
+}
+
+/// Valid-time of one bi-temporal revision (ADR-0145 D5). `Unknown` is SQL NULL and is not a retraction;
+/// an empty [`Validity`] is the retraction `'{}'`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BiTemporalValidity {
+    /// A known valid-time multirange, including the empty retraction.
+    Known(Validity),
+    /// SQL NULL: unknown valid time, never "all time".
+    Unknown,
+}
+
+impl BiTemporalValidity {
+    /// The retraction value: known empty valid time.
+    pub fn retracted() -> Self {
+        Self::Known(Validity::retracted())
+    }
+
+    /// Whether this is a known empty retraction.
+    pub fn is_retracted(&self) -> bool {
+        matches!(self, Self::Known(valid) if valid.is_retracted())
+    }
+
+    /// `Unknown` is admitted only when `time_mode` is [`RelationTimeMode::UnknownAllowed`].
+    pub fn admit(self, time_mode: RelationTimeMode) -> Result<Self, ErrorCode> {
+        match (&self, time_mode) {
+            (Self::Unknown, RelationTimeMode::UnknownAllowed) => Ok(self),
+            (Self::Unknown, _) => Err(ErrorCode::InvalidInput),
+            (Self::Known(_), _) => Ok(self),
+        }
+    }
+}
+
+/// Input of one bi-temporal revision write (ADR-0145 D5–D6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BiTemporalRevisionInput {
+    /// Assertion context of this revision.
+    pub context_id: AssertionContextId,
+    /// Known valid time, unknown, or retraction.
+    pub validity: BiTemporalValidity,
+    /// Who decided this revision.
+    pub decided_by: DecidedBy,
+    /// Provenance only, never authority.
+    pub proposed_by: Option<ModelRef>,
+    /// Factual evidence; `dependency_count` is this list's length.
+    pub factual_evidence_ids: Vec<Uuid>,
+    /// Authorisation evidence, kept apart from the factual evidence.
+    pub authorization_evidence_id: Uuid,
+}
+
+impl BiTemporalRevisionInput {
+    /// Admits `validity` against the predicate `time_mode`.
+    pub fn admit(self, time_mode: RelationTimeMode) -> Result<Self, ErrorCode> {
+        Ok(Self {
+            validity: self.validity.admit(time_mode)?,
+            ..self
+        })
+    }
+}
+
+/// As-of read on both time axes (ADR-0145 D5, G-M28-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsOfQuery {
+    /// Valid-time instant.
+    pub valid_at: Timestamp,
+    /// Known-time instant.
+    pub known_at: Timestamp,
+    /// When set, restrict to this assertion context.
+    pub context_id: Option<AssertionContextId>,
+}
+
+/// Disposition of one assertion conflict (0372 `resolution_status`).
+pub type ConflictDisposition = AssertionConflictStatus;
+
+/// One append-only `private.assertion_conflict_events` row (ADR-0145 D7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssertionConflictEvent {
+    /// Event id.
+    pub conflict_event_id: Uuid,
+    /// Pair wire label stored on the event.
+    pub relation_pair: RelationPair,
+    /// Relation the blocked write named.
+    pub relation_id: RelationId,
+    /// Attempted revision.
+    pub revision: i64,
+    /// Structural block or semantic open conflict.
+    pub conflict_kind: AssertionConflictKind,
+    /// Current disposition.
+    pub resolution_status: ConflictDisposition,
+    /// Constraint or other detail code.
+    pub detail_code: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +620,71 @@ mod tests {
         let model = ModelRef::new("vendor/m-2.5", "2026-10").unwrap();
         assert_eq!(ModelRef::parse(&model.to_wire()), Some(model));
         assert_eq!(ModelRef::new("m@x", "1"), Err(ErrorCode::InvalidInput));
+    }
+
+    #[test]
+    fn assertion_context_requires_scope_shape() {
+        let id = AssertionContextId(Uuid::now_v7());
+        let scope = Uuid::now_v7();
+        assert!(AssertionContext::new(id, AssertionContextKind::TenantGlobal, None).is_ok());
+        assert_eq!(
+            AssertionContext::new(id, AssertionContextKind::TenantGlobal, Some(scope)),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert!(AssertionContext::new(id, AssertionContextKind::Workspace, Some(scope)).is_ok());
+        assert_eq!(
+            AssertionContext::new(id, AssertionContextKind::Workspace, None),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert!(AssertionContext::new(id, AssertionContextKind::Project, Some(scope)).is_ok());
+        assert_eq!(
+            AssertionContext::new(id, AssertionContextKind::Project, None),
+            Err(ErrorCode::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn bitemporal_validity_distinguishes_unknown_from_empty_retraction() {
+        let retracted = BiTemporalValidity::retracted();
+        assert!(retracted.is_retracted());
+        assert_ne!(retracted, BiTemporalValidity::Unknown);
+        assert!(!BiTemporalValidity::Unknown.is_retracted());
+        assert_eq!(
+            BiTemporalValidity::Unknown.admit(RelationTimeMode::Temporal),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            BiTemporalValidity::Unknown.admit(RelationTimeMode::Atemporal),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            BiTemporalValidity::Unknown.admit(RelationTimeMode::UnknownAllowed),
+            Ok(BiTemporalValidity::Unknown)
+        );
+        assert_eq!(
+            retracted.clone().admit(RelationTimeMode::Temporal),
+            Ok(retracted)
+        );
+    }
+
+    #[test]
+    fn predicate_dictionary_mirror_matches_0372_time_mode_rules() {
+        for kind in RelationKind::ALL {
+            assert_eq!(kind.time_mode(), RelationTimeMode::Temporal, "{kind:?}");
+            assert_eq!(
+                kind.single_valued(),
+                kind == RelationKind::OwnedBy,
+                "{kind:?}"
+            );
+            assert!(
+                !kind.single_valued() || kind.time_mode() == RelationTimeMode::Temporal,
+                "{kind:?}"
+            );
+            assert_eq!(
+                BiTemporalValidity::Unknown.admit(kind.time_mode()),
+                Err(ErrorCode::InvalidInput),
+                "{kind:?}"
+            );
+        }
     }
 }

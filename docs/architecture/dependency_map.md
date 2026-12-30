@@ -484,12 +484,25 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::relation_repo`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
+- reads `private.evidence_objects`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
+- reads `private.relation_predicates`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
+- writes `private.assertion_conflict_events`
+- writes `private.assertion_contexts`
+- writes `private.project_subject_relation_evidence`
 - writes `private.project_subject_relations`
+- writes `private.project_task_relation_evidence`
 - writes `private.project_task_relations`
+- writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -2626,12 +2639,25 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::relation_repo`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
+- reads `private.evidence_objects`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
+- reads `private.relation_predicates`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
+- writes `private.assertion_conflict_events`
+- writes `private.assertion_contexts`
+- writes `private.project_subject_relation_evidence`
 - writes `private.project_subject_relations`
+- writes `private.project_task_relation_evidence`
 - writes `private.project_task_relations`
+- writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -3801,12 +3827,25 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::relation_repo`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
+- reads `private.evidence_objects`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
+- reads `private.relation_predicates`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
+- writes `private.assertion_conflict_events`
+- writes `private.assertion_contexts`
+- writes `private.project_subject_relation_evidence`
 - writes `private.project_subject_relations`
+- writes `private.project_task_relation_evidence`
 - writes `private.project_task_relations`
+- writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -5301,12 +5340,25 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::relation_repo`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
+- reads `private.evidence_objects`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
+- reads `private.relation_predicates`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
+- writes `private.assertion_conflict_events`
+- writes `private.assertion_contexts`
+- writes `private.project_subject_relation_evidence`
 - writes `private.project_subject_relations`
+- writes `private.project_task_relation_evidence`
 - writes `private.project_task_relations`
+- writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -6355,12 +6407,25 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::relation_repo`
+- reads `private.assertion_conflict_events`
+- reads `private.assertion_contexts`
+- reads `private.evidence_objects`
+- reads `private.project_subject_relation_evidence`
 - reads `private.project_subject_relations`
+- reads `private.project_task_relation_evidence`
 - reads `private.project_task_relations`
+- reads `private.relation_predicates`
+- reads `private.subject_relation_evidence`
 - reads `private.subject_relations`
+- writes `private.assertion_conflict_events`
+- writes `private.assertion_contexts`
+- writes `private.project_subject_relation_evidence`
 - writes `private.project_subject_relations`
+- writes `private.project_task_relation_evidence`
 - writes `private.project_task_relations`
+- writes `private.subject_relation_evidence`
 - writes `private.subject_relations`
+- executes `private.visibility_allowed`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::remember`
@@ -8192,6 +8257,7 @@ written by:
 - (no process): `adapters::tests::reasoning_route_health_admission`
 - (no process): `adapters::tests::reasoning_route_shadow_bootstrap`
 - (no process): `adapters::tests::recall_envelope_g23`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -10284,6 +10350,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
@@ -12384,23 +12451,43 @@ executed by:
 ### `private.assertion_conflict_events`
 read by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 executed by:
 
 ### `private.assertion_contexts`
 read by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 executed by:
 
@@ -13305,6 +13392,7 @@ read by:
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
@@ -13325,6 +13413,7 @@ read by:
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::read_gate`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
@@ -13343,6 +13432,7 @@ read by:
 - process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::rebuild`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
@@ -13359,6 +13449,7 @@ read by:
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::read_gate`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::relation_repo`
 - process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
@@ -13375,6 +13466,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::projection_worker`
 - process(humaux-retrieval-worker): `adapters::read_gate`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
@@ -14813,10 +14905,20 @@ executed by:
 ### `private.project_subject_relation_evidence`
 read by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- process(cargo-xtask): `adapters::relation_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 executed by:
 
@@ -14870,11 +14972,21 @@ executed by:
 ### `private.project_task_relation_evidence`
 read by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 executed by:
 
@@ -15068,8 +15180,13 @@ executed by:
 read by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
@@ -15325,15 +15442,26 @@ executed by:
 ### `private.subject_relation_evidence`
 read by:
 - (no process): `adapters::tests::relation_bitemporal_ddl`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- process(cargo-xtask): `adapters::relation_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 executed by:
 
 ### `private.subject_relations`
 read by:
+- (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -15511,9 +15639,14 @@ written by:
 executed by:
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::subject_registry_rls`
+- process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
+- process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::relation_repo`
 
 ### `projection.activate_empty_family`
 read by:
@@ -18167,6 +18300,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -18350,6 +18484,7 @@ modules naming it:
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -19443,6 +19578,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
@@ -19970,6 +20106,7 @@ modules naming it:
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
+- `adapters::tests::relation_bitemporal_ddl`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieval_query_sources`
