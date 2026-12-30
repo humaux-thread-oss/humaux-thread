@@ -5411,6 +5411,7 @@ processes:
 modules:
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_policy_lifecycle_0132`
+- `adapters::tests::graph_analysis`
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::project_continuity_read_0137`
 - `adapters::tests::support::continuity_0137_fixture`

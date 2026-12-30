@@ -1,5 +1,5 @@
 //! `adapters::tests::graph_analysis` — M28-C2b checks deterministic petgraph analysis, capacity refusal, advisory-lock contention, watermark invalidation, hidden-member serve-time suppression, and tenant/scope isolation.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots] w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints], PostgreSQL(role_consolidation_worker) r=[private.graph_snapshots, private.memory_records, private.memory_subjects, projection.stream_checkpoints], PostgreSQL(role_gateway) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::graph_analysis, adapters::graph_snapshot_repo, domain::lifecycle_types]
+//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots] w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints], PostgreSQL(role_consolidation_worker) r=[private.graph_snapshots, private.memory_records, private.memory_subjects, projection.stream_checkpoints], PostgreSQL(role_gateway) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects]]; env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::graph_analysis, adapters::graph_snapshot_repo, domain::lifecycle_types]
 //! Called-by: [cargo-test]
 //! Invariants: [the fixture refuses the shared humaux_thread_dev database; same input and fixed seed reproduce manifest and summary digests; INCOMPLETE never becomes READY; a hidden member leaks no name or field]
 //! Spec: ADR-0147; Baseline §6.2.2; §78.2
@@ -42,7 +42,12 @@ fn dsn() -> Option<String> {
 }
 
 fn connect() -> Option<Client> {
-    let dsn = dsn()?;
+    let Some(dsn) = dsn() else {
+        if std::env::var("HUMAUX_REQUIRE_DB").as_deref() == Ok("1") {
+            panic!("HUMAUX_REQUIRE_DB=1 requires isolated HUMAUX_TEST_PG_DSN");
+        }
+        return None;
+    };
     // dep: PostgreSQL(owner) — the disposable database named by HUMAUX_TEST_PG_DSN.
     Some(Client::connect(&dsn, NoTls).expect("connect disposable database"))
 }
@@ -558,4 +563,60 @@ fn m28_c2b_tenant_and_scope_isolation() {
         txn.commit().await.expect("commit foreign");
         let _ = world.other_user;
     });
+}
+
+#[test]
+fn m28_c2b_merged_and_mention_subjects_stay_out_of_export() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let merged: Uuid = admin
+        .query_one(
+            "INSERT INTO private.subjects(tenant_id,kind,display_name) \
+             VALUES ($1,'PERSON','Merged Away') RETURNING subject_id",
+            &[&world.tenant],
+        )
+        .expect("merged subject")
+        .get(0);
+    admin
+        .execute(
+            "UPDATE private.subjects SET merged_into = $1 WHERE subject_id = $2",
+            &[&world.subject, &merged],
+        )
+        .expect("merge subject");
+    let mentioned: Uuid = admin
+        .query_one(
+            "INSERT INTO private.subjects(tenant_id,kind,display_name) \
+             VALUES ($1,'PERSON','Mention Only') RETURNING subject_id",
+            &[&world.tenant],
+        )
+        .expect("mention subject")
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO private.memory_subjects(tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) \
+             VALUES ($1,$2,$3,'ABOUT','DECLARED',10000), ($1,$2,$4,'MENTIONS','DECLARED',10000)",
+            &[&world.tenant, &world.memory_a, &merged, &mentioned],
+        )
+        .expect("non-export links");
+    let snapshot_id = runtime().block_on(async {
+        build_ready(world.tenant, GraphSnapshotScopeKind::User, world.user, 3)
+            .await
+            .0
+    });
+    let members = member_ids(&mut admin, snapshot_id);
+    assert!(members.contains(&world.subject));
+    assert!(!members.contains(&merged));
+    assert!(!members.contains(&mentioned));
+    let counts = admin
+        .query_one(
+            "SELECT node_count, edge_count FROM private.graph_snapshots WHERE snapshot_id = $1",
+            &[&snapshot_id],
+        )
+        .expect("counts");
+    let node_count: i32 = counts.get(0);
+    let edge_count: i32 = counts.get(1);
+    assert_eq!(node_count, 3);
+    assert_eq!(edge_count, 2);
 }

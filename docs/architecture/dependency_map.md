@@ -1014,6 +1014,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_task_runs`
 - reads `private.graph_communities`
 - reads `private.graph_community_members`
+- reads `private.graph_snapshot_live_memory_subjects`
 - reads `private.graph_snapshots`
 - reads `private.identity_note_materializations`
 - reads `private.lower`
@@ -1197,6 +1198,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.evidence_closure_fingerprint_pending`
 - executes `private.evidence_closure_pg_census`
 - executes `private.evidence_purge_root`
+- executes `private.graph_snapshot_live_memory_subjects`
 - executes `private.guard_erased_evidence_anchor`
 - executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
@@ -4490,6 +4492,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_task_runs`
 - reads `private.graph_communities`
 - reads `private.graph_community_members`
+- reads `private.graph_snapshot_live_memory_subjects`
 - reads `private.graph_snapshots`
 - reads `private.identity_note_materializations`
 - reads `private.lower`
@@ -4673,6 +4676,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.evidence_closure_fingerprint_pending`
 - executes `private.evidence_closure_pg_census`
 - executes `private.evidence_purge_root`
+- executes `private.graph_snapshot_live_memory_subjects`
 - executes `private.guard_erased_evidence_anchor`
 - executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
@@ -13648,6 +13652,18 @@ written by:
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:
+
+### `private.graph_snapshot_live_memory_subjects`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+- (no process): `adapters::graph_snapshot_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.graph_snapshots`
 read by:

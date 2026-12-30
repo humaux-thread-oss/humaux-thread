@@ -15096,6 +15096,28 @@ written by:
 
 executed by:
 
+### `private.graph_snapshot_live_memory_subjects`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0374_graph_snapshot_live_subjects
+
+grants (runtime roles):
+- role_consolidation_worker: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+- (no process): `adapters::graph_snapshot_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `private.graph_snapshots`
 - kind: table
 - owner: role_migration_owner

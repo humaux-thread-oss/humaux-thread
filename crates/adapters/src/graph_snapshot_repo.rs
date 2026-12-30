@@ -1,7 +1,7 @@
 //! `adapters::graph_snapshot_repo` — ADR-0147 authorized snapshot export, persist, invalidate, and serve-time M08 recheck.
-//! Depends-on: crates=[hex, humaux-domain, sha2, sqlx]; services=[PostgreSQL(any) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints] w=[private.graph_communities, private.graph_community_members, private.graph_snapshots]]; env=[]; modules=[adapters::graph_analysis, adapters::read_materialize, domain::error, domain::lifecycle_types]
+//! Depends-on: crates=[hex, humaux-domain, sha2, sqlx]; services=[PostgreSQL(any) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints] w=[private.graph_communities, private.graph_community_members, private.graph_snapshots] x=[private.graph_snapshot_live_memory_subjects]]; env=[]; modules=[adapters::graph_analysis, adapters::read_materialize, domain::error, domain::lifecycle_types]
 //! Called-by: [tests]
-//! Invariants: [export reads only M08-admitted live memories; READY requires completeness other than INCOMPLETE; serve-time rechecks every member regardless of nullable acl_epoch; a hidden member leaks no name or released field and suppresses the community summary]
+//! Invariants: [export reads only M08-admitted live memories and live ABOUT subjects; READY requires completeness other than INCOMPLETE; serve-time rechecks every member regardless of nullable acl_epoch; a hidden member leaks no name or released field and suppresses the community summary]
 //! Spec: ADR-0147
 
 use humaux_domain::{
@@ -205,8 +205,8 @@ pub async fn export_authorized_inputs(
     }
     if !admitted.is_empty() {
         let links = sqlx::query(
-            "SELECT memory_id, subject_id FROM private.memory_subjects \
-             WHERE tenant_id = $1 AND memory_id = ANY($2)",
+            "SELECT memory_id, subject_id \
+             FROM private.graph_snapshot_live_memory_subjects($1, $2)",
         )
         .bind(tenant_id)
         .bind(&admitted)
@@ -570,7 +570,8 @@ async fn subject_live(
         return Ok(None);
     }
     let linked: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT memory_id FROM private.memory_subjects WHERE tenant_id = $1 AND subject_id = $2",
+        "SELECT memory_id FROM private.memory_subjects \
+         WHERE tenant_id = $1 AND subject_id = $2 AND relation = 'ABOUT'",
     )
     .bind(tenant_id)
     .bind(subject_id)
