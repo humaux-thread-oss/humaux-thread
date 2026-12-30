@@ -1,17 +1,20 @@
-//! `adapters::tests::graph_analysis` — M28-C2b checks deterministic petgraph analysis, capacity refusal, advisory-lock contention, watermark invalidation, hidden-member serve-time suppression, and tenant/scope isolation.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots] w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints], PostgreSQL(role_consolidation_worker) r=[private.graph_snapshots, private.memory_records, private.memory_subjects, projection.stream_checkpoints], PostgreSQL(role_gateway) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects]]; env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::graph_analysis, adapters::graph_snapshot_repo, domain::lifecycle_types]
+//! `adapters::tests::graph_analysis` — M28-C2b/C2c checks deterministic petgraph analysis, capacity refusal, advisory-lock contention, watermark invalidation, hidden-member serve-time suppression, tenant/scope isolation, PostgreSQL pressure yield, and C-M28-6 rollup snapshot pins.
+//! Depends-on: crates=[humaux-adapters, humaux-domain, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots] w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.evidence_objects, private.graph_snapshots, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints], PostgreSQL(role_consolidation_worker) r=[private.graph_snapshots, private.memory_records, private.memory_subjects, projection.stream_checkpoints], PostgreSQL(role_gateway) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_evidence, private.memory_records, private.memory_subjects, private.subjects]]; env=[HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[adapters::graph_analysis, adapters::graph_snapshot_repo, domain::error, domain::lifecycle_types]
 //! Called-by: [cargo-test]
-//! Invariants: [the fixture refuses the shared humaux_thread_dev database; same input and fixed seed reproduce manifest and summary digests; INCOMPLETE never becomes READY; a hidden member leaks no name or field]
+//! Invariants: [the fixture refuses the shared humaux_thread_dev database; same input and fixed seed reproduce manifest and summary digests; INCOMPLETE never becomes READY; a hidden member leaks no name or field; pressure yield writes no snapshot; a rollup pin rejects BUILDING, STALE, INCOMPLETE, cross-tenant, wrong-scope, and obsolete-watermark snapshots]
 //! Spec: ADR-0147; Baseline §6.2.2; §78.2
 
 use humaux_adapters::graph_analysis::{
     GraphAnalysisBudget, GraphEdge, GraphNode, analyze_authorized_graph,
 };
 use humaux_adapters::graph_snapshot_repo::{
-    GraphSnapshotJobOutcome, build_graph_snapshot, invalidate_stale_snapshots,
-    run_bounded_graph_snapshot_job, serve_ready_snapshot, try_graph_snapshot_slot,
+    GraphSnapshotJobOutcome, GraphSnapshotPressureBudget, build_graph_snapshot,
+    invalidate_stale_snapshots, rollup_manifest_hash_with_snapshot_pin,
+    run_bounded_graph_snapshot_job, run_bounded_graph_snapshot_job_with_pressure,
+    serve_ready_snapshot, try_graph_snapshot_slot, validate_rollup_snapshot_pin_in_txn,
 };
 use humaux_domain::GraphSnapshotScopeKind;
+use humaux_domain::error::ErrorCode;
 use postgres::{Client, NoTls};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -663,4 +666,285 @@ fn m28_c2b_merged_and_mention_subjects_stay_out_of_export() {
     let edge_count: i32 = counts.get(1);
     assert_eq!(node_count, 3);
     assert_eq!(edge_count, 2);
+}
+
+fn snapshot_count(admin: &mut Client, tenant: Uuid) -> i64 {
+    admin
+        .query_one(
+            "SELECT count(*) FROM private.graph_snapshots WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .expect("snapshot count")
+        .get(0)
+}
+
+fn insert_snapshot_row(
+    admin: &mut Client,
+    tenant: Uuid,
+    scope_id: Uuid,
+    completeness: &str,
+    state: &str,
+    watermark: i64,
+) -> Uuid {
+    let snapshot_id: Uuid = admin
+        .query_one(
+            "INSERT INTO private.graph_snapshots(\
+                tenant_id,scope_kind,scope_id,input_watermark,valid_at,known_at,\
+                algorithm,algorithm_version,fixed_seed,node_count,edge_count,completeness,state,\
+                manifest_sha256\
+             ) VALUES ($1,'USER',$2,$3,now(),now(),'petgraph_wcc_v1','1',1,0,0,$4,'BUILDING',$5) \
+             RETURNING snapshot_id",
+            &[
+                &tenant,
+                &scope_id,
+                &watermark,
+                &completeness,
+                &"ab".repeat(32),
+            ],
+        )
+        .expect("insert snapshot")
+        .get(0);
+    if state == "STALE" {
+        admin
+            .execute(
+                "UPDATE private.graph_snapshots \
+                 SET state = 'STALE', invalidated_reason = 'FIXTURE' \
+                 WHERE snapshot_id = $1",
+                &[&snapshot_id],
+            )
+            .expect("mark stale");
+    } else {
+        assert_eq!(state, "BUILDING");
+    }
+    snapshot_id
+}
+
+#[test]
+fn m28_c2c_pressure_yield_writes_no_snapshot() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let before = snapshot_count(&mut admin, world.tenant);
+    runtime().block_on(async {
+        let pool = pool().await;
+        // dep: PostgreSQL(owner) — begin the pressure-yield snapshot transaction.
+        let mut txn = pool.begin().await.expect("txn");
+        as_role(&mut txn, "role_consolidation_worker", world.tenant).await;
+        let invalid = run_bounded_graph_snapshot_job_with_pressure(
+            &mut txn,
+            world.tenant,
+            GraphSnapshotScopeKind::User,
+            world.user,
+            GraphAnalysisBudget::default(),
+            GraphSnapshotPressureBudget {
+                max_active_backends: 0,
+            },
+            1,
+        )
+        .await;
+        assert_eq!(invalid, Err(ErrorCode::InvalidInput));
+        let outcome = run_bounded_graph_snapshot_job_with_pressure(
+            &mut txn,
+            world.tenant,
+            GraphSnapshotScopeKind::User,
+            world.user,
+            GraphAnalysisBudget::default(),
+            GraphSnapshotPressureBudget {
+                max_active_backends: 1,
+            },
+            1,
+        )
+        .await
+        .expect("pressure job");
+        match outcome {
+            GraphSnapshotJobOutcome::YieldedBackpressure {
+                active_backends,
+                limit,
+            } => {
+                assert!(active_backends >= 1);
+                assert_eq!(limit, 1);
+            }
+            other => panic!("expected pressure yield, got {other:?}"),
+        }
+        txn.commit().await.expect("commit");
+    });
+    assert_eq!(snapshot_count(&mut admin, world.tenant), before);
+}
+
+#[test]
+fn m28_c2c_ready_pin_binds_rollup_manifest_hash() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let (snapshot_id, manifest_sha256) = runtime().block_on(async {
+        build_ready(world.tenant, GraphSnapshotScopeKind::User, world.user, 11).await
+    });
+    let pin = runtime().block_on(async {
+        let pool = pool().await;
+        // dep: PostgreSQL(owner) — validate the READY rollup pin under the consolidation-worker role.
+        let mut txn = pool.begin().await.expect("pin");
+        as_role(&mut txn, "role_consolidation_worker", world.tenant).await;
+        let pin = validate_rollup_snapshot_pin_in_txn(
+            &mut txn,
+            world.tenant,
+            GraphSnapshotScopeKind::User,
+            world.user,
+            snapshot_id,
+        )
+        .await
+        .expect("ready pin");
+        txn.commit().await.expect("commit pin");
+        pin
+    });
+    assert_eq!(pin.snapshot_id, snapshot_id);
+    assert_eq!(pin.manifest_sha256, manifest_sha256);
+    assert_eq!(pin.scope_kind, GraphSnapshotScopeKind::User);
+    assert_eq!(pin.scope_id, world.user);
+    let base = [3u8; 32];
+    let first = rollup_manifest_hash_with_snapshot_pin(&base, &pin);
+    let second = rollup_manifest_hash_with_snapshot_pin(&base, &pin);
+    assert_eq!(first, second);
+    let mut other_snapshot = pin.clone();
+    other_snapshot.snapshot_id = Uuid::now_v7();
+    assert_ne!(
+        first,
+        rollup_manifest_hash_with_snapshot_pin(&base, &other_snapshot)
+    );
+    let mut other_watermark = pin.clone();
+    other_watermark.input_watermark = pin.input_watermark + 1;
+    assert_ne!(
+        first,
+        rollup_manifest_hash_with_snapshot_pin(&base, &other_watermark)
+    );
+}
+
+fn seed_pin_negatives(admin: &mut Client, world: &World) -> (Uuid, [Uuid; 3]) {
+    let ready_id = runtime().block_on(async {
+        build_ready(world.tenant, GraphSnapshotScopeKind::User, world.user, 5)
+            .await
+            .0
+    });
+    let building_id =
+        insert_snapshot_row(admin, world.tenant, world.user, "COMPLETE", "BUILDING", 0);
+    let stale_id = insert_snapshot_row(admin, world.tenant, world.user, "COMPLETE", "STALE", 0);
+    let incomplete_id =
+        insert_snapshot_row(admin, world.tenant, world.user, "INCOMPLETE", "BUILDING", 0);
+    admin
+        .execute(
+            "UPDATE private.graph_snapshots \
+             SET state = 'STALE', invalidated_reason = 'CAPACITY_REFUSED' \
+             WHERE snapshot_id = $1",
+            &[&incomplete_id],
+        )
+        .expect("mark incomplete stale");
+    (ready_id, [building_id, stale_id, incomplete_id])
+}
+
+async fn assert_pin_conflict(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    scope_kind: GraphSnapshotScopeKind,
+    scope_id: Uuid,
+    snapshot_id: Uuid,
+) {
+    let err = validate_rollup_snapshot_pin_in_txn(txn, tenant, scope_kind, scope_id, snapshot_id)
+        .await
+        .expect_err("pin rejected");
+    assert_eq!(err, ErrorCode::Conflict);
+}
+
+fn reject_non_ready_wrong_scope_and_cross_tenant(
+    world: &World,
+    ready_id: Uuid,
+    rejected: [Uuid; 3],
+) {
+    runtime().block_on(async {
+        let pool = pool().await;
+        // dep: PostgreSQL(owner) — fail-closed pin checks under the consolidation-worker role.
+        let mut txn = pool.begin().await.expect("negatives");
+        as_role(&mut txn, "role_consolidation_worker", world.tenant).await;
+        for snapshot_id in rejected {
+            assert_pin_conflict(
+                &mut txn,
+                world.tenant,
+                GraphSnapshotScopeKind::User,
+                world.user,
+                snapshot_id,
+            )
+            .await;
+        }
+        assert_pin_conflict(
+            &mut txn,
+            world.tenant,
+            GraphSnapshotScopeKind::Workspace,
+            world.workspace,
+            ready_id,
+        )
+        .await;
+        txn.commit().await.expect("commit negatives");
+
+        // dep: PostgreSQL(owner) — cross-tenant pin lookup must fail closed.
+        let mut foreign = pool.begin().await.expect("foreign pin");
+        as_role(&mut foreign, "role_consolidation_worker", world.other).await;
+        let cross = validate_rollup_snapshot_pin_in_txn(
+            &mut foreign,
+            world.other,
+            GraphSnapshotScopeKind::User,
+            world.user,
+            ready_id,
+        )
+        .await
+        .expect_err("cross tenant");
+        assert_eq!(cross, ErrorCode::NotFound);
+        foreign.commit().await.expect("commit foreign pin");
+    });
+}
+
+fn reject_obsolete_watermark(admin: &mut Client, world: &World, ready_id: Uuid) {
+    admin
+        .execute(
+            "INSERT INTO projection.stream_checkpoints(\
+                tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,issued_highwater\
+             ) VALUES ($1,'USER',$2,'memory','dense','1',9)",
+            &[&world.tenant, &world.user],
+        )
+        .expect("checkpoint");
+    let cleanup = CheckpointCleanup::arm(world.tenant);
+    runtime().block_on(async {
+        let pool = pool().await;
+        // dep: PostgreSQL(owner) — obsolete watermark must reject the previously READY pin.
+        let mut txn = pool.begin().await.expect("stale watermark");
+        as_role(&mut txn, "role_consolidation_worker", world.tenant).await;
+        assert_pin_conflict(
+            &mut txn,
+            world.tenant,
+            GraphSnapshotScopeKind::User,
+            world.user,
+            ready_id,
+        )
+        .await;
+        txn.commit().await.expect("commit stale watermark");
+    });
+    cleanup.delete_now(admin);
+    let left: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM projection.stream_checkpoints WHERE tenant_id = $1",
+            &[&world.tenant],
+        )
+        .expect("checkpoint count")
+        .get(0);
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn m28_c2c_rollup_pin_fail_closed_negatives() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let world = seed(&mut admin);
+    let (ready_id, rejected) = seed_pin_negatives(&mut admin, &world);
+    reject_non_ready_wrong_scope_and_cross_tenant(&world, ready_id, rejected);
+    reject_obsolete_watermark(&mut admin, &world, ready_id);
 }

@@ -1,7 +1,7 @@
-//! `adapters::graph_snapshot_repo` — ADR-0147 authorized snapshot export, persist, invalidate, and serve-time M08 recheck.
-//! Depends-on: crates=[hex, humaux-domain, sha2, sqlx]; services=[PostgreSQL(any) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints] w=[private.graph_communities, private.graph_community_members, private.graph_snapshots] x=[private.graph_snapshot_live_memory_subjects]]; env=[]; modules=[adapters::graph_analysis, adapters::read_materialize, domain::error, domain::lifecycle_types]
-//! Called-by: [tests]
-//! Invariants: [export reads only M08-admitted live memories and live ABOUT subjects; READY requires completeness other than INCOMPLETE; serve-time rechecks every member regardless of nullable acl_epoch; a hidden member leaks no name or released field and suppresses the community summary]
+//! `adapters::graph_snapshot_repo` — ADR-0147 authorized snapshot export, persist, invalidate, serve-time M08 recheck, PostgreSQL pressure yield, and C-M28-6 rollup snapshot pin.
+//! Depends-on: crates=[hex, humaux-domain, sha2, sqlx]; services=[PostgreSQL(any) r=[private.graph_communities, private.graph_community_members, private.graph_snapshots, private.memory_records, private.memory_subjects, private.subjects, projection.stream_checkpoints] w=[private.graph_communities, private.graph_community_members, private.graph_snapshots] x=[private.graph_snapshot_live_memory_subjects]]; env=[]; modules=[adapters::graph_analysis, adapters::postgres, adapters::read_materialize, domain::error, domain::lifecycle_types]
+//! Called-by: [consolidation-worker::graph_job, tests]
+//! Invariants: [export reads only M08-admitted live memories and live ABOUT subjects; READY requires completeness other than INCOMPLETE; serve-time rechecks every member regardless of nullable acl_epoch; a hidden member leaks no name or released field and suppresses the community summary; pressure yield writes no snapshot and claims no completeness; a rollup pin accepts only a READY snapshot whose completeness is not INCOMPLETE and whose watermark matches the current M09 frontier]
 //! Spec: ADR-0147
 
 use humaux_domain::{
@@ -15,6 +15,7 @@ use crate::graph_analysis::{
     AnalysisCompleteness, GraphAnalysisBudget, GraphEdge, GraphNode, analyze_authorized_graph,
     check_capacity,
 };
+use crate::postgres::ConsolidationDbPool;
 use crate::read_materialize::{
     GraphSnapshotAuthorization, Lifecycle, final_memory_ids_about_in_txn,
     graph_snapshot_authorization,
@@ -25,6 +26,8 @@ type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 const ALGORITHM: &str = "petgraph_wcc_v1";
 const ALGORITHM_VERSION: &str = "1";
 const GRAPH_SLOT_LOCK: i64 = 814_728_011;
+const DEFAULT_MAX_ACTIVE_BACKENDS: i64 = 16;
+const ROLLUP_PIN_DOMAIN: &[u8] = b"humaux.adr0147.cm28-6.rollup-pin.v1";
 
 /// Why a snapshot job stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +46,46 @@ pub enum GraphSnapshotJobOutcome {
         /// Deterministic manifest digest.
         manifest_sha256: String,
     },
+    /// PostgreSQL active-backend pressure reached the configured bound.
+    /// The job wrote no snapshot and claims no completeness.
+    YieldedBackpressure {
+        /// Active backends observed on the current database.
+        active_backends: i64,
+        /// Configured active-backend bound.
+        limit: i64,
+    },
+}
+
+/// Caller-configured PostgreSQL active-backend pressure bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSnapshotPressureBudget {
+    /// Maximum active backends allowed before the job yields.
+    pub max_active_backends: i64,
+}
+
+impl Default for GraphSnapshotPressureBudget {
+    fn default() -> Self {
+        Self {
+            max_active_backends: DEFAULT_MAX_ACTIVE_BACKENDS,
+        }
+    }
+}
+
+/// C-M28-6 pin that binds an authorized READY graph snapshot into an M15 rollup manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphSnapshotRollupPin {
+    /// Tenant that owns the snapshot.
+    pub tenant_id: Uuid,
+    /// READY snapshot id.
+    pub snapshot_id: Uuid,
+    /// USER or WORKSPACE scope kind.
+    pub scope_kind: GraphSnapshotScopeKind,
+    /// Scope id matching the snapshot row.
+    pub scope_id: Uuid,
+    /// Snapshot input watermark at pin time.
+    pub input_watermark: i64,
+    /// Snapshot manifest digest.
+    pub manifest_sha256: String,
 }
 
 /// One served community after the M08 recheck.
@@ -377,6 +420,29 @@ pub async fn try_graph_snapshot_slot(
         .map_err(db_error)
 }
 
+/// Count active backends on the current database.
+pub async fn count_active_backends(
+    txn: &mut Txn<'_>,
+) -> Result<i64, humaux_domain::error::ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() \
+           AND (state = 'active' OR (state IS NULL AND pid = pg_backend_pid()))",
+    )
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)
+}
+
+fn validate_pressure_budget(
+    budget: GraphSnapshotPressureBudget,
+) -> Result<(), humaux_domain::error::ErrorCode> {
+    if budget.max_active_backends <= 0 {
+        return Err(humaux_domain::error::ErrorCode::InvalidInput);
+    }
+    Ok(())
+}
+
 /// Single-concurrency runner: yield when the graph-analysis advisory lock is held.
 pub async fn run_bounded_graph_snapshot_job(
     txn: &mut Txn<'_>,
@@ -390,6 +456,227 @@ pub async fn run_bounded_graph_snapshot_job(
         return Ok(GraphSnapshotJobOutcome::SkippedBusy);
     }
     build_graph_snapshot(txn, tenant_id, scope_kind, scope_id, budget, fixed_seed).await
+}
+
+/// Single-concurrency runner that yields before export when PostgreSQL active-backend
+/// pressure reaches the configured bound.
+pub async fn run_bounded_graph_snapshot_job_with_pressure(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    scope_kind: GraphSnapshotScopeKind,
+    scope_id: Uuid,
+    budget: GraphAnalysisBudget,
+    pressure: GraphSnapshotPressureBudget,
+    fixed_seed: i64,
+) -> Result<GraphSnapshotJobOutcome, humaux_domain::error::ErrorCode> {
+    validate_pressure_budget(pressure)?;
+    if !try_graph_snapshot_slot(txn).await? {
+        return Ok(GraphSnapshotJobOutcome::SkippedBusy);
+    }
+    let active_backends = count_active_backends(txn).await?;
+    if active_backends >= pressure.max_active_backends {
+        return Ok(GraphSnapshotJobOutcome::YieldedBackpressure {
+            active_backends,
+            limit: pressure.max_active_backends,
+        });
+    }
+    build_graph_snapshot(txn, tenant_id, scope_kind, scope_id, budget, fixed_seed).await
+}
+
+/// Domain-separated SHA-256 over the base rollup manifest hash and a validated snapshot pin.
+pub fn rollup_manifest_hash_with_snapshot_pin(
+    base_manifest_hash: &[u8; 32],
+    pin: &GraphSnapshotRollupPin,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(ROLLUP_PIN_DOMAIN);
+    hasher.update(base_manifest_hash);
+    hasher.update(pin.tenant_id.as_bytes());
+    hasher.update(pin.snapshot_id.as_bytes());
+    hasher.update(pin.scope_kind.as_str().as_bytes());
+    hasher.update(pin.scope_id.as_bytes());
+    hasher.update(pin.input_watermark.to_be_bytes());
+    hasher.update(pin.manifest_sha256.as_bytes());
+    hasher.finalize().into()
+}
+
+/// Fail closed unless `(tenant_id, snapshot_id)` is READY, not INCOMPLETE, scope-matched,
+/// and pinned to the current watermark.
+pub async fn validate_rollup_snapshot_pin_in_txn(
+    txn: &mut Txn<'_>,
+    tenant_id: Uuid,
+    scope_kind: GraphSnapshotScopeKind,
+    scope_id: Uuid,
+    snapshot_id: Uuid,
+) -> Result<GraphSnapshotRollupPin, humaux_domain::error::ErrorCode> {
+    set_tenant_local(txn, tenant_id).await?;
+    let row = sqlx::query(
+        "SELECT scope_kind, scope_id, input_watermark, completeness, state, manifest_sha256 \
+         FROM private.graph_snapshots \
+         WHERE tenant_id = $1 AND snapshot_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(snapshot_id)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    let Some(row) = row else {
+        return Err(humaux_domain::error::ErrorCode::NotFound);
+    };
+    let stored_scope_kind: String = row
+        .try_get("scope_kind")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    let stored_scope_id: Uuid = row
+        .try_get("scope_id")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    let input_watermark: i64 = row
+        .try_get("input_watermark")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    let completeness: String = row
+        .try_get("completeness")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    let state: String = row
+        .try_get("state")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    let manifest_sha256: String = row
+        .try_get("manifest_sha256")
+        .map_err(|_| humaux_domain::error::ErrorCode::Internal)?;
+    if stored_scope_kind != scope_kind.as_str() || stored_scope_id != scope_id {
+        return Err(humaux_domain::error::ErrorCode::Conflict);
+    }
+    if state != GraphSnapshotState::Ready.as_str() {
+        return Err(humaux_domain::error::ErrorCode::Conflict);
+    }
+    if completeness == GraphSnapshotCompleteness::Incomplete.as_str() {
+        return Err(humaux_domain::error::ErrorCode::Conflict);
+    }
+    let watermark = current_watermark(txn, tenant_id).await?;
+    if input_watermark != watermark {
+        return Err(humaux_domain::error::ErrorCode::Conflict);
+    }
+    Ok(GraphSnapshotRollupPin {
+        tenant_id,
+        snapshot_id,
+        scope_kind,
+        scope_id,
+        input_watermark,
+        manifest_sha256,
+    })
+}
+
+async fn begin_consolidation_txn(
+    pool: &ConsolidationDbPool,
+    tenant_id: Uuid,
+) -> Result<Txn<'_>, humaux_domain::error::ErrorCode> {
+    // dep: PostgreSQL(any) — begin the cloud-host snapshot transaction.
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
+    set_tenant_local(&mut txn, tenant_id).await?;
+    Ok(txn)
+}
+
+/// Default analysis bounds as `(max_bytes, max_nodes, max_edges, max_path_depth)`.
+pub fn default_graph_job_budget_fields() -> (u64, usize, usize, usize) {
+    let budget = GraphAnalysisBudget::default();
+    (
+        budget.max_bytes,
+        budget.max_nodes,
+        budget.max_edges,
+        budget.max_path_depth,
+    )
+}
+
+/// Default PostgreSQL active-backend pressure bound.
+pub fn default_graph_pressure_limit() -> i64 {
+    GraphSnapshotPressureBudget::default().max_active_backends
+}
+
+/// Cloud-host snapshot job on [`ConsolidationDbPool`]: pressure yield, then bounded analysis.
+/// Returns `(kind, snapshot_id, manifest_sha256, active_backends, limit)` so the worker
+/// composition root never names adapter DTOs. `kind` is 0 busy, 1 capacity, 2 ready, 3 yield.
+pub async fn run_graph_snapshot_job_on_pool(
+    pool: &ConsolidationDbPool,
+    tenant_id: Uuid,
+    scope: (GraphSnapshotScopeKind, Uuid),
+    budget: (u64, usize, usize, usize),
+    max_active_backends: i64,
+    fixed_seed: i64,
+) -> Result<(u8, Option<Uuid>, Option<String>, i64, i64), humaux_domain::error::ErrorCode> {
+    let (scope_kind, scope_id) = scope;
+    let (max_bytes, max_nodes, max_edges, max_path_depth) = budget;
+    let mut txn = begin_consolidation_txn(pool, tenant_id).await?;
+    let outcome = run_bounded_graph_snapshot_job_with_pressure(
+        &mut txn,
+        tenant_id,
+        scope_kind,
+        scope_id,
+        GraphAnalysisBudget {
+            max_bytes,
+            max_nodes,
+            max_edges,
+            max_path_depth,
+        },
+        GraphSnapshotPressureBudget {
+            max_active_backends,
+        },
+        fixed_seed,
+    )
+    .await;
+    match outcome {
+        Ok(value) => {
+            txn.commit().await.map_err(db_error)?;
+            Ok(match value {
+                GraphSnapshotJobOutcome::SkippedBusy => (0, None, None, 0, 0),
+                GraphSnapshotJobOutcome::CapacityRefused { snapshot_id } => {
+                    (1, Some(snapshot_id), None, 0, 0)
+                }
+                GraphSnapshotJobOutcome::Ready {
+                    snapshot_id,
+                    manifest_sha256,
+                } => (2, Some(snapshot_id), Some(manifest_sha256), 0, 0),
+                GraphSnapshotJobOutcome::YieldedBackpressure {
+                    active_backends,
+                    limit,
+                } => (3, None, None, active_backends, limit),
+            })
+        }
+        Err(code) => {
+            let _ = txn.rollback().await;
+            Err(code)
+        }
+    }
+}
+
+/// Cloud-host C-M28-6 pin lookup on [`ConsolidationDbPool`].
+/// Returns pin fields so the worker composition root never names adapter DTOs.
+pub async fn pin_snapshot_for_rollup_on_pool(
+    pool: &ConsolidationDbPool,
+    tenant_id: Uuid,
+    scope_kind: GraphSnapshotScopeKind,
+    scope_id: Uuid,
+    snapshot_id: Uuid,
+) -> Result<(Uuid, Uuid, GraphSnapshotScopeKind, Uuid, i64, String), humaux_domain::error::ErrorCode>
+{
+    let mut txn = begin_consolidation_txn(pool, tenant_id).await?;
+    let pin =
+        validate_rollup_snapshot_pin_in_txn(&mut txn, tenant_id, scope_kind, scope_id, snapshot_id)
+            .await;
+    match pin {
+        Ok(value) => {
+            txn.commit().await.map_err(db_error)?;
+            Ok((
+                value.tenant_id,
+                value.snapshot_id,
+                value.scope_kind,
+                value.scope_id,
+                value.input_watermark,
+                value.manifest_sha256,
+            ))
+        }
+        Err(code) => {
+            let _ = txn.rollback().await;
+            Err(code)
+        }
+    }
 }
 
 /// Export, analyze, and persist one snapshot under the caller's tenant RLS context.

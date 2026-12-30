@@ -13805,6 +13805,7 @@ read by:
 
 written by:
 - (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:
@@ -22034,6 +22035,7 @@ why: humaux-adapters dependency
 
 modules naming it:
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::graph_job`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
@@ -22057,6 +22059,7 @@ why: humaux-domain dependency
 
 modules naming it:
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::graph_job`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::run_once_e2e`
@@ -22096,6 +22099,7 @@ why: uuid dependency
 
 modules naming it:
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::graph_job`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
@@ -22154,6 +22158,7 @@ why: uuid dependency
 
 modules naming it:
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::graph_job`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
