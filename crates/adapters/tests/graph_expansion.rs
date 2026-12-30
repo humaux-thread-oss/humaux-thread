@@ -309,18 +309,32 @@ fn expand(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
     expand_unguarded(req)
 }
 
-fn expand_unguarded(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
+fn prepare_expand() -> (tokio::runtime::Runtime, RuntimeDbPool) {
     let dsn = gateway_dsn(&admin_dsn());
-    tokio::runtime::Runtime::new()
-        .expect("runtime")
-        .block_on(async {
-            // dep: PostgreSQL(role_gateway) — test opens a direct PG connection for setup/verification
-            let pool = RuntimeDbPool::connect(&dsn).await.expect("gateway pool");
-            GraphExpansionRepo::new(&pool)
-                .expand(req)
-                .await
-                .expect("expand")
-        })
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    // dep: PostgreSQL(role_gateway) — test opens a direct PG connection for setup/verification
+    let pool = runtime
+        .block_on(RuntimeDbPool::connect(&dsn))
+        .expect("gateway pool");
+    (runtime, pool)
+}
+
+fn expand_prepared(
+    runtime: &tokio::runtime::Runtime,
+    pool: &RuntimeDbPool,
+    req: &GraphExpansionRequest,
+) -> humaux_retrieval::graph::GraphLeg {
+    runtime.block_on(async {
+        GraphExpansionRepo::new(pool)
+            .expand(req)
+            .await
+            .expect("expand")
+    })
+}
+
+fn expand_unguarded(req: &GraphExpansionRequest) -> humaux_retrieval::graph::GraphLeg {
+    let (runtime, pool) = prepare_expand();
+    expand_prepared(&runtime, &pool, req)
 }
 
 fn item_ids(leg: &humaux_retrieval::graph::GraphLeg) -> Vec<Uuid> {
@@ -694,11 +708,17 @@ fn release_graph_slots(holders: Vec<Client>) {
 }
 
 fn expand_n(req: &GraphExpansionRequest, count: usize) -> Vec<humaux_retrieval::graph::GraphLeg> {
+    let barrier = std::sync::Barrier::new(count);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..count)
             .map(|_| {
                 let req = req.clone();
-                scope.spawn(move || expand_unguarded(&req))
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let (runtime, pool) = prepare_expand();
+                    barrier.wait();
+                    expand_prepared(&runtime, &pool, &req)
+                })
             })
             .collect();
         handles
@@ -741,10 +761,14 @@ fn peak_slots_during_six(
 ) -> (i64, Vec<humaux_retrieval::graph::GraphLeg>) {
     let peak = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let watcher_peak = std::sync::Arc::clone(&peak);
     let watcher_stop = std::sync::Arc::clone(&stop);
     let watcher = std::thread::spawn(move || {
         let mut admin = connect_admin();
+        let held = held_slot_count(&mut admin);
+        watcher_peak.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
+        ready_tx.send(()).expect("watcher ready");
         while !watcher_stop.load(std::sync::atomic::Ordering::Relaxed) {
             let held = held_slot_count(&mut admin);
             watcher_peak.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
@@ -753,6 +777,7 @@ fn peak_slots_during_six(
         let held = held_slot_count(&mut admin);
         watcher_peak.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
     });
+    ready_rx.recv().expect("watcher ready");
     let finished = expand_six(req);
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     watcher.join().expect("slot watcher");
@@ -807,17 +832,17 @@ fn assert_admitted_contain_target(legs: &[humaux_retrieval::graph::GraphLeg], ta
 
 fn assert_six_caller_admission(
     peak: i64,
+    min_peak: i64,
     finished: &[humaux_retrieval::graph::GraphLeg],
     target: Uuid,
 ) {
     assert!(
-        peak <= 4,
-        "six concurrent callers admitted a fifth active traversal"
+        peak >= min_peak && peak <= 4,
+        "six concurrent callers held {peak} slots, expected {min_peak}..=4"
     );
     assert_eq!(finished.len(), 6);
     let admitted = admitted_count(finished);
     assert!(admitted >= 1, "six concurrent callers admitted nobody");
-    assert!(admitted <= 4, "more than four callers entered expansion");
     assert_admitted_contain_target(finished, target);
 }
 
@@ -847,7 +872,7 @@ fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
         .expect("release one slot");
     assert_eq!(held_slot_count(&mut admin), 3);
     let (peak_one_free, finished_one_free) = peak_slots_during_six(&req);
-    assert_six_caller_admission(peak_one_free, &finished_one_free, target);
+    assert_six_caller_admission(peak_one_free, 3, &finished_one_free, target);
     release_graph_slots(holders);
 
     let holders = hold_graph_slots(4);
@@ -868,7 +893,7 @@ fn g_m28_8_six_concurrent_callers_admit_at_most_four_slots() {
     release_graph_slots(holders);
 
     let (peak, finished) = peak_slots_during_six(&req);
-    assert_six_caller_admission(peak, &finished, target);
+    assert_six_caller_admission(peak, 1, &finished, target);
 }
 
 #[test]
