@@ -127,7 +127,6 @@ fn receipt_json(receipt: &DocumentUploadReceipt, state: &'static str) -> Result<
 /// outside the allowed set is `Forbidden` here — before any session row is read.
 /// v2 keeps `artifact.status` declared-only, so this helper is the launch-prep gate until
 /// the new catalog is wired.
-#[allow(dead_code)] // ADR-0143: v2 artifact.status stays unwired; launch catalog uses this next
 pub(crate) fn narrow_status_scope(
     scope: &AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
@@ -147,7 +146,6 @@ pub(crate) fn narrow_status_scope(
 
 /// Reads one upload session by the receipt `session_id`. The lookup runs only after
 /// [`narrow_status_scope`] has produced a singleton user scope.
-#[allow(dead_code)] // ADR-0143: v2 artifact.status stays unwired; launch catalog uses this next
 pub(crate) async fn status_session(
     upload: &dyn DocumentUploadPort,
     scope: &AuthorizationScope,

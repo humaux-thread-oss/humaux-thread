@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal, private.ingest_tickets] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.tasks, private.artifacts, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.ingest_tickets, private.memory_applicability, private.observations, private.processing_runs, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::batch, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-cache, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[control.entitlement_snapshots, control.memory_get_lease_slots, coord.handoffs, coord.tasks, control.quota_leases, control.quota_windows, control.usage_reservations, ops.usage_journal, private.ingest_tickets, private.run_acceptances] w=[control.entitlement_grants, control.entitlement_snapshots, control.memberships, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.plans, control.plan_versions, control.private_reasoning_domains, control.quota_leases, control.recovered_usage_keys, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.candidate_members, coord.candidates, coord.handoffs, coord.task_plan_revisions, coord.task_runs, coord.tasks, ops.jobs, private.artifacts, private.continuity_projects, private.cross_business_pair_policy, private.document_extractions, private.document_nodes, private.document_receipts, private.document_versions, private.evidence_objects, private.ingest_tickets, private.memory_applicability, private.observations, private.processing_runs, private.run_acceptances, private.subjects, private.upload_sessions] x=[control.oauth_grant_revoke, control.write_entitlement_snapshot, coord.change_task_customer_binding, public.humaux_binding_meter_fault, public.humaux_candidate_meter_fault, public.humaux_test_pin_fault], PostgreSQL(role_batch_issuer), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance) x=[control.reap_quota_leases], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::batch, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::distill_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::quota_repo, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, gateway::tests::task_recall_eval::support, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, protocol::mcp_profile, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -70,8 +70,8 @@ use humaux_projection::stream::StreamKey;
 use humaux_protocol::{
     edge::{TrustedProxyConfig, compute_api_key_hash},
     mcp::{
-        McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments,
-        ToolName, ToolOutput,
+        LaunchToolName, McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation,
+        McpToolArguments, ToolName, ToolOutput,
     },
     mcp_catalog::CanonicalCatalog,
 };
@@ -33907,6 +33907,725 @@ fn native_mcp_artifact_search_returns_only_authorized_published_hits() {
             });
             cleanup_search_tenant(&mut handle, tenant_id);
             cleanup_foreign_search_tenant(&mut handle, foreign_tenant, foreign_user);
+        },
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct LaunchCallPayload {
+    tool: String,
+    arguments: Box<serde_json::value::RawValue>,
+}
+
+async fn dispatch_launch_payload(
+    app: &GatewayMcpApplication,
+    context: &McpHttpContext,
+    payload: LaunchCallPayload,
+) -> Result<ToolOutput, ErrorCode> {
+    let tool = LaunchToolName::parse(&payload.tool).ok_or(ErrorCode::InvalidInput)?;
+    let raw_value: Value =
+        serde_json::from_str(payload.arguments.get()).map_err(|_| ErrorCode::InvalidInput)?;
+    let validated = humaux_protocol::mcp_profile::validate_launch(tool, &raw_value)
+        .map_err(|error| error.code())?;
+    let decoded = validated.args.as_object().ok_or(ErrorCode::InvalidInput)?;
+    app.invoke_launch(
+        context,
+        tool,
+        McpToolArguments::from_local_json(decoded, &payload.arguments),
+    )
+    .await
+}
+
+async fn serve_launch_fixture(
+    app: Arc<GatewayMcpApplication>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let handler = axum::routing::post({
+        let app = Arc::clone(&app);
+        move |axum::Extension(context): axum::Extension<McpHttpContext>,
+              axum::Json(payload): axum::Json<LaunchCallPayload>| async move {
+            let result = dispatch_launch_payload(&app, &context, payload).await;
+            humaux_protocol::mcp::host_startup_response(
+                result.map(|reply| reply.structured_content),
+            )
+        }
+    });
+    serve_fixture_host_http(app, handler).await
+}
+
+async fn launch_call(
+    address: SocketAddr,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+) -> (u16, Value) {
+    startup_http_exchange(
+        address,
+        bearer,
+        &json!({ "tool": tool, "arguments": arguments }),
+    )
+    .await
+}
+
+fn seed_scoped_credential(
+    handle: &mut Handle,
+    tag: &str,
+    scopes: &[&str],
+    quota: Option<i64>,
+) -> SyntheticServiceCredential {
+    let prefix = format!("{tag}{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let wire = format!("{prefix}.{}", "k".repeat(32));
+    let hash = compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire);
+    let credential = match quota {
+        Some(limit) => handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &wire,
+            &hash,
+            limit,
+        ),
+        None => handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &wire,
+            &hash,
+        ),
+    };
+    let owned: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
+    handle
+        .admin
+        .execute(
+            "UPDATE control.api_keys SET scopes=$2 WHERE api_key_id=$1",
+            &[&credential.api_key_id, &owned],
+        )
+        .expect("update launch test scopes");
+    credential
+}
+
+fn seed_launch_project(handle: &mut Handle, title: &str) -> Uuid {
+    use humaux_adapters::continuity_repo::{RegisterContinuityProject, register_project};
+    use humaux_domain::continuity::ProjectId;
+
+    let project = Uuid::now_v7();
+    handle
+        .rt
+        .block_on(register_project(
+            &handle.runtime,
+            &handle.auth,
+            &RegisterContinuityProject {
+                project_id: ProjectId(project),
+                workspace_id: WorkspaceId(handle.workspace_id),
+                title,
+            },
+        ))
+        .expect("register launch continuity project");
+    project
+}
+
+fn memory_sha256_hex(handle: &mut Handle, memory_id: Uuid) -> String {
+    let bytes: Vec<u8> = handle
+        .admin
+        .query_one(
+            "SELECT sha256(convert_to(content::text, 'UTF8')) \
+             FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2",
+            &[&handle.tenant_id, &memory_id],
+        )
+        .expect("memory content sha256")
+        .get(0);
+    hex::encode(bytes)
+}
+
+async fn assert_launch_artifact_status(
+    address: SocketAddr,
+    all_bearer: &str,
+    read_only_bearer: &str,
+) {
+    // Locked v2 /mcp keeps artifact.status (artifact_id) declared-only / refused.
+    let (v2_status, v2_body) = tool_call(
+        address,
+        "artifact",
+        all_bearer,
+        json!({"action":"status","artifact_id": Uuid::now_v7()}),
+    )
+    .await;
+    assert_eq!(v2_status, 200, "{v2_body}");
+    assert_eq!(
+        v2_body["result"]["structuredContent"]["code"],
+        "DEPENDENCY_UNAVAILABLE"
+    );
+
+    // Split artifact_upload.create_upload + launch-specific artifact.status (session_id).
+    let upload_args = json!({
+        "action": "create_upload",
+        "filename": "launch.txt",
+        "content_type": "text/plain",
+        "size_bytes": 16
+    });
+    assert_eq!(
+        launch_call(
+            address,
+            read_only_bearer,
+            "artifact_upload",
+            upload_args.clone()
+        )
+        .await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    let (status, created) = launch_call(address, all_bearer, "artifact_upload", upload_args).await;
+    assert_eq!(status, 200, "{created}");
+    let session_id = created["session_id"].as_str().expect("session_id");
+    assert_eq!(created["state"], "PENDING");
+
+    assert_eq!(
+        launch_call(
+            address,
+            read_only_bearer,
+            "artifact",
+            json!({"action":"status","session_id": session_id}),
+        )
+        .await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    assert_eq!(
+        launch_call(
+            address,
+            all_bearer,
+            "artifact",
+            json!({"action":"status","artifact_id": session_id}),
+        )
+        .await,
+        (400, json!({"error": "INVALID_INPUT"}))
+    );
+    let (status, session_status) = launch_call(
+        address,
+        all_bearer,
+        "artifact",
+        json!({"action":"status","session_id": session_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "{session_status}");
+    assert_eq!(session_status["session_id"], session_id);
+    assert_eq!(session_status["state"], "PENDING");
+    assert_eq!(session_status["deadline_at"], created["deadline_at"]);
+}
+
+async fn assert_launch_batch_and_continuity(
+    address: SocketAddr,
+    all_bearer: &str,
+    read_only_bearer: &str,
+    project_id: Uuid,
+    memory_id: Uuid,
+    memory_sha: &str,
+    handle: &mut Handle,
+) {
+    // Split ingest_status.batch_status (zeroControl) over a real batch.
+    let (status, batch) = launch_call(
+        address,
+        all_bearer,
+        "remember",
+        json!({
+            "action": "begin_batch",
+            "client_batch_id": Uuid::now_v7(),
+            "declared_count": 2
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{batch}");
+    let batch_id = batch["batch_id"].as_str().expect("batch_id");
+    assert_eq!(
+        launch_call(
+            address,
+            read_only_bearer,
+            "ingest_status",
+            json!({"action":"batch_status","batch_id": batch_id}),
+        )
+        .await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    let bmo_before = tokio::task::block_in_place(|| consumed_bmo(handle));
+    let (status, batch_status) = launch_call(
+        address,
+        all_bearer,
+        "ingest_status",
+        json!({"action":"batch_status","batch_id": batch_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "{batch_status}");
+    assert_eq!(batch_status["batch_id"], batch_id);
+    assert_eq!(batch_status["expected"], 2);
+    assert_eq!(batch_status["redeemed"], 0);
+    assert_eq!(batch_status["remaining"], 2);
+    assert_eq!(
+        tokio::task::block_in_place(|| consumed_bmo(handle)),
+        bmo_before,
+        "ingest_status.batch_status must stay zeroControl"
+    );
+
+    // Split continuity_publish.publish -> continuity.get.
+    let publish_args = json!({
+        "action": "publish",
+        "project_id": project_id,
+        "workspace_id": handle.workspace_id,
+        "facet_kind": "GOAL",
+        "body": {"goal": "launch split publish"},
+        "sources": {
+            "memories": [{"memory_id": memory_id, "content_sha256": memory_sha}],
+            "evidence": []
+        }
+    });
+    assert_eq!(
+        launch_call(
+            address,
+            read_only_bearer,
+            "continuity_publish",
+            publish_args.clone(),
+        )
+        .await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    let (status, published) =
+        launch_call(address, all_bearer, "continuity_publish", publish_args).await;
+    assert_eq!(status, 200, "{published}");
+    assert_eq!(published["facet_kind"], "GOAL");
+    assert_eq!(published["slot_version"], 1);
+    let (status, read_back) = launch_call(
+        address,
+        read_only_bearer,
+        "continuity",
+        json!({"action":"get","project_id": project_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "{read_back}");
+    assert_eq!(read_back["project_id"], project_id.to_string());
+}
+
+#[test]
+fn launch_adapter_dispatches_session_status_splits_and_keeps_v2_unchanged() {
+    run_db_fixture::<Fixture, _>(
+        "launch_adapter_dispatches_session_status_splits_and_keeps_v2_unchanged",
+        |mut handle| {
+            let all = seed_scoped_credential(
+                &mut handle,
+                "la",
+                &[
+                    "context:read",
+                    "memory:write",
+                    "artifact:manage",
+                    "coordination:manage",
+                ],
+                Some(64),
+            );
+            let read_only = seed_scoped_credential(&mut handle, "lr", &["context:read"], None);
+            let source = handle.seed_workspace_visible_context_record();
+            let memory_sha = memory_sha256_hex(&mut handle, source.memory_id);
+            let project_id = seed_launch_project(&mut handle, "launch-split");
+
+            let upload_root =
+                std::env::temp_dir().join(format!("humaux-launch-upload-{}", Uuid::now_v7()));
+            std::fs::create_dir_all(&upload_root).expect("temp upload root");
+            let rt = handle.rt.handle().clone();
+            let runtime = rt
+                .block_on(handle.fresh_runtime())
+                .expect("fresh checked gateway pool");
+            let issuer = rt.block_on(issuer_pool());
+            let mut app = application(&handle, runtime)
+                .with_continuity_list_merge_attempts(4)
+                .with_batch_issuer(Arc::new(PostgresBatchIssuer::from_shared(Arc::new(issuer))));
+            humaux_gateway::bootstrap::configure_artifact_upload(
+                &mut app,
+                Some(upload_root.clone()),
+            )
+            .expect("configure artifact upload");
+            let app = Arc::new(app);
+            rt.block_on(async {
+                let (address, server) = serve_launch_fixture(app).await;
+                assert_launch_artifact_status(address, &all.bearer, &read_only.bearer).await;
+                assert_launch_batch_and_continuity(
+                    address,
+                    &all.bearer,
+                    &read_only.bearer,
+                    project_id,
+                    source.memory_id,
+                    &memory_sha,
+                    &mut handle,
+                )
+                .await;
+                server.abort();
+            });
+            let _ = std::fs::remove_dir_all(&upload_root);
+            for sql in [
+                "DELETE FROM private.upload_sessions WHERE tenant_id=$1",
+                "DELETE FROM private.ingest_tickets WHERE tenant_id=$1",
+            ] {
+                handle
+                    .admin
+                    .execute(sql, &[&handle.tenant_id])
+                    .expect("cleanup launch split rows");
+            }
+        },
+    );
+}
+
+struct LaunchCoordWorld {
+    project_id: Uuid,
+    handoff_task: Uuid,
+    handoff_run: Uuid,
+    accept_task: Uuid,
+    accept_run: Uuid,
+    candidate_id: Uuid,
+    evidence_id: Uuid,
+    reviewer_id: Uuid,
+    memory_id: Uuid,
+    memory_sha: String,
+}
+
+const LAUNCH_ACCEPT_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const LAUNCH_ACCEPT_DIGEST: &str =
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+fn seed_launch_handoff_run(
+    handle: &mut Handle,
+    project_id: Uuid,
+    lease_owner: Uuid,
+) -> (Uuid, Uuid) {
+    let handoff_task: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO coord.tasks (tenant_id, title, project_id, fencing_seq, state) \
+             VALUES ($1, 'launch handoff', $2, 1, 'WORKING') RETURNING task_id",
+            &[&handle.tenant_id, &project_id],
+        )
+        .expect("handoff task")
+        .get(0);
+    let handoff_run: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO coord.task_runs (tenant_id, task_id, lease_owner, lease_expires_at, fencing_token) \
+             VALUES ($1, $2, $3, clock_timestamp() + interval '5 minutes', 1) RETURNING task_run_id",
+            &[&handle.tenant_id, &handoff_task, &lease_owner],
+        )
+        .expect("handoff run")
+        .get(0);
+    (handoff_task, handoff_run)
+}
+
+fn seed_launch_coord_world(
+    handle: &mut Handle,
+    lease_owner: Uuid,
+    memory_id: Uuid,
+    memory_sha: String,
+) -> LaunchCoordWorld {
+    let project_id = seed_launch_project(handle, "launch-coord");
+    let (handoff_task, handoff_run) = seed_launch_handoff_run(handle, project_id, lease_owner);
+    let accept_task = Uuid::now_v7();
+    let accept_run = Uuid::now_v7();
+    let revision = Uuid::now_v7();
+    let candidate_id = Uuid::now_v7();
+    let contributor = Uuid::now_v7();
+    let reviewer_id = Uuid::now_v7();
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.tasks (tenant_id, task_id, title, project_id) \
+             VALUES ($1, $2, 'launch accept', $3)",
+            &[&handle.tenant_id, &accept_task, &project_id],
+        )
+        .expect("accept task");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.task_runs (tenant_id, task_run_id, task_id) VALUES ($1, $2, $3)",
+            &[&handle.tenant_id, &accept_run, &accept_task],
+        )
+        .expect("accept run");
+    let evidence_id: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects \
+               (tenant_id, evidence_kind, payload_sha256, data_class, origin_class, \
+                visibility_class, reasoning_domain_id) \
+             VALUES ($1, 'EVENT', sha256(convert_to($2, 'UTF8')), 'PRIVATE', 'DirectUserInput', \
+                     'TENANT_SHARED', $3) RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &accept_task.to_string(),
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .expect("accept evidence")
+        .get(0);
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.task_plan_revisions (tenant_id, plan_revision_id, task_id, revision, gate_policy) \
+             VALUES ($1, $2, $3, 1, '{\"gates\":[\"STRUCTURE\"]}'::jsonb)",
+            &[&handle.tenant_id, &revision, &accept_task],
+        )
+        .expect("plan revision");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.candidates (tenant_id, candidate_id, task_id, plan_revision_id, head_sha) \
+             VALUES ($1, $2, $3, $4, $5)",
+            &[
+                &handle.tenant_id,
+                &candidate_id,
+                &accept_task,
+                &revision,
+                &LAUNCH_ACCEPT_HEAD,
+            ],
+        )
+        .expect("unsealed candidate");
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.candidate_members (tenant_id, candidate_id, member_role, instance_id) \
+             VALUES ($1, $2, 'CONTRIBUTOR', $3)",
+            &[&handle.tenant_id, &candidate_id, &contributor],
+        )
+        .expect("candidate member");
+    handle
+        .admin
+        .execute(
+            "UPDATE coord.candidates SET sealed_at = now(), members_digest = $3 \
+             WHERE tenant_id = $1 AND candidate_id = $2",
+            &[&handle.tenant_id, &candidate_id, &LAUNCH_ACCEPT_DIGEST],
+        )
+        .expect("seal candidate");
+    LaunchCoordWorld {
+        project_id,
+        handoff_task,
+        handoff_run,
+        accept_task,
+        accept_run,
+        candidate_id,
+        evidence_id,
+        reviewer_id,
+        memory_id,
+        memory_sha,
+    }
+}
+
+fn cleanup_launch_coord_world(handle: &mut Handle) {
+    let mut txn = handle
+        .admin
+        .transaction()
+        .expect("cleanup launch coord txn");
+    txn.batch_execute("SET LOCAL session_replication_role = replica")
+        .expect("cleanup replica role");
+    for sql in [
+        "DELETE FROM private.run_acceptances WHERE tenant_id=$1",
+        "DELETE FROM ops.jobs WHERE tenant_id=$1",
+        "DELETE FROM coord.handoffs WHERE tenant_id=$1",
+        "DELETE FROM coord.candidate_members WHERE tenant_id=$1",
+        "DELETE FROM coord.candidates WHERE tenant_id=$1",
+        "DELETE FROM coord.task_plan_revisions WHERE tenant_id=$1",
+    ] {
+        txn.execute(sql, &[&handle.tenant_id])
+            .expect("cleanup launch coord rows");
+    }
+    txn.commit().expect("commit launch coord cleanup");
+}
+
+async fn assert_launch_handoff(
+    address: SocketAddr,
+    app: &GatewayMcpApplication,
+    coord_bearer: &str,
+    denied_bearer: &str,
+    world: &LaunchCoordWorld,
+    handle: &mut Handle,
+) {
+    let handoff_args = json!({
+        "action": "handoff",
+        "task_id": world.handoff_task,
+        "project_id": world.project_id,
+        "task_run_id": world.handoff_run,
+        "fencing_token": 1,
+        "idempotency_key": "launch-handoff-1",
+        "summary": "seal via launch adapter",
+        "remaining_items": [{"id": "item-1"}],
+        "original_receipts": [{"receipt": "r-1"}],
+        "artifact_pointers": [],
+        "facet": {
+            "facet_kind": "GOAL",
+            "body": {"goal": "sealed goal"},
+            "memories": [{"memory_id": world.memory_id, "content_sha256": world.memory_sha}],
+            "evidence": [],
+            "removals": [],
+            "list_merge_attempts": 2
+        }
+    });
+    assert_eq!(
+        launch_call(address, denied_bearer, "coordinate", handoff_args.clone()).await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    let handoff_count: i64 = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM coord.handoffs WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .unwrap()
+            .get(0)
+    });
+    assert_eq!(handoff_count, 0, "denied handoff must not write rows");
+
+    let (status, handoff_body) =
+        launch_call(address, coord_bearer, "coordinate", handoff_args).await;
+    assert_eq!(status, 200, "{handoff_body}");
+    app.launch_catalog()
+        .unwrap()
+        .validate_output("coordinate.handoff", &handoff_body)
+        .expect("handoff output must match K1 schema");
+    assert_eq!(handoff_body["task_id"], world.handoff_task.to_string());
+    assert_eq!(handoff_body["fencing_token"], 1);
+}
+
+async fn assert_launch_record_acceptance(
+    address: SocketAddr,
+    app: &GatewayMcpApplication,
+    coord_bearer: &str,
+    denied_bearer: &str,
+    world: &LaunchCoordWorld,
+    handle: &mut Handle,
+) {
+    let acceptance_args = json!({
+        "action": "record_acceptance",
+        "task_id": world.accept_task,
+        "candidate_id": world.candidate_id,
+        "task_run_id": world.accept_run,
+        "gate_kind": "STRUCTURE",
+        "evidence_id": world.evidence_id,
+        "receipt_head_sha": LAUNCH_ACCEPT_HEAD,
+        "receipt_environment": "ci",
+        "receipt_attempt": 1,
+        "criterion_id": "structure.schema",
+        "criterion_version": "1",
+        "result": "PASS",
+        "reviewer_instance_id": world.reviewer_id
+    });
+    assert_eq!(
+        launch_call(
+            address,
+            denied_bearer,
+            "coordinate",
+            acceptance_args.clone()
+        )
+        .await,
+        (403, json!({"error": "FORBIDDEN"}))
+    );
+    let mut waived = acceptance_args.clone();
+    waived["result"] = json!("WAIVED");
+    assert_eq!(
+        launch_call(address, coord_bearer, "coordinate", waived).await,
+        (400, json!({"error": "INVALID_INPUT"}))
+    );
+    let mut spoofed = acceptance_args.clone();
+    spoofed["verifier"] = json!("CI");
+    assert_eq!(
+        launch_call(address, coord_bearer, "coordinate", spoofed).await,
+        (400, json!({"error": "INVALID_INPUT"}))
+    );
+    for (tool, args) in [
+        (
+            "coordinate",
+            json!({"action":"lock_release","task_id": world.accept_task}),
+        ),
+        (
+            "coordinate",
+            json!({"action":"canvas_get","project_id": world.project_id}),
+        ),
+        ("code", json!({"action":"search","query":"x"})),
+    ] {
+        assert_eq!(
+            launch_call(address, coord_bearer, tool, args).await,
+            (400, json!({"error": "INVALID_INPUT"}))
+        );
+    }
+
+    let (status, accept_body) =
+        launch_call(address, coord_bearer, "coordinate", acceptance_args).await;
+    assert_eq!(status, 200, "{accept_body}");
+    app.launch_catalog()
+        .unwrap()
+        .validate_output("coordinate.record_acceptance", &accept_body)
+        .expect("record_acceptance output must match K1 schema");
+    assert_eq!(accept_body["verifier_kind"], "USER");
+    assert_eq!(accept_body["evidence_origin"], "DirectUserInput");
+    assert_eq!(accept_body["result"], "PASS");
+    let accepted_rows: i64 = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM private.run_acceptances WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            )
+            .unwrap()
+            .get(0)
+    });
+    assert_eq!(accepted_rows, 1);
+}
+
+#[test]
+fn launch_adapter_dispatches_coordinate_handoff_and_record_acceptance() {
+    run_db_fixture::<Fixture, _>(
+        "launch_adapter_dispatches_coordinate_handoff_and_record_acceptance",
+        |mut handle| {
+            let coord = seed_scoped_credential(
+                &mut handle,
+                "lc",
+                &["coordination:manage", "memory:write", "context:read"],
+                Some(64),
+            );
+            let denied =
+                seed_scoped_credential(&mut handle, "ld", &["memory:write", "context:read"], None);
+            let source = handle.seed_workspace_visible_context_record();
+            let memory_sha = memory_sha256_hex(&mut handle, source.memory_id);
+            let world = seed_launch_coord_world(
+                &mut handle,
+                coord.api_key_id,
+                source.memory_id,
+                memory_sha,
+            );
+
+            let rt = handle.rt.handle().clone();
+            let pool = Arc::new(
+                rt.block_on(handle.fresh_runtime())
+                    .expect("fresh checked gateway pool"),
+            );
+            let app = Arc::new(
+                application_with_guard(
+                    &handle,
+                    guard(Arc::clone(&pool)),
+                    Arc::clone(&pool),
+                    ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+                )
+                .with_task_coordination(pool.clone(), Duration::from_secs(300))
+                .expect("positive task lease"),
+            );
+            rt.block_on(async {
+                let (address, server) = serve_launch_fixture(Arc::clone(&app)).await;
+                assert_launch_handoff(
+                    address,
+                    &app,
+                    &coord.bearer,
+                    &denied.bearer,
+                    &world,
+                    &mut handle,
+                )
+                .await;
+                assert_launch_record_acceptance(
+                    address,
+                    &app,
+                    &coord.bearer,
+                    &denied.bearer,
+                    &world,
+                    &mut handle,
+                )
+                .await;
+                server.abort();
+            });
+            cleanup_launch_coord_world(&mut handle);
         },
     );
 }
