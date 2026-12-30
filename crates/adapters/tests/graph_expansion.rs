@@ -708,14 +708,15 @@ fn release_graph_slots(holders: Vec<Client>) {
 }
 
 fn expand_n(req: &GraphExpansionRequest, count: usize) -> Vec<humaux_retrieval::graph::GraphLeg> {
+    let prepared: Vec<_> = (0..count).map(|_| prepare_expand()).collect();
     let barrier = std::sync::Barrier::new(count);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..count)
-            .map(|_| {
+        let handles: Vec<_> = prepared
+            .into_iter()
+            .map(|(runtime, pool)| {
                 let req = req.clone();
                 let barrier = &barrier;
                 scope.spawn(move || {
-                    let (runtime, pool) = prepare_expand();
                     barrier.wait();
                     expand_prepared(&runtime, &pool, &req)
                 })
