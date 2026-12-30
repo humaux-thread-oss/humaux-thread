@@ -66,6 +66,7 @@ pub mod evidence_mention_repo;
 pub mod evidence_repo;
 pub mod exact_census;
 pub mod forget_repo;
+pub mod graph_expansion_repo;
 pub mod grep_repo;
 pub mod health;
 pub mod independent_audit;
