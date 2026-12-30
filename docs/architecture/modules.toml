@@ -1196,6 +1196,8 @@ may_depend_on = [
 id = "knowledge_association"
 files = [
   "crates/adapters/src/evidence_mention_repo.rs",
+  "crates/adapters/src/graph_analysis.rs",
+  "crates/adapters/src/graph_snapshot_repo.rs",
 ]
 kind = "core"
 legacy_m = ["M28"]
@@ -2527,6 +2529,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 [[shared_file]]
 path = "crates/adapters/tests/g80_31_handoff.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/graph_analysis.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_association", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
 path = "crates/adapters/tests/graph_snapshot_ddl.rs"

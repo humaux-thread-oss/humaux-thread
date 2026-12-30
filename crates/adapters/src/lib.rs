@@ -66,6 +66,10 @@ pub mod evidence_mention_repo;
 pub mod evidence_repo;
 pub mod exact_census;
 pub mod forget_repo;
+/// ADR-0147: bounded deterministic petgraph analysis for offline snapshots.
+pub mod graph_analysis;
+/// ADR-0147: authorized graph snapshot export, persist, invalidate, and serve-time M08 recheck.
+pub mod graph_snapshot_repo;
 pub mod grep_repo;
 pub mod health;
 pub mod independent_audit;
