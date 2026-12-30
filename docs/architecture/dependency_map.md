@@ -21163,6 +21163,7 @@ why: humaux-domain dependency
 modules naming it:
 - `testkit::tests::fault::completeness_unknown`
 - `testkit::tests::fault::dense_lane_unavailable`
+- `testkit::tests::fault::egress_denied`
 - `testkit::tests::metrics::data_disclosures_finalized_total`
 - `testkit::tests::metrics::data_disclosures_reserved_unfinalized`
 - `testkit::tests::metrics::humaux_retrieval_requests_total`
@@ -21184,11 +21185,13 @@ modules naming it:
 - `tests`
 
 ### humaux-testkit → `humaux-retrieval` (dev)
-why: real-path fault tests call the production envelope and rerank functions that emit ProjectionLag, ProjectionInvisibleLoss, LaneSubstituted, SparseLaneUnavailable, DenseLaneUnavailable, RerankProviderTimeout and RerankModelMismatch
+why: real-path fault tests call the production envelope and rerank functions that emit ProjectionLag, ProjectionInvisibleLoss, LaneSubstituted, SparseLaneUnavailable, DenseLaneUnavailable, RerankProviderTimeout, RerankModelMismatch, CompletenessUnknown, EmbedProviderTimeout and EgressDenied
 
 modules naming it:
 - `testkit::tests::fault::completeness_unknown`
 - `testkit::tests::fault::dense_lane_unavailable`
+- `testkit::tests::fault::egress_denied`
+- `testkit::tests::fault::embed_provider_timeout`
 - `testkit::tests::fault::lane_substituted`
 - `testkit::tests::fault::projection_invisible_loss`
 - `testkit::tests::fault::projection_lag`
@@ -26120,8 +26123,8 @@ default run:
 - `crates/application/src/continuity.rs:1453` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:42` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
 - `crates/public-pool/src/completeness.rs:379` [table-undeclared] (line) — §57.1 names the missing relation; no SQL reads it in this module
-- `crates/retrieval/src/envelope.rs:2270` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
-- `crates/retrieval/src/envelope.rs:3089` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:2322` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
+- `crates/retrieval/src/envelope.rs:3141` [table-undeclared] (line) — unit-test string naming a table/pipeline stage; retrieval has no DB access
 - `crates/retrieval/src/planner.rs:314` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_eval.rs:108` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census
 - `crates/retrieval/src/predicate_registry.rs:173` [table-undeclared] (line) — predicate scope metadata; SQL is executed by adapters::exact_census

@@ -1,40 +1,49 @@
-//! `testkit::tests::fault::embed_provider_timeout` — §53.4 注错测试：`DegradeCode::EmbedProviderTimeout` 的一条注错记录（每个 reason
-//!   必须有一条测试，从未触发过的 reason 不许合并，§53.3 规则2 的三数相等 把这句话变成 CI 事实）。
-//! Depends-on: crates=[humaux-telemetry]; services=[]; env=[]; modules=[humaux-testkit, telemetry::degrade]
+//! `testkit::tests::fault::embed_provider_timeout` — §53.4 fault record for `DegradeCode::EmbedProviderTimeout`
+//!   (§53.3 rule 2 counts one fault file per variant).
+//! Depends-on: crates=[humaux-retrieval, humaux-telemetry]; services=[]; env=[]; modules=[humaux-testkit, retrieval::envelope, telemetry::degrade]
 //! Called-by: [testkit::tests::fault_main]
-//! Invariants: []
-//! Spec: Baseline §53.4; §53.1
+//! Invariants: [the code is emitted by retrieval::envelope::embed_provider_timeout_degradation for a proven provider
+//!   timeout; a successful or non-timeout embedding moves nothing; this file never names the exit point (M01 D4 / G-M01-4)]
+//! Spec: Baseline §53.4; §53.1; ADR-0077; ADR-0140
 //!
-//! Embedding provider 调用超时（§53.4 照变体语义注入）。
-//!
-//! 本仓库尚无真实业务调用点会自然触发这条 abstain()（rerank/embedding/
-//! egress/graph 等 provider 集成留待后续任务落地），注入手段就是直接调用
-//! `abstain()`——它是 §53.1 全仓唯一出口点，直接调用即是对这条路径最贴近
-//! 的注错，不是绕过它。
+//! Real path: the production function that turns a dense query embedding timeout into its degradation is driven
+//! directly, so a deleted emit leaves this test red. A successful embedding and a non-timeout failure are the
+//! negative controls.
 
-use humaux_telemetry::degrade::{DegradeCode, abstain, degrade_total_count};
+use humaux_retrieval::envelope::{QueryEmbedOutcome, embed_provider_timeout_degradation};
+use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
 use humaux_testkit::{FaultObservation, assert_fault_observed};
+
+fn assert_non_timeout_does_not_degrade(expected_count: u64) {
+    for outcome in [QueryEmbedOutcome::Embedded, QueryEmbedOutcome::OtherFailure] {
+        let codes = embed_provider_timeout_degradation(outcome);
+        assert!(
+            codes.is_empty(),
+            "a successful or non-timeout embedding must not emit EmbedProviderTimeout"
+        );
+    }
+    assert_eq!(
+        degrade_total_count(DegradeCode::EmbedProviderTimeout),
+        expected_count,
+        "a successful or non-timeout embedding must not move degrade_total"
+    );
+}
 
 #[test]
 fn embed_provider_timeout_increments_counter_and_reports_both_forms() {
-    let before = degrade_total_count(DegradeCode::EmbedProviderTimeout);
-    let outcome = abstain(
-        DegradeCode::EmbedProviderTimeout,
-        "fallback-embedding".to_string(),
-    );
-    let after = degrade_total_count(DegradeCode::EmbedProviderTimeout);
+    let code = DegradeCode::EmbedProviderTimeout;
+    let before = degrade_total_count(code);
+    let codes = embed_provider_timeout_degradation(QueryEmbedOutcome::ProviderTimedOut);
+    let after = degrade_total_count(code);
 
-    let degradations_wire: Vec<String> = outcome
-        .degradations
-        .iter()
-        .map(|c| c.line_format())
-        .collect();
-
-    // §53.4: unify both assertions in one place (see tests/fault/README.md).
+    let degradations_wire: Vec<String> = codes.iter().map(|c| c.line_format()).collect();
+    assert_eq!(degradations_wire, ["EMBED_PROVIDER_TIMEOUT"]);
     assert_fault_observed(&FaultObservation {
-        degrade_variant: DegradeCode::EmbedProviderTimeout.as_str(),
+        degrade_variant: code.as_str(),
         degrade_total_before: before,
         degrade_total_after: after,
         completeness_degradations: &degradations_wire,
     });
+
+    assert_non_timeout_does_not_degrade(after);
 }

@@ -29430,11 +29430,11 @@ async fn bypass(
             m01_4_append(
                 tmp,
                 M01_4_ENVELOPE,
-                "\npub fn w1_probe() {\n    let _ = humaux_telemetry::degrade::abstain(humaux_telemetry::degrade::DegradeCode::EgressDenied, ());\n}\n",
+                "\npub fn w1_probe() {\n    let _ = humaux_telemetry::degrade::abstain(humaux_telemetry::degrade::DegradeCode::StatePinMissing, ());\n}\n",
             );
         });
         assert!(
-            out.contains("EgressDenied: crates/testkit/tests/fault/dormant.toml still lists it, but it now has a production emit site (crates/retrieval/src/envelope.rs:"),
+            out.contains("StatePinMissing: crates/testkit/tests/fault/dormant.toml still lists it, but it now has a production emit site (crates/retrieval/src/envelope.rs:"),
             "{out}"
         );
     }
