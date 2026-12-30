@@ -1,40 +1,107 @@
-//! `testkit::tests::fault::graph_expand_capped` — §53.4 注错测试：`DegradeCode::GraphExpandCapped` 的一条注错记录（每个 reason
-//!   必须有一条测试，从未触发过的 reason 不许合并，§53.3 规则2 的三数相等 把这句话变成 CI 事实）。
-//! Depends-on: crates=[humaux-telemetry]; services=[]; env=[]; modules=[humaux-testkit, telemetry::degrade]
+//! `testkit::tests::fault::graph_expand_capped` — §53.4 fault record for `DegradeCode::GraphExpandCapped`
+//!   (§53.3 rule 2 counts one fault file per variant).
+//! Depends-on: crates=[humaux-domain, humaux-retrieval, humaux-telemetry]; services=[]; env=[]; modules=[domain::authority, humaux-testkit, retrieval::envelope, retrieval::graph, telemetry::degrade]
 //! Called-by: [testkit::tests::fault_main]
-//! Invariants: []
-//! Spec: Baseline §53.4; §53.1
+//! Invariants: [the code is emitted by retrieval::envelope::graph_expand_capped_degradation for a bounded graph-leg
+//!   cap; complete, empty, skipped, and timed-out legs move nothing; this file never names the exit point (M01 D4 / G-M01-4)]
+//! Spec: Baseline §53.4; §53.1; ADR-0077; ADR-0146
 //!
-//! 图扩展命中 node/edge 上限被截断（§53.4 照变体语义注入）。
-//!
-//! 本仓库尚无真实业务调用点会自然触发这条 abstain()（rerank/embedding/
-//! egress/graph 等 provider 集成留待后续任务落地），注入手段就是直接调用
-//! `abstain()`——它是 §53.1 全仓唯一出口点，直接调用即是对这条路径最贴近
-//! 的注错，不是绕过它。
+//! Real path: `adapters::graph_expansion_repo` calls
+//! `retrieval::envelope::graph_expand_capped_degradation` after a production graph expansion.
+//! This file drives that same production function, so a deleted emit leaves this test red.
+//! Complete, empty, and skipped legs are the negative controls.
 
-use humaux_telemetry::degrade::{DegradeCode, abstain, degrade_total_count};
+use humaux_domain::authority::MemoryId;
+use humaux_retrieval::envelope::graph_expand_capped_degradation;
+use humaux_retrieval::graph::{GraphItem, GraphLeg, GraphLegStatus, GraphTruncationReason};
+use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
 use humaux_testkit::{FaultObservation, assert_fault_observed};
+
+fn memory(n: u8) -> MemoryId {
+    MemoryId::parse(&format!("00000000-0000-7000-8000-0000000000{n:02x}")).unwrap()
+}
+
+fn completed_leg() -> GraphLeg {
+    GraphLeg::try_new(
+        GraphLegStatus::Completed,
+        vec![GraphItem::new(memory(2), Vec::new()).unwrap()],
+        GraphTruncationReason::None,
+        1,
+    )
+    .unwrap()
+}
+
+fn capped_leg() -> GraphLeg {
+    GraphLeg::try_new(
+        GraphLegStatus::Truncated,
+        vec![GraphItem::new(memory(2), Vec::new()).unwrap()],
+        GraphTruncationReason::NeighborCap,
+        2,
+    )
+    .unwrap()
+}
+
+fn seed_capped_leg() -> GraphLeg {
+    GraphLeg::try_new(
+        GraphLegStatus::Truncated,
+        vec![GraphItem::new(memory(2), Vec::new()).unwrap()],
+        GraphTruncationReason::SeedCap,
+        1,
+    )
+    .unwrap()
+}
+
+fn assert_non_cap_legs_do_not_degrade(expected_count: u64) {
+    for leg in [
+        completed_leg(),
+        GraphLeg::empty(1),
+        GraphLeg::skipped_no_slot(),
+        GraphLeg::timed_out(1),
+    ] {
+        let codes = graph_expand_capped_degradation(&leg);
+        assert!(
+            codes.is_empty(),
+            "complete, empty, skipped, and timed-out legs must not emit GraphExpandCapped"
+        );
+    }
+    assert_eq!(
+        degrade_total_count(DegradeCode::GraphExpandCapped),
+        expected_count,
+        "complete, empty, skipped, and timed-out legs must not move degrade_total"
+    );
+}
 
 #[test]
 fn graph_expand_capped_increments_counter_and_reports_both_forms() {
-    let before = degrade_total_count(DegradeCode::GraphExpandCapped);
-    let outcome = abstain(
-        DegradeCode::GraphExpandCapped,
-        "truncated-graph-expansion".to_string(),
-    );
-    let after = degrade_total_count(DegradeCode::GraphExpandCapped);
+    let code = DegradeCode::GraphExpandCapped;
+    let before = degrade_total_count(code);
+    let codes = graph_expand_capped_degradation(&capped_leg());
+    let after = degrade_total_count(code);
 
-    let degradations_wire: Vec<String> = outcome
-        .degradations
-        .iter()
-        .map(|c| c.line_format())
-        .collect();
-
-    // §53.4: unify both assertions in one place (see tests/fault/README.md).
+    let degradations_wire: Vec<String> = codes.iter().map(|c| c.line_format()).collect();
+    assert_eq!(degradations_wire, ["GRAPH_EXPAND_CAPPED"]);
     assert_fault_observed(&FaultObservation {
-        degrade_variant: DegradeCode::GraphExpandCapped.as_str(),
+        degrade_variant: code.as_str(),
         degrade_total_before: before,
         degrade_total_after: after,
         completeness_degradations: &degradations_wire,
     });
+
+    assert_non_cap_legs_do_not_degrade(after);
+
+    let seed_before = degrade_total_count(code);
+    let seed_codes = graph_expand_capped_degradation(&seed_capped_leg());
+    assert_eq!(
+        seed_codes
+            .iter()
+            .map(|item| item.line_format())
+            .collect::<Vec<_>>(),
+        ["GRAPH_EXPAND_CAPPED"]
+    );
+    assert!(!seed_capped_leg().complete);
+    assert_eq!(
+        degrade_total_count(code),
+        seed_before + 1,
+        "a SeedCap leg must emit GraphExpandCapped"
+    );
 }

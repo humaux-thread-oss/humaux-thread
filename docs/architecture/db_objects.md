@@ -14573,7 +14573,6 @@ read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::coord_acceptance_repo`
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::artifact_intake`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -14624,6 +14623,7 @@ read by:
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
 - process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::note_repo`
@@ -16078,7 +16078,6 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::memory_in_project`
 - process(cargo-xtask): `adapters::exact_census`
@@ -16086,6 +16085,7 @@ executed by:
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::exact_census`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::read_materialize`
@@ -16269,7 +16269,6 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::a2_point_identity`
 - (no process): `adapters::tests::candidates`
@@ -16334,6 +16333,7 @@ read by:
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::grep_repo`
 - process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::note_repo`
@@ -16811,7 +16811,6 @@ foreign keys (outgoing):
 - fk: tenant_id, subject_id -> private.subjects (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::memory_attribution`
@@ -16824,6 +16823,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::exact_census`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::subject_repo`
 - process(humaux-maintenance): `adapters::context_repo`
@@ -17292,10 +17292,10 @@ foreign keys (outgoing):
 - fk: tenant_id, relation_id, revision -> private.project_subject_relations (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -17340,7 +17340,6 @@ foreign keys (outgoing):
 - fk: tenant_id, src_id -> private.continuity_projects (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_kernel`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -17348,6 +17347,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
@@ -17424,10 +17424,10 @@ foreign keys (outgoing):
 - fk: tenant_id, relation_id, revision -> private.project_task_relations (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -17475,7 +17475,6 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::brief_read`
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -17485,6 +17484,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -18561,10 +18561,10 @@ foreign keys (outgoing):
 - fk: tenant_id, relation_id, revision -> private.subject_relations (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -18609,7 +18609,6 @@ foreign keys (outgoing):
 - fk: tenant_id, src_id -> private.subjects (NOT NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - (no process): `adapters::tests::relation_kernel`
 - process(cargo-xtask): `adapters::attribution_repo`
@@ -18617,6 +18616,7 @@ read by:
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
@@ -18768,7 +18768,6 @@ foreign keys (outgoing):
 - fk: tenant_id, merged_into, merge_target_must_be_mergeable -> private.subjects (NULL)
 
 read by:
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::graph_snapshot_repo`
 - (no process): `adapters::tests::document_storage`
 - (no process): `adapters::tests::graph_analysis`
@@ -18780,6 +18779,7 @@ read by:
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
@@ -18977,11 +18977,11 @@ written by:
 
 executed by:
 - (no process): `adapters::dedup_repo`
-- (no process): `adapters::graph_expansion_repo`
 - (no process): `adapters::tests::subject_registry_rls`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::document_repo`
+- process(humaux-gateway): `adapters::graph_expansion_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`

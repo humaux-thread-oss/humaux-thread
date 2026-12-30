@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::coordination, application::recall_read, application::retrieval_embedding_port, application::retrieve, contracts::retrieval_config, domain::affect, domain::coordination, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::graph_expansion_repo, application::affect, application::coordination, application::graph_expansion_port, application::recall_read, application::retrieval_embedding_port, application::retrieve, contracts::retrieval_config, domain::affect, domain::coordination, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, retrieval::graph]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -13,8 +13,12 @@ use std::{
 };
 
 use async_trait::async_trait;
+use humaux_adapters::graph_expansion_repo::{
+    graph_shadow_sample_rate, observe_shadow_graph_expansion,
+};
 use humaux_application::affect::{AffectStore, affects_for_memories, observed, rerank_by_mood};
 use humaux_application::coordination::LookupPublicationClaim;
+use humaux_application::graph_expansion_port::GraphExpansionRequest;
 use humaux_application::recall_read::{
     BoxFuture, ContextProjectionReadPort, CrossBusinessCandidates, CrossBusinessIndexRoute,
     CrossBusinessIndexSearch, CrossBusinessLookup, CrossBusinessReference,
@@ -50,6 +54,7 @@ use humaux_retrieval::envelope::{
     PendingEnvelope, QueryEmbedOutcome, egress_denied_degradation,
     embed_provider_timeout_degradation,
 };
+use humaux_retrieval::graph::GraphExpansionBudget;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -515,6 +520,7 @@ pub(crate) async fn search_with_reference(
         startup,
         execution_deadline,
     } = request;
+    let mut seed_memory_ids = Vec::new();
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -538,7 +544,7 @@ pub(crate) async fn search_with_reference(
     };
     let config = SearchRecallConfig {
         request_id,
-        authorization,
+        authorization: authorization.clone(),
         family,
         key,
         profile: &bootstrap.profile,
@@ -563,7 +569,7 @@ pub(crate) async fn search_with_reference(
         affect: input.affect.as_ref().map(AffectFilter::read_view),
         project_context,
     };
-    search_recall(
+    let outcome = search_recall(
         SearchRecallPorts {
             embedding: runtime.port.as_ref(),
             route: &route_store,
@@ -577,6 +583,7 @@ pub(crate) async fn search_with_reference(
         use_case_input,
         |value| {
             catalog.validate_output(ToolName::Recall, &value)?;
+            seed_memory_ids = recall_shadow_seed_ids(&value);
             let text = serde_json::to_string(&value).map_err(|_| ErrorCode::Internal)?;
             Ok(ToolOutput {
                 text,
@@ -585,7 +592,55 @@ pub(crate) async fn search_with_reference(
             })
         },
     )
-    .await
+    .await;
+    observe_recall_graph_shadow(&reads, authorization, seed_memory_ids).await;
+    outcome
+}
+
+const SHADOW_SEED_LIMIT: usize = 64;
+
+fn recall_shadow_seed_ids(value: &Value) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for item in value["items"].as_array().into_iter().flatten() {
+        if item["kind"] != "memory" {
+            continue;
+        }
+        let Some(id) = item["memory_id"]
+            .as_str()
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+        else {
+            continue;
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        if ids.len() == SHADOW_SEED_LIMIT {
+            break;
+        }
+    }
+    ids
+}
+
+async fn observe_recall_graph_shadow(
+    reads: &ContextRecallReadWiring,
+    authorization: AuthorizationScope,
+    seed_memory_ids: Vec<Uuid>,
+) {
+    let now = time::OffsetDateTime::now_utc();
+    let shadow_request = GraphExpansionRequest {
+        authorization,
+        seed_memory_ids,
+        valid_at: now,
+        known_at: now,
+        context_id: None,
+        budget: GraphExpansionBudget::adr_defaults(),
+    };
+    let _ = observe_shadow_graph_expansion(
+        reads.pool.as_ref(),
+        &shadow_request,
+        graph_shadow_sample_rate(),
+    )
+    .await;
 }
 
 #[derive(serde::Deserialize)]
@@ -1411,5 +1466,24 @@ mod tests {
             answer, None,
             "a score returned at or after cutoff was accepted"
         );
+    }
+
+    #[test]
+    fn recall_shadow_seeds_keep_hydrated_memory_ids_in_order() {
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let value = json!({
+            "items": [
+                {"kind": "memory", "memory_id": first.to_string()},
+                {"kind": "temporary_evidence", "evidence_id": Uuid::from_u128(9).to_string()},
+                {"kind": "memory", "memory_id": first.to_string()},
+                {"kind": "memory", "memory_id": second.to_string()},
+            ]
+        });
+        assert_eq!(recall_shadow_seed_ids(&value), vec![first, second]);
+        let many: Vec<_> = (0..70)
+            .map(|n| json!({"kind": "memory", "memory_id": Uuid::from_u128(n + 1).to_string()}))
+            .collect();
+        assert_eq!(recall_shadow_seed_ids(&json!({"items": many})).len(), 64);
     }
 }

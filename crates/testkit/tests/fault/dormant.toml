@@ -12,11 +12,6 @@
 # Row keys: variant (DegradeCode variant, PascalCase), owner (module card, M<nn> or M<nn>-<card>), reason (required).
 
 [[dormant]]
-variant = "GraphExpandCapped"
-owner = "M28"
-reason = "No production emit site yet; the graph expansion cap that emits it belongs to M28 (M01 design D4)."
-
-[[dormant]]
 variant = "StatePinMissing"
 owner = "M14"
 reason = "Provisional owner: `state_pin` appears nowhere in code or spec outside §53, so there is no emitter to schedule. Retirement candidate (ADR-0077): decide at the spec-maintenance ADR pass."

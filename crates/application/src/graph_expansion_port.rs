@@ -1,7 +1,7 @@
 //! `application::graph_expansion_port` — Consumer-owned online graph expansion port (ADR-0146 C-M28-1).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-retrieval, time, uuid]; services=[]; env=[];
 //!   modules=[domain::error, domain::identity, retrieval::graph]
-//! Called-by: [adapters::graph_expansion_repo, tests]
+//! Called-by: [adapters::graph_expansion_repo, gateway::recall, tests]
 //! Invariants: [the port returns a bounded GraphLeg; association results cannot prove strict recall coverage]
 //! Spec: ADR-0146; ADR-0130; ADR-0134
 

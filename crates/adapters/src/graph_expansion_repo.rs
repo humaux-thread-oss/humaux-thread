@@ -1,25 +1,27 @@
 //! `adapters::graph_expansion_repo` — PostgreSQL bounded BFS for ADR-0146 online graph expansion.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-retrieval, sqlx, uuid];
+//! Depends-on: crates=[async-trait, humaux-application, humaux-contracts, humaux-domain, humaux-retrieval, sqlx, uuid];
 //!   services=[PostgreSQL(role_gateway) r=[private.memory_records, private.memory_subjects, private.project_subject_relations,
 //!   private.project_subject_relation_evidence, private.project_task_relations, private.project_task_relation_evidence,
 //!   private.subject_relations, private.subject_relation_evidence, private.subjects, private.evidence_objects]
 //!   x=[private.memory_in_project, private.visibility_allowed]]; env=[];
 //!   modules=[adapters::attribution_repo, adapters::postgres, adapters::read_materialize, application::graph_expansion_port,
-//!   domain::attribution, domain::authority, domain::error, domain::ids, domain::subject, retrieval::graph]
-//! Called-by: [tests]
+//!   contracts::config_registry, domain::attribution, domain::authority, domain::error, domain::ids, domain::subject, retrieval::envelope, retrieval::graph]
+//! Called-by: [gateway::recall, tests]
 //! Invariants: [one REPEATABLE READ READ ONLY gateway transaction; one advisory slot; hidden nodes cannot bridge; mentions and code edges are not traversed]
 //! Spec: ADR-0146; ADR-0145; ADR-0130; ADR-0134
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use humaux_application::graph_expansion_port::{GraphExpansionPort, GraphExpansionRequest};
+use humaux_contracts::config_registry::GraphExpansionConfig;
 use humaux_domain::attribution::{MemoryAttribution, ProjectLink};
 use humaux_domain::authority::MemoryId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::{ProjectId, TaskId};
 use humaux_domain::subject::SubjectId;
+use humaux_retrieval::envelope::graph_expand_capped_degradation;
 use humaux_retrieval::graph::{
     GraphExpansionBudget, GraphItem, GraphLeg, GraphLegStatus, GraphNodeId, GraphPath,
     GraphTruncationReason, MAX_PATHS_PER_ITEM,
@@ -64,29 +66,94 @@ impl GraphExpansionPort for GraphExpansionRepo<'_> {
         set_authorization_local(&mut txn, req.authorization.tenant_id().0, user_id.0).await?;
         if !acquire_slot(&mut txn, req.budget.max_concurrent_queries).await? {
             let _ = txn.rollback().await;
-            return Ok(GraphLeg::skipped_no_slot());
+            return Ok(emit_graph_leg(GraphLeg::skipped_no_slot()));
         }
         let started = Instant::now();
         match expand_in_txn(&mut txn, req, started).await {
             Ok(leg) => {
                 txn.commit().await.map_err(db_error)?;
-                Ok(leg)
+                Ok(emit_graph_leg(leg))
             }
             Err(ExpandFail::TimedOut(layers)) => {
                 let _ = txn.rollback().await;
-                Ok(GraphLeg::timed_out(layers))
+                Ok(emit_graph_leg(GraphLeg::timed_out(layers)))
             }
             Err(ExpandFail::Code(code)) => {
                 let timed_out = cancelled_by_wall_budget(&mut txn, &req.budget, started).await;
                 let _ = txn.rollback().await;
                 if timed_out {
-                    Ok(GraphLeg::timed_out(0))
+                    Ok(emit_graph_leg(GraphLeg::timed_out(0)))
                 } else {
                     Err(code)
                 }
             }
         }
     }
+}
+
+fn emit_graph_leg(leg: GraphLeg) -> GraphLeg {
+    let _ = graph_expand_capped_degradation(&leg);
+    leg
+}
+
+/// ADR-0146 shadow sample rate. Default stays 0 until E-M28-1 and owner approval.
+#[must_use]
+pub fn graph_shadow_sample_rate() -> f64 {
+    GraphExpansionConfig::resolve(&BTreeMap::new())
+        .map(|config| config.shadow_sample_rate)
+        .unwrap_or(0.0)
+}
+
+/// Deterministic shadow sample. Rate 0, negative, and NaN skip; rate 1 always samples.
+#[must_use]
+pub fn should_sample_shadow(sample_rate: f64, seed_key: u64) -> bool {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return false;
+    }
+    if sample_rate >= 1.0 {
+        return true;
+    }
+    shadow_sample_unit(seed_key) < sample_rate
+}
+
+fn shadow_sample_unit(seed_key: u64) -> f64 {
+    let mut mixed = seed_key.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^= mixed >> 31;
+    (mixed >> 11) as f64 / ((1_u64 << 53) as f64)
+}
+
+fn mix_shadow_bytes(hash: &mut u64, bytes: &[u8]) {
+    for byte in bytes {
+        *hash ^= u64::from(*byte);
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+/// Hash tenant, seed ids, and valid-at so the same request always samples the same way.
+#[must_use]
+pub fn shadow_sample_key(req: &GraphExpansionRequest) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    mix_shadow_bytes(&mut hash, req.authorization.tenant_id().0.as_bytes());
+    for id in &req.seed_memory_ids {
+        mix_shadow_bytes(&mut hash, id.as_bytes());
+    }
+    mix_shadow_bytes(&mut hash, &req.valid_at.unix_timestamp().to_le_bytes());
+    hash
+}
+
+/// Metrics-only shadow expansion. Unsampled requests record nothing and never return a serving leg.
+pub async fn observe_shadow_graph_expansion(
+    pool: &RuntimeDbPool,
+    req: &GraphExpansionRequest,
+    sample_rate: f64,
+) -> Result<(), ErrorCode> {
+    if !should_sample_shadow(sample_rate, shadow_sample_key(req)) {
+        return Ok(());
+    }
+    let _ = GraphExpansionRepo::new(pool).expand(req).await?;
+    Ok(())
 }
 
 enum ExpandFail {
@@ -221,7 +288,7 @@ async fn expand_in_txn(
 ) -> Result<GraphLeg, ExpandFail> {
     let budget = req.budget;
     arm_timeout(txn, &budget, started, 0).await?;
-    let seeds = visible_seeds(txn, req).await?;
+    let (seeds, seed_capped) = visible_seeds(txn, req).await?;
     if seeds.is_empty() {
         return Ok(GraphLeg::empty(0));
     }
@@ -267,7 +334,7 @@ async fn expand_in_txn(
         .await?;
     }
 
-    recheck_and_build(txn, req, items, truncation, layers_scanned).await
+    recheck_and_build(txn, req, items, truncation, layers_scanned, seed_capped).await
 }
 
 fn admit_seeds(
@@ -414,7 +481,7 @@ fn record_output(
 async fn visible_seeds(
     txn: &mut Txn<'_>,
     req: &GraphExpansionRequest,
-) -> Result<Vec<MemoryId>, ExpandFail> {
+) -> Result<(Vec<MemoryId>, bool), ExpandFail> {
     let mut unique = Vec::new();
     for id in &req.seed_memory_ids {
         if !unique.contains(id) {
@@ -426,18 +493,14 @@ async fn visible_seeds(
         .map_err(ExpandFail::Code)?;
     let visible: HashSet<Uuid> = visible.into_iter().collect();
     let mut seeds = Vec::new();
-    let mut index = 0;
-    while seeds.len() < req.budget.max_seeds as usize && index < unique.len() {
-        let id = unique[index % unique.len()];
-        index += 1;
-        if visible.contains(&id) && !seeds.iter().any(|seed: &MemoryId| seed.0 == id) {
+    for id in unique {
+        if visible.contains(&id) {
             seeds.push(MemoryId(id));
         }
-        if index >= unique.len() {
-            break;
-        }
     }
-    Ok(seeds)
+    let seed_capped = seeds.len() > req.budget.max_seeds as usize;
+    seeds.truncate(req.budget.max_seeds as usize);
+    Ok((seeds, seed_capped))
 }
 
 fn admit_state(
@@ -794,6 +857,7 @@ async fn recheck_and_build(
     items: HashMap<Uuid, Vec<GraphPath>>,
     mut truncation: GraphTruncationReason,
     layers_scanned: u32,
+    seed_capped: bool,
 ) -> Result<GraphLeg, ExpandFail> {
     let mut memory_ids = Vec::new();
     let mut subject_ids = Vec::new();
@@ -861,6 +925,9 @@ async fn recheck_and_build(
     if built.len() as u32 > req.budget.max_output_nodes {
         built.truncate(req.budget.max_output_nodes as usize);
         truncation = GraphTruncationReason::OutputNodeCap;
+    }
+    if truncation == GraphTruncationReason::None && seed_capped {
+        truncation = GraphTruncationReason::SeedCap;
     }
     let status = if truncation != GraphTruncationReason::None {
         GraphLegStatus::Truncated
@@ -948,4 +1015,31 @@ async fn visible_projects(
         }
     }
     Ok(visible)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_sample_shadow;
+
+    fn sampled(rate: f64) -> usize {
+        (0..1000_u64)
+            .filter(|key| should_sample_shadow(rate, *key))
+            .count()
+    }
+
+    #[test]
+    fn shadow_sample_rate_is_deterministic_and_proportional() {
+        assert_eq!(sampled(0.0), 0);
+        assert_eq!(sampled(1.0), 1000);
+        let quarter = sampled(0.25);
+        assert!(
+            (100..=400).contains(&quarter),
+            "rate 0.25 sampled {quarter} of 1000 keys"
+        );
+        assert!(!should_sample_shadow(f64::NAN, 7));
+        assert_eq!(
+            should_sample_shadow(0.25, 42),
+            should_sample_shadow(0.25, 42)
+        );
+    }
 }

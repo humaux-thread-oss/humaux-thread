@@ -1,6 +1,6 @@
 //! `retrieval::envelope` — §23 Recall Result Envelope.
-//! Depends-on: crates=[humaux-domain, humaux-telemetry, serde, serde_json]; services=[]; env=[]; modules=[domain::context::budget_views, domain::error, domain::grounding_read, retrieval::compiler, retrieval::completeness, retrieval::planner, retrieval::request, telemetry::degrade]
-//! Called-by: [application::brief, adapters::context_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
+//! Depends-on: crates=[humaux-domain, humaux-telemetry, serde, serde_json]; services=[]; env=[]; modules=[domain::context::budget_views, domain::error, domain::grounding_read, retrieval::compiler, retrieval::completeness, retrieval::graph, retrieval::planner, retrieval::request, telemetry::degrade]
+//! Called-by: [application::brief, adapters::context_repo, adapters::graph_expansion_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
 //! Invariants: [A2 compares the Qdrant point count with the ledger's ProjectionReads points, never with ticket
 //!   counts (ADR-0057 D-A); build_projection_block is the only place completeness_ratio / current are computed
 //!   and the only producer of PROJECTION_INVISIBLE_LOSS / PROJECTION_LAG, composed loss-then-lag (ADR-0057 D-E);
@@ -10,13 +10,13 @@
 //!   only producer of COMPLETENESS_UNKNOWN and pairs it with ErrorCode::CannotEstablishCompleteness when completeness
 //!   is required (§52.2, §53.1); embed_provider_timeout_degradation is the only producer of EMBED_PROVIDER_TIMEOUT
 //!   and fires only for a proven provider timeout (ADR-0140); egress_denied_degradation is the only producer of
-//!   EGRESS_DENIED and fires only when egress or disclosure policy returns Forbidden (§7, §53.1); totals is the only constructor of Totals
+//!   EGRESS_DENIED and fires only when egress or disclosure policy returns Forbidden (§7, §53.1); graph_expand_capped_degradation is the only producer of GRAPH_EXPAND_CAPPED and fires only for a bounded graph-leg cap (ADR-0146); totals is the only constructor of Totals
 //!   and reads ExactOutcome's fields alone, never a rendered or body length, so Exact needs the enumeration report and
 //!   a semantic or facet class never yields a total (ADR-0110 D-C, G-M13-3); FrontierBlock::new is the only place
 //!   `behind` is computed and saturates at 0, and FrontierPipelineBlock::new is the only producer of the frontier
 //!   pipeline, so `projection: null` always carries `no_checkpoint` and a missing checkpoint row is never a zero
 //!   frontier (ADR-0110 D-A, §23.1④, G-M13-2)]
-//! Spec: §7; §22.0; §22.1; §23; §23.1; §23.1④; §41.2; §52.2; §53.1; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C; ADR-0140
+//! Spec: §7; §22.0; §22.1; §23; §23.1; §23.1④; §41.2; §52.2; §53.1; ADR-0057; ADR-0061 D-C; ADR-0083 D-C; ADR-0110 D-A; ADR-0110 D-C; ADR-0140; ADR-0146
 //!
 //! Assembles the five blocks
 //! (`pipeline` / `completeness` / `provenance` / `freshness` / `grounding`) and, most
@@ -40,6 +40,7 @@ use crate::completeness::{
 use humaux_domain::context::budget_views::MandatoryOverflow;
 
 use crate::compiler::ContextOutcome;
+use crate::graph::{GraphLeg, GraphLegStatus, GraphTruncationReason};
 use crate::planner::{PlannerDecision, QueryClass};
 use crate::request::{
     IntentKind, ProfileFingerprint, RegisteredRetrievalProfile, RetrievalRequest, candidate_depth,
@@ -989,6 +990,36 @@ pub fn egress_denied_degradation(
             .into_vec(),
         Ok(()) | Err(_) => Vec::new(),
     }
+}
+
+/// ADR-0146 / §53.1: the one place `GRAPH_EXPAND_CAPPED` fires — through `abstain()` — when a
+/// bounded graph leg is truncated by a real expansion cap.
+///
+/// Empty, skipped, and timed-out legs stay distinguishable and return `Vec::new()` without
+/// touching `degrade_total`.
+#[must_use]
+pub fn graph_expand_capped_degradation(leg: &GraphLeg) -> Vec<DegradeCode> {
+    if graph_leg_hit_expansion_cap(leg) {
+        abstain(DegradeCode::GraphExpandCapped, ())
+            .degradations
+            .into_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+fn graph_leg_hit_expansion_cap(leg: &GraphLeg) -> bool {
+    !leg.complete
+        && leg.status == GraphLegStatus::Truncated
+        && matches!(
+            leg.truncation_reason,
+            GraphTruncationReason::SeedCap
+                | GraphTruncationReason::DepthCap
+                | GraphTruncationReason::NeighborCap
+                | GraphTruncationReason::OutputNodeCap
+                | GraphTruncationReason::TraversalStateCap
+                | GraphTruncationReason::CandidateEdgeCap
+        )
 }
 
 /// ADR-0140 D-G: called after authorized sparse retrieval and hydration succeed.
@@ -3842,6 +3873,73 @@ mod tests {
         assert_eq!(DegradeCode::EgressDenied.line_format(), "EGRESS_DENIED");
         assert_eq!(
             humaux_telemetry::degrade::degrade_total_count(DegradeCode::EgressDenied),
+            before + 1
+        );
+    }
+
+    fn capped_leg() -> GraphLeg {
+        GraphLeg::try_new(
+            GraphLegStatus::Truncated,
+            vec![
+                crate::graph::GraphItem::new(
+                    humaux_domain::authority::MemoryId::parse(
+                        "00000000-0000-7000-8000-000000000002",
+                    )
+                    .unwrap(),
+                    Vec::new(),
+                )
+                .unwrap(),
+            ],
+            GraphTruncationReason::NeighborCap,
+            2,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn graph_expand_capped_degradation_fires_only_for_a_bounded_cap() {
+        let before = humaux_telemetry::degrade::degrade_total_count(DegradeCode::GraphExpandCapped);
+        let completed = GraphLeg::try_new(
+            GraphLegStatus::Completed,
+            vec![
+                crate::graph::GraphItem::new(
+                    humaux_domain::authority::MemoryId::parse(
+                        "00000000-0000-7000-8000-000000000002",
+                    )
+                    .unwrap(),
+                    Vec::new(),
+                )
+                .unwrap(),
+            ],
+            GraphTruncationReason::None,
+            1,
+        )
+        .unwrap();
+        for leg in [
+            completed,
+            GraphLeg::empty(1),
+            GraphLeg::skipped_no_slot(),
+            GraphLeg::timed_out(1),
+        ] {
+            assert!(
+                graph_expand_capped_degradation(&leg).is_empty(),
+                "complete, empty, skipped, and timed-out legs must not emit GraphExpandCapped"
+            );
+        }
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::GraphExpandCapped),
+            before,
+            "non-cap graph legs must not increment degrade_total"
+        );
+
+        let codes = graph_expand_capped_degradation(&capped_leg());
+        assert_eq!(codes, vec![DegradeCode::GraphExpandCapped]);
+        assert_eq!(
+            DegradeCode::GraphExpandCapped.line_format(),
+            "GRAPH_EXPAND_CAPPED"
+        );
+        assert_eq!(
+            humaux_telemetry::degrade::degrade_total_count(DegradeCode::GraphExpandCapped),
             before + 1
         );
     }
