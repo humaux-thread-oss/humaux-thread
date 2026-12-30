@@ -255,6 +255,35 @@ fn family_lock_key(family: &StreamFamily) -> String {
     )
 }
 
+/// ADR-0140 / §16.3: returns how many issued tickets remain ahead of `projection_highwater` on
+/// `version`, or `0` if the checkpoint row is absent or caught up.
+async fn shadow_watermark_lag_in_txn(
+    txn: &mut Txn<'_>,
+    family: &StreamFamily,
+    version: &str,
+) -> Result<u64, sqlx::Error> {
+    let watermarks: Option<(i64, i64)> = bind_family(
+        sqlx::query(&format!(
+            "SELECT issued_highwater, projection_highwater FROM projection.stream_checkpoints \
+             WHERE {FAMILY_WHERE} AND projection_version = $6"
+        )),
+        family,
+    )
+    .bind(version)
+    .fetch_optional(&mut **txn)
+    .await?
+    .map(|row| -> Result<(i64, i64), sqlx::Error> {
+        Ok((
+            row.try_get::<i64, _>("issued_highwater")?,
+            row.try_get::<i64, _>("projection_highwater")?,
+        ))
+    })
+    .transpose()?;
+    Ok(watermarks
+        .and_then(|(issued, projected)| (projected < issued).then(|| (issued - projected) as u64))
+        .unwrap_or(0))
+}
+
 /// Switches serving versions atomically after the §16.3 criteria pass, under the maintenance-only grant (§6.2.2).
 pub async fn switch_projection_version(
     pool: &MaintenanceDbPool,
@@ -302,6 +331,8 @@ pub async fn switch_projection_version(
     .await?
     .try_get("n")?;
 
+    let shadow_watermark_lag = shadow_watermark_lag_in_txn(&mut txn, family, new_version).await?;
+
     // Validate the count tags against the compared database versions before passing counts to the switch gate (§16.3).
     let mut rejections = Vec::new();
     let checked_shadow = match visible_shadow {
@@ -326,7 +357,7 @@ pub async fn switch_projection_version(
         visible_serving: checked_serving,
         // ADR-0017: no serving row for this family ⇒ first activation of a projection version.
         first_activation: current_serving_version.is_none(),
-        shadow_open_gaps: shadow_open_gaps as u64,
+        shadow_open_gaps: (shadow_open_gaps as u64).saturating_add(shadow_watermark_lag),
         continuation,
     };
     if let Err(mut criteria_rejections) = evaluate_switch(&criteria) {

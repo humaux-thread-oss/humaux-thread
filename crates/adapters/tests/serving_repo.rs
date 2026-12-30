@@ -30,7 +30,7 @@ use humaux_adapters::postgres::{MaintenanceDbPool, RuntimeDbPool};
 use humaux_adapters::serving_repo::{self, SwitchOutcome};
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
-use humaux_projection::serving::{ContinuationVerdict, StreamFamily};
+use humaux_projection::serving::{ContinuationVerdict, StreamFamily, SwitchRejection};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::error::SqlState;
 use postgres::{Client, GenericClient, NoTls};
@@ -1619,6 +1619,467 @@ fn serving_version_rejects_family_outside_authenticated_tenant() {
                 result,
                 Err(serving_repo::ServingRepoError::CrossTenant)
             ));
+        },
+    );
+}
+
+// ---- ADR-0140 / M11-EMB4: 1024d -> 384d dual-generation shadow backfill, switch & rollback ----
+
+const V4_1024D_VERSION: &str = "text-embedding-v4@2026-08";
+const A8M_384D_VERSION: &str = "bekko-embedding-v1-a8m@0123456789abcdef0123456789abcdef01234567";
+
+fn seed_checkpoint_with_watermarks(
+    admin: &mut Client,
+    family: &StreamFamily,
+    version: &str,
+    serving: bool,
+    shadow: bool,
+    issued_highwater: i64,
+    projection_highwater: i64,
+) {
+    admin
+        .execute(
+            "INSERT INTO projection.stream_checkpoints \
+               (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version, \
+                issued_highwater, projection_highwater, serving, shadow) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[
+                &family.tenant_id.0,
+                &family.scope_kind,
+                &family.scope_id,
+                &family.domain,
+                &family.projection_kind,
+                &version,
+                &issued_highwater,
+                &projection_highwater,
+                &serving,
+                &shadow,
+            ],
+        )
+        .expect("seed watermarked stream_checkpoints row");
+}
+
+fn seed_stream_log_rows(
+    admin: &mut Client,
+    family: &StreamFamily,
+    version: &str,
+    seqs: std::ops::RangeInclusive<i64>,
+    state: &str,
+) {
+    let now = SystemTime::now();
+    let settled = matches!(
+        state,
+        "DONE" | "SKIPPED_BY_POLICY" | "FAILED" | "TOMBSTONED"
+    )
+    .then_some(now);
+    for seq in seqs {
+        admin
+            .execute(
+                "INSERT INTO projection.stream_log \
+                   (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version, \
+                    stream_seq, commit_seq, state, issued_at, settled_at) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10)",
+                &[
+                    &family.tenant_id.0,
+                    &family.scope_kind,
+                    &family.scope_id,
+                    &family.domain,
+                    &family.projection_kind,
+                    &version,
+                    &seq,
+                    &state,
+                    &now,
+                    &settled,
+                ],
+            )
+            .expect("seed stream_log row");
+    }
+}
+
+fn read_watermarks(admin: &mut Client, family: &StreamFamily, version: &str) -> (i64, i64) {
+    let row = admin
+        .query_one(
+            "SELECT issued_highwater, projection_highwater FROM projection.stream_checkpoints \
+             WHERE tenant_id=$1 AND scope_kind=$2 AND scope_id=$3 AND domain=$4 \
+               AND projection_kind=$5 AND projection_version=$6",
+            &[
+                &family.tenant_id.0,
+                &family.scope_kind,
+                &family.scope_id,
+                &family.domain,
+                &family.projection_kind,
+                &version,
+            ],
+        )
+        .expect("checkpoint row must exist");
+    (row.get(0), row.get(1))
+}
+
+fn read_serving(handle: &Handle, family: &StreamFamily) -> Option<String> {
+    handle
+        .rt
+        .block_on(serving_repo::serving_version(
+            &handle.runtime,
+            &handle.auth,
+            family,
+        ))
+        .expect("serving_version read")
+}
+
+fn try_switch(
+    handle: &Handle,
+    family: &StreamFamily,
+    target: &str,
+    shadow_count: u64,
+    serving_version: &str,
+    serving_count: u64,
+    verdict: ContinuationVerdict,
+) -> SwitchOutcome {
+    handle
+        .rt
+        .block_on(serving_repo::switch_projection_version(
+            &handle.maintenance,
+            family,
+            target,
+            Some((target.to_owned(), shadow_count)),
+            Some((serving_version.to_owned(), serving_count)),
+            verdict,
+        ))
+        .expect("switch_projection_version call")
+}
+
+fn advance_shadow_backfill(
+    admin: &mut Client,
+    family: &StreamFamily,
+    version: &str,
+    from_seq: i64,
+    up_to_seq: i64,
+) {
+    seed_stream_log_rows(admin, family, version, from_seq..=up_to_seq, "DONE");
+    admin
+        .execute(
+            "UPDATE projection.stream_checkpoints SET projection_highwater=$4 \
+             WHERE tenant_id=$1 AND scope_id=$2 AND projection_version=$3",
+            &[&family.tenant_id.0, &family.scope_id, &version, &up_to_seq],
+        )
+        .expect("advance shadow projection_highwater");
+}
+
+fn read_checkpoint_updated_at(
+    admin: &mut Client,
+    family: &StreamFamily,
+    version: &str,
+) -> SystemTime {
+    admin
+        .query_one(
+            "SELECT updated_at FROM projection.stream_checkpoints \
+             WHERE tenant_id=$1 AND scope_id=$2 AND projection_version=$3",
+            &[&family.tenant_id.0, &family.scope_id, &version],
+        )
+        .expect("read checkpoint updated_at")
+        .get(0)
+}
+
+/// ADR-0140 / M11-EMB4: initializing and backfilling the 384d `bekko-embedding-v1-a8m` shadow
+/// generation alongside active 1024d `text-embedding-v4@2026-08` keeps `serving_version()` pinned
+/// to `text-embedding-v4@2026-08` with zero mutations to the active generation's checkpoint or log.
+#[test]
+fn emb4_shadow_384d_backfill_keeps_1024d_serving_active_without_source_rewrite() {
+    run_db_fixture::<ServingFixture, _>(
+        "emb4_shadow_384d_backfill_keeps_1024d_serving_active_without_source_rewrite",
+        |mut handle| {
+            let f = family(&handle);
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                V4_1024D_VERSION,
+                true,
+                false,
+                10,
+                10,
+            );
+            seed_stream_log_rows(&mut handle.admin, &f, V4_1024D_VERSION, 1..=10, "DONE");
+            let v4_updated_before =
+                read_checkpoint_updated_at(&mut handle.admin, &f, V4_1024D_VERSION);
+
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                A8M_384D_VERSION,
+                false,
+                true,
+                10,
+                0,
+            );
+
+            for (from_seq, progress) in [(0_i64, 0_i64), (1, 5), (6, 10)] {
+                if progress > 0 {
+                    advance_shadow_backfill(
+                        &mut handle.admin,
+                        &f,
+                        A8M_384D_VERSION,
+                        from_seq,
+                        progress,
+                    );
+                }
+                assert_eq!(
+                    read_serving(&handle, &f).as_deref(),
+                    Some(V4_1024D_VERSION),
+                    "active serving stays on 1024d v4 during shadow backfill (progress={progress})"
+                );
+                let state = handle
+                    .rt
+                    .block_on(serving_repo::family_read_state(
+                        &handle.runtime,
+                        &handle.auth,
+                        &f.with_version(A8M_384D_VERSION),
+                        serving_repo::UnservedLedger::Skip,
+                    ))
+                    .expect("family_read_state");
+                assert!(state.initialized);
+                assert_eq!(state.serving.as_deref(), Some(V4_1024D_VERSION));
+            }
+
+            assert_eq!(
+                read_checkpoint_updated_at(&mut handle.admin, &f, V4_1024D_VERSION),
+                v4_updated_before
+            );
+            let v4_done_rows: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM projection.stream_log \
+                     WHERE tenant_id=$1 AND scope_id=$2 AND projection_version=$3 AND state='DONE'",
+                    &[&f.tenant_id.0, &f.scope_id, &V4_1024D_VERSION],
+                )
+                .expect("count v4 rows")
+                .get(0);
+            assert_eq!(v4_done_rows, 10);
+            assert_eq!(
+                read_watermarks(&mut handle.admin, &f, V4_1024D_VERSION),
+                (10, 10)
+            );
+            assert_eq!(
+                read_watermarks(&mut handle.admin, &f, A8M_384D_VERSION),
+                (10, 10)
+            );
+        },
+    );
+}
+
+/// ADR-0140 / M11-EMB4 red tests: atomic serving switch is refused whenever the 384d shadow
+/// generation has an incomplete/lagging projection watermark, a visible count mismatch, an open
+/// gap, or a non-pass continuation verdict; active serving remains on `text-embedding-v4@2026-08`.
+#[test]
+fn emb4_partial_384d_backfill_refuses_atomic_switch_and_keeps_1024d_serving() {
+    run_db_fixture::<ServingFixture, _>(
+        "emb4_partial_384d_backfill_refuses_atomic_switch_and_keeps_1024d_serving",
+        |mut handle| {
+            let f = family(&handle);
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                V4_1024D_VERSION,
+                true,
+                false,
+                10,
+                10,
+            );
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                A8M_384D_VERSION,
+                false,
+                true,
+                10,
+                6,
+            );
+            seed_stream_log_rows(&mut handle.admin, &f, A8M_384D_VERSION, 1..=6, "DONE");
+
+            // 1. Lagging projection watermark (6 < 10) refused even with equal visible counts.
+            assert_eq!(
+                try_switch(
+                    &handle,
+                    &f,
+                    A8M_384D_VERSION,
+                    10,
+                    V4_1024D_VERSION,
+                    10,
+                    ContinuationVerdict::Pass,
+                ),
+                SwitchOutcome::Rejected(vec![SwitchRejection::OpenGaps])
+            );
+            assert_eq!(read_serving(&handle, &f).as_deref(), Some(V4_1024D_VERSION));
+
+            // Align shadow watermark to (10, 10) for isolated count/verdict/gap fault checks.
+            advance_shadow_backfill(&mut handle.admin, &f, A8M_384D_VERSION, 7, 10);
+
+            // 2. Visible count mismatch (shadow missing 1 visible point).
+            assert_eq!(
+                try_switch(
+                    &handle,
+                    &f,
+                    A8M_384D_VERSION,
+                    9,
+                    V4_1024D_VERSION,
+                    10,
+                    ContinuationVerdict::Pass,
+                ),
+                SwitchOutcome::Rejected(vec![SwitchRejection::VisibleMismatch])
+            );
+
+            // 3. Non-pass continuation verdicts refused even with watermark + count parity.
+            for verdict in [
+                ContinuationVerdict::Fail,
+                ContinuationVerdict::Inconclusive,
+                ContinuationVerdict::CannotEstablish,
+            ] {
+                assert_eq!(
+                    try_switch(
+                        &handle,
+                        &f,
+                        A8M_384D_VERSION,
+                        10,
+                        V4_1024D_VERSION,
+                        10,
+                        verdict,
+                    ),
+                    SwitchOutcome::Rejected(vec![SwitchRejection::BenchmarkNotPass])
+                );
+            }
+
+            // 4. Open gap on shadow version (FAILED row) refused even at aligned watermarks.
+            seed_gap_row(&mut handle.admin, &f, A8M_384D_VERSION, 11);
+            assert_eq!(
+                try_switch(
+                    &handle,
+                    &f,
+                    A8M_384D_VERSION,
+                    10,
+                    V4_1024D_VERSION,
+                    10,
+                    ContinuationVerdict::Pass,
+                ),
+                SwitchOutcome::Rejected(vec![SwitchRejection::OpenGaps])
+            );
+
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, V4_1024D_VERSION),
+                (true, false)
+            );
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, A8M_384D_VERSION),
+                (false, true)
+            );
+            assert_eq!(read_serving(&handle, &f).as_deref(), Some(V4_1024D_VERSION));
+        },
+    );
+}
+
+/// ADR-0140 / M11-EMB4 green switch & reversible rollback proof: once 384d shadow achieves full
+/// watermark + count parity with zero open gaps, atomic serving switch promotes it cleanly, and
+/// rolling back restores the still-intact 1024d `text-embedding-v4@2026-08` generation atomically.
+#[test]
+fn emb4_atomic_switch_to_384d_and_reversible_rollback_to_1024d() {
+    run_db_fixture::<ServingFixture, _>(
+        "emb4_atomic_switch_to_384d_and_reversible_rollback_to_1024d",
+        |mut handle| {
+            let f = family(&handle);
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                V4_1024D_VERSION,
+                true,
+                false,
+                10,
+                10,
+            );
+            seed_checkpoint_with_watermarks(
+                &mut handle.admin,
+                &f,
+                A8M_384D_VERSION,
+                false,
+                true,
+                10,
+                10,
+            );
+            seed_stream_log_rows(&mut handle.admin, &f, V4_1024D_VERSION, 1..=10, "DONE");
+            seed_stream_log_rows(&mut handle.admin, &f, A8M_384D_VERSION, 1..=10, "DONE");
+
+            // Forward switch: 1024d -> 384d.
+            let promoted = handle
+                .rt
+                .block_on(serving_repo::switch_projection_version(
+                    &handle.maintenance,
+                    &f,
+                    A8M_384D_VERSION,
+                    Some((A8M_384D_VERSION.to_owned(), 10)),
+                    Some((V4_1024D_VERSION.to_owned(), 10)),
+                    ContinuationVerdict::Pass,
+                ))
+                .expect("forward switch");
+            assert_eq!(promoted, SwitchOutcome::Switched);
+            assert_eq!(
+                handle
+                    .rt
+                    .block_on(serving_repo::serving_version(
+                        &handle.runtime,
+                        &handle.auth,
+                        &f
+                    ))
+                    .expect("serving after promotion")
+                    .as_deref(),
+                Some(A8M_384D_VERSION)
+            );
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, A8M_384D_VERSION),
+                (true, false)
+            );
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, V4_1024D_VERSION),
+                (false, false)
+            );
+            assert_eq!(
+                read_watermarks(&mut handle.admin, &f, V4_1024D_VERSION),
+                (10, 10)
+            );
+
+            // Reversible rollback: 384d -> intact 1024d.
+            let rolled_back = handle
+                .rt
+                .block_on(serving_repo::switch_projection_version(
+                    &handle.maintenance,
+                    &f,
+                    V4_1024D_VERSION,
+                    Some((V4_1024D_VERSION.to_owned(), 10)),
+                    Some((A8M_384D_VERSION.to_owned(), 10)),
+                    ContinuationVerdict::Pass,
+                ))
+                .expect("rollback switch");
+            assert_eq!(rolled_back, SwitchOutcome::Switched);
+            assert_eq!(
+                handle
+                    .rt
+                    .block_on(serving_repo::serving_version(
+                        &handle.runtime,
+                        &handle.auth,
+                        &f
+                    ))
+                    .expect("serving after rollback")
+                    .as_deref(),
+                Some(V4_1024D_VERSION)
+            );
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, V4_1024D_VERSION),
+                (true, false)
+            );
+            assert_eq!(
+                read_serving_flags(&mut handle.admin, &f, A8M_384D_VERSION),
+                (false, false)
+            );
+            assert_eq!(
+                read_watermarks(&mut handle.admin, &f, A8M_384D_VERSION),
+                (10, 10)
+            );
         },
     );
 }

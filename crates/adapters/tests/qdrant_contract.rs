@@ -32,7 +32,7 @@ use humaux_adapters::qdrant::{
     RetrievalFamily, ShardingMethod, TenantPlacementRow, VisibleCountFilter, WriteOrdering,
     condition_to_filter, count_body, create_collection_body, dense_query_body, ha_profile_for,
     may_advance_checkpoint, query_dense, shard_key_body, subject_index_body, tenant_index_body,
-    upsert, upsert_point_body, verify_visible, visible_count,
+    upsert, upsert_fenced, upsert_point_body, verify_visible, visible_count,
 };
 use humaux_adapters::retrieval_provisioning::{
     QdrantFace, collection_generation, collection_setup_puts, collection_setup_puts_for,
@@ -1167,4 +1167,477 @@ async fn ensure_collection_for_leaves_an_existing_collection_of_another_datatype
         ],
         "the existing collection receives only the idempotent index/sparse PUTs"
     );
+}
+
+// ---- ADR-0140 / M11-EMB4: 384d shadow collection isolation & dimension fail-closed proofs ----
+
+struct MultiCollectionStub {
+    port: u16,
+    requests: Arc<Mutex<Vec<(String, String)>>>,
+    collections: Arc<Mutex<BTreeMap<String, serde_json::Value>>>,
+}
+
+impl MultiCollectionStub {
+    fn start_with_v4_1024d() -> Self {
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "private_memory_v1".to_owned(),
+            serde_json::json!({
+                "config": {"params": {
+                    "vectors": {"size": 1024, "distance": "Cosine", "datatype": "float32"},
+                    "sparse_vectors": {"bm25": {"modifier": "idf"}},
+                }},
+                "payload_schema": {
+                    "tenant_id": {"data_type": "keyword", "params": {"is_tenant": true}},
+                    "subject_ids": {"data_type": "uuid", "params": {}},
+                    "memory_id": {"data_type": "keyword", "params": {}},
+                },
+            }),
+        );
+        let collections = Arc::new(Mutex::new(initial));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind multi-collection stub");
+        let port = listener.local_addr().expect("stub address").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (observed, state) = (Arc::clone(&requests), Arc::clone(&collections));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (observed, state) = (Arc::clone(&observed), Arc::clone(&state));
+                thread::spawn(move || serve_multi_collection_request(stream, &observed, &state));
+            }
+        });
+        Self {
+            port,
+            requests,
+            collections,
+        }
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.requests.lock().expect("request lock").clone()
+    }
+
+    fn clear(&self) {
+        self.requests.lock().expect("request lock").clear();
+    }
+
+    fn vector_size(&self, name: &str) -> Option<u64> {
+        self.collections
+            .lock()
+            .expect("collections lock")
+            .get(name)?["config"]["params"]["vectors"]["size"]
+            .as_u64()
+    }
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("stub read timeout");
+    let mut raw = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).expect("read request headers");
+        if n == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head.lines();
+    let mut request_line = lines.next().expect("request line").split_whitespace();
+    let method = request_line.next().expect("method").to_owned();
+    let path = request_line.next().expect("path").to_owned();
+    let content_length = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while raw.len() < header_end + content_length {
+        let n = stream.read(&mut chunk).expect("read request body");
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    Some((method, path, raw[header_end..].to_vec()))
+}
+
+fn collection_segment(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/collections/")?;
+    let clean = rest.split('?').next().unwrap_or(rest);
+    match clean.split_once('/') {
+        Some((name, tail)) => Some((name, tail)),
+        None => Some((clean, "")),
+    }
+}
+
+fn serve_multi_collection_request(
+    mut stream: TcpStream,
+    observed: &Mutex<Vec<(String, String)>>,
+    collections: &Mutex<BTreeMap<String, serde_json::Value>>,
+) {
+    let Some((method, path, body)) = read_http_request(&mut stream) else {
+        return;
+    };
+    observed
+        .lock()
+        .expect("request lock")
+        .push((method.clone(), path.clone()));
+
+    let mut state = collections.lock().expect("collections lock");
+    let (status, response) = match (method.as_str(), collection_segment(&path)) {
+        ("GET", Some((name, ""))) => match state.get(name) {
+            Some(entry) => (200, serde_json::json!({"result": entry.clone()})),
+            None => (
+                404,
+                serde_json::json!({"status": {"error": "collection not found"}}),
+            ),
+        },
+        ("PUT", Some((name, ""))) => {
+            let create: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            state.insert(
+                name.to_owned(),
+                serde_json::json!({
+                    "config": {"params": {
+                        "vectors": create["vectors"].clone(),
+                        "sparse_vectors": create["sparse_vectors"].clone(),
+                    }},
+                    "payload_schema": {},
+                }),
+            );
+            (200, serde_json::json!({"result": true}))
+        }
+        ("PUT", Some((name, "index"))) => {
+            if let Some(entry) = state.get_mut(name) {
+                let index: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                if let Some(field) = index["field_name"].as_str() {
+                    let mut params = index["field_schema"].clone();
+                    if let Some(object) = params.as_object_mut() {
+                        object.remove("type");
+                    }
+                    entry["payload_schema"][field] = serde_json::json!({
+                        "data_type": index["field_schema"]["type"],
+                        "params": params,
+                    });
+                }
+            }
+            (200, serde_json::json!({"result": true}))
+        }
+        ("PUT", Some((name, "vectors/bm25"))) => {
+            if let Some(entry) = state.get_mut(name) {
+                let vector: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                entry["config"]["params"]["sparse_vectors"]["bm25"] = vector["sparse"].clone();
+            }
+            (200, serde_json::json!({"result": true}))
+        }
+        _ => (
+            400,
+            serde_json::json!({"status": {"error": "unexpected route"}}),
+        ),
+    };
+    drop(state);
+
+    let payload = response.to_string();
+    let reason = match status {
+        200 => "OK",
+        404 => "Not Found",
+        _ => "Bad Request",
+    };
+    let wire = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let _ = stream.write_all(wire.as_bytes());
+    let _ = stream.flush();
+}
+
+/// ADR-0140 / M11-EMB4: provisioning an isolated 384d `bekko-embedding-v1-a8m` shadow collection
+/// builds a Cosine + ADR-0083 `bm25` 384d collection alongside the live 1024d `text-embedding-v4`
+/// collection without sending any request or mutation to the 1024d collection; trying to apply a
+/// 384d spec onto the existing 1024d collection name fails closed with `collection_misconfigured`.
+#[tokio::test]
+async fn bekko_384d_shadow_spec_and_provisioning_leave_existing_1024d_collection_untouched() {
+    let stub = MultiCollectionStub::start_with_v4_1024d();
+    let face = QdrantFace::new("127.0.0.1", stub.port, "127.0.0.1/32").expect("stub face");
+
+    let v4_spec = CollectionSpec::resolve(RetrievalFamily::PrivateMemoryV1, 1024, &BTreeMap::new())
+        .expect("1024d v4 spec");
+    let a8m_spec = CollectionSpec::resolve(
+        RetrievalFamily::PrivateMemoryV1,
+        384,
+        &collection_raw(&[("qdrant.collection.generation_label", "bekko_a8m_384d")]),
+    )
+    .expect("384d a8m shadow spec");
+
+    assert_eq!(v4_spec.collection_name(), "private_memory_v1");
+    assert_eq!(
+        a8m_spec.collection_name(),
+        "private_memory_v1_bekko_a8m_384d"
+    );
+    assert_eq!(
+        a8m_spec.create_body(),
+        create_collection_body(384, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto)
+    );
+    assert_eq!(a8m_spec.create_body()["vectors"]["size"], 384);
+    assert_eq!(a8m_spec.create_body()["vectors"]["distance"], "Cosine");
+    assert_eq!(
+        a8m_spec.create_body()["sparse_vectors"]["bm25"]["modifier"],
+        "idf"
+    );
+
+    let v4_gen_before = collection_generation(&face, "private_memory_v1", 1024)
+        .await
+        .expect("1024d collection readable before shadow ensure");
+    stub.clear();
+
+    let receipt = ensure_collection_for(&face, &a8m_spec)
+        .await
+        .expect("384d shadow collection provisions cleanly");
+    assert!(receipt.created);
+    assert_eq!(receipt.name, "private_memory_v1_bekko_a8m_384d");
+    assert_eq!(receipt.dimension, 384);
+    assert_eq!(
+        stub.vector_size("private_memory_v1_bekko_a8m_384d"),
+        Some(384)
+    );
+    assert_eq!(stub.vector_size("private_memory_v1"), Some(1024));
+
+    let v4_touches: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|(_, path)| {
+            collection_segment(path).is_some_and(|(name, _)| name == "private_memory_v1")
+        })
+        .collect();
+    assert!(
+        v4_touches.is_empty(),
+        "provisioning 384d shadow must not touch existing 1024d collection: {v4_touches:?}"
+    );
+
+    let v4_gen_after = collection_generation(&face, "private_memory_v1", 1024)
+        .await
+        .expect("1024d collection intact after shadow ensure");
+    assert_eq!(v4_gen_after, v4_gen_before);
+    assert_ne!(receipt.generation, v4_gen_before.0);
+
+    // Red proof: attempting to validate or provision 384d on the existing 1024d collection fails closed.
+    let unlabelled_384 =
+        CollectionSpec::resolve(RetrievalFamily::PrivateMemoryV1, 384, &BTreeMap::new())
+            .expect("unlabelled 384d spec");
+    stub.clear();
+    let err = ensure_collection_for(&face, &unlabelled_384)
+        .await
+        .expect_err("384d ensure against live 1024d collection must fail closed");
+    assert!(
+        err.to_string().contains("collection_misconfigured"),
+        "expected collection_misconfigured, got {err}"
+    );
+    assert!(
+        !stub.requests().iter().any(|(method, path)| {
+            method == "DELETE" || (method == "PUT" && path == "/collections/private_memory_v1")
+        }),
+        "refused 384d ensure must never delete or recreate live 1024d collection"
+    );
+    assert_eq!(stub.vector_size("private_memory_v1"), Some(1024));
+
+    let cross_dim = collection_generation(&face, "private_memory_v1_bekko_a8m_384d", 1024)
+        .await
+        .expect_err("1024d check against 384d collection must fail closed");
+    assert!(cross_dim.to_string().contains("collection_misconfigured"));
+}
+
+struct DimensionEnforcingTransport {
+    dimensions: BTreeMap<String, usize>,
+    stored_counts: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl DimensionEnforcingTransport {
+    fn new(pairs: &[(&str, usize)]) -> Self {
+        Self {
+            dimensions: pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+            stored_counts: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    fn stored(&self, collection: &str) -> usize {
+        *self
+            .stored_counts
+            .lock()
+            .expect("stored lock")
+            .get(collection)
+            .unwrap_or(&0)
+    }
+}
+
+#[async_trait::async_trait]
+impl IntraCellHttpTransport for DimensionEnforcingTransport {
+    async fn execute(
+        &self,
+        _permit: &CellAccessPermit,
+        request: IntraCellRequest,
+    ) -> Result<IntraCellResponse, IntraCellError> {
+        let Some((collection, "points")) = collection_segment(&request.path) else {
+            return Ok(IntraCellResponse {
+                status: 404,
+                json_body: Some(serde_json::json!({"status": {"error": "unknown route"}})),
+            });
+        };
+        let Some(&expected_dim) = self.dimensions.get(collection) else {
+            return Ok(IntraCellResponse {
+                status: 404,
+                json_body: Some(serde_json::json!({"status": {"error": "collection not found"}})),
+            });
+        };
+        let points = request
+            .json_body
+            .as_ref()
+            .and_then(|body| body.get("points"))
+            .and_then(serde_json::Value::as_array)
+            .expect("points array");
+        for point in points {
+            let dense = match point.get("vector") {
+                Some(serde_json::Value::Array(arr)) => arr,
+                Some(serde_json::Value::Object(map)) => map
+                    .get("")
+                    .and_then(serde_json::Value::as_array)
+                    .expect("named dense vector"),
+                other => panic!("unexpected vector field: {other:?}"),
+            };
+            if dense.len() != expected_dim {
+                return Ok(IntraCellResponse {
+                    status: 400,
+                    json_body: Some(serde_json::json!({
+                        "status": {
+                            "error": format!(
+                                "Wrong input: Vector dimension error: expected dim: {expected_dim}, got {}",
+                                dense.len()
+                            )
+                        }
+                    })),
+                });
+            }
+        }
+        *self
+            .stored_counts
+            .lock()
+            .expect("stored lock")
+            .entry(collection.to_owned())
+            .or_insert(0) += points.len();
+        Ok(IntraCellResponse {
+            status: 200,
+            json_body: Some(serde_json::json!({"result": {"status": "completed"}})),
+        })
+    }
+}
+
+/// ADR-0140 / M11-EMB4 red proof: mismatched vector dimensions (1024d into 384d or 384d into
+/// 1024d) fail closed both at `CollectionSpec::validate_vector` and on wire upserts (permanent
+/// HTTP 400, `is_transient() == false`, zero stored points).
+#[tokio::test]
+async fn mismatched_vector_dimensions_fail_closed_between_384d_and_1024d_collections() {
+    let v4_spec = CollectionSpec::resolve(RetrievalFamily::PrivateMemoryV1, 1024, &BTreeMap::new())
+        .expect("1024d v4 spec");
+    let a8m_spec = CollectionSpec::resolve(
+        RetrievalFamily::PrivateMemoryV1,
+        384,
+        &collection_raw(&[("qdrant.collection.generation_label", "bekko_a8m_384d")]),
+    )
+    .expect("384d a8m spec");
+    let vec_384 = vec![0.25_f32; 384];
+    let vec_1024 = vec![0.5_f32; 1024];
+
+    assert!(a8m_spec.validate_vector(&vec_384).is_ok());
+    assert!(v4_spec.validate_vector(&vec_1024).is_ok());
+    for bad in [
+        a8m_spec.validate_vector(&vec_1024),
+        v4_spec.validate_vector(&vec_384),
+        a8m_spec.validate_vector(&{
+            let mut v = vec![0.1_f32; 384];
+            v[0] = f32::NAN;
+            v
+        }),
+    ] {
+        let err = bad.expect_err("mismatched or non-finite vector must fail closed");
+        assert!(matches!(err, QdrantTransportError::InvalidDenseQuery(_)));
+        assert!(!err.is_transient());
+    }
+
+    let transport = DimensionEnforcingTransport::new(&[
+        ("private_memory_v1", 1024),
+        ("private_memory_v1_bekko_a8m_384d", 384),
+    ]);
+    let permit = qdrant_permit();
+    let payload = sample_payload()
+        .into_indexable()
+        .expect("indexable payload");
+    let profile = ha_profile_for(QdrantOperation::NormalImmutableUpsert);
+
+    // Positive controls: matching dimensions write cleanly.
+    upsert_fenced(
+        &transport,
+        &permit,
+        &a8m_spec.collection_name(),
+        (PointId::Num(1), &payload, vec_384.clone()),
+        Some("local 384d card text"),
+        profile,
+    )
+    .await
+    .expect("384d vector into 384d collection succeeds");
+    upsert_fenced(
+        &transport,
+        &permit,
+        &v4_spec.collection_name(),
+        (PointId::Num(2), &payload, vec_1024.clone()),
+        Some("cloud 1024d card text"),
+        profile,
+    )
+    .await
+    .expect("1024d vector into 1024d collection succeeds");
+    assert_eq!(transport.stored("private_memory_v1_bekko_a8m_384d"), 1);
+    assert_eq!(transport.stored("private_memory_v1"), 1);
+
+    // Red proofs: cross-dimension writes fail closed as permanent 400 and store nothing.
+    for (target, bad_vec) in [
+        (a8m_spec.collection_name(), vec_1024.clone()),
+        (v4_spec.collection_name(), vec_384.clone()),
+    ] {
+        let unfenced_err = upsert(
+            &transport,
+            &permit,
+            &target,
+            &[(PointId::Num(10), &payload, bad_vec.clone())],
+            profile,
+        )
+        .await
+        .expect_err("mismatched unfenced upsert must fail closed");
+        assert!(matches!(
+            unfenced_err,
+            QdrantTransportError::NonSuccessStatus { status: 400, .. }
+        ));
+        assert!(!unfenced_err.is_transient());
+
+        let fenced_err = upsert_fenced(
+            &transport,
+            &permit,
+            &target,
+            (PointId::Num(11), &payload, bad_vec),
+            Some("cross-dimension text"),
+            profile,
+        )
+        .await
+        .expect_err("mismatched fenced upsert must fail closed");
+        assert!(matches!(
+            fenced_err,
+            QdrantTransportError::NonSuccessStatus { status: 400, .. }
+        ));
+        assert!(!fenced_err.is_transient());
+    }
+    assert_eq!(transport.stored("private_memory_v1_bekko_a8m_384d"), 1);
+    assert_eq!(transport.stored("private_memory_v1"), 1);
 }
