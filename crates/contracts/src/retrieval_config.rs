@@ -268,6 +268,216 @@ impl RegisteredRetrievalProfile {
     pub fn effective_config_fingerprint(&self) -> &str {
         &self.effective_config_fingerprint
     }
+
+    /// Snapshot of every stored field. Adding a field to [`RegisteredRetrievalProfile`] fails to
+    /// compile until this destructure lists it (G80-35 / §55.7).
+    #[must_use]
+    pub fn axes(&self) -> RetrievalProfileAxes {
+        let RegisteredRetrievalProfile {
+            profile_id,
+            query_transform,
+            top_k,
+            cand_multiplier,
+            leg_depth,
+            rrf_k,
+            sparse_leg_enabled,
+            sparse_timeout_ms,
+            rerank_enabled,
+            rerank_depth,
+            rerank_max_len,
+            rerank_timeout_ms,
+            rerank_threads,
+            effective_config_fingerprint,
+        } = self;
+        RetrievalProfileAxes {
+            profile_id: profile_id.clone(),
+            query_transform: *query_transform,
+            top_k: *top_k,
+            cand_multiplier: *cand_multiplier,
+            leg_depth: *leg_depth,
+            rrf_k: *rrf_k,
+            sparse_leg_enabled: *sparse_leg_enabled,
+            sparse_timeout_ms: *sparse_timeout_ms,
+            rerank_enabled: *rerank_enabled,
+            rerank_depth: *rerank_depth,
+            rerank_max_len: *rerank_max_len,
+            rerank_timeout_ms: *rerank_timeout_ms,
+            rerank_threads: *rerank_threads,
+            effective_config_fingerprint: effective_config_fingerprint.clone(),
+        }
+    }
+
+    /// Clone with a replaced stored fingerprint so G80-35 can inject a fingerprint-plus-axis fault.
+    #[must_use]
+    pub fn replace_effective_config_fingerprint(&self, fingerprint: impl Into<String>) -> Self {
+        let mut cloned = self.clone();
+        cloned.effective_config_fingerprint = fingerprint.into();
+        cloned
+    }
+
+    /// Names of every profile field that differs, including `effective_config_fingerprint`.
+    ///
+    /// A resolver-produced fingerprint that moves with exactly the changed knobs is the digest of
+    /// those knobs, not a second experimental axis. An independently replaced fingerprint is counted.
+    #[must_use]
+    pub fn changed_axes_against(&self, treatment: &Self) -> Vec<&'static str> {
+        let RegisteredRetrievalProfile {
+            profile_id: control_profile_id,
+            query_transform: control_query_transform,
+            top_k: control_top_k,
+            cand_multiplier: control_cand_multiplier,
+            leg_depth: control_leg_depth,
+            rrf_k: control_rrf_k,
+            sparse_leg_enabled: control_sparse_leg_enabled,
+            sparse_timeout_ms: control_sparse_timeout_ms,
+            rerank_enabled: control_rerank_enabled,
+            rerank_depth: control_rerank_depth,
+            rerank_max_len: control_rerank_max_len,
+            rerank_timeout_ms: control_rerank_timeout_ms,
+            rerank_threads: control_rerank_threads,
+            effective_config_fingerprint: control_effective_config_fingerprint,
+        } = self;
+        let RegisteredRetrievalProfile {
+            profile_id: treatment_profile_id,
+            query_transform: treatment_query_transform,
+            top_k: treatment_top_k,
+            cand_multiplier: treatment_cand_multiplier,
+            leg_depth: treatment_leg_depth,
+            rrf_k: treatment_rrf_k,
+            sparse_leg_enabled: treatment_sparse_leg_enabled,
+            sparse_timeout_ms: treatment_sparse_timeout_ms,
+            rerank_enabled: treatment_rerank_enabled,
+            rerank_depth: treatment_rerank_depth,
+            rerank_max_len: treatment_rerank_max_len,
+            rerank_timeout_ms: treatment_rerank_timeout_ms,
+            rerank_threads: treatment_rerank_threads,
+            effective_config_fingerprint: treatment_effective_config_fingerprint,
+        } = treatment;
+        let mut changed = Vec::new();
+        if control_profile_id != treatment_profile_id {
+            changed.push("profile_id");
+        }
+        if control_query_transform != treatment_query_transform {
+            changed.push("query_transform");
+        }
+        if control_top_k != treatment_top_k {
+            changed.push("top_k");
+        }
+        if control_cand_multiplier != treatment_cand_multiplier {
+            changed.push("cand_multiplier");
+        }
+        if control_leg_depth != treatment_leg_depth {
+            changed.push("leg_depth");
+        }
+        if control_rrf_k != treatment_rrf_k {
+            changed.push("rrf_k");
+        }
+        if control_sparse_leg_enabled != treatment_sparse_leg_enabled {
+            changed.push("sparse_leg_enabled");
+        }
+        if control_sparse_timeout_ms != treatment_sparse_timeout_ms {
+            changed.push("sparse_timeout_ms");
+        }
+        if control_rerank_enabled != treatment_rerank_enabled {
+            changed.push("rerank_enabled");
+        }
+        if control_rerank_depth != treatment_rerank_depth {
+            changed.push("rerank_depth");
+        }
+        if control_rerank_max_len != treatment_rerank_max_len {
+            changed.push("rerank_max_len");
+        }
+        if control_rerank_timeout_ms != treatment_rerank_timeout_ms {
+            changed.push("rerank_timeout_ms");
+        }
+        if control_rerank_threads != treatment_rerank_threads {
+            changed.push("rerank_threads");
+        }
+        let fingerprint_differs =
+            control_effective_config_fingerprint != treatment_effective_config_fingerprint;
+        let fingerprint_tampered =
+            fingerprint_is_tampered(self) || fingerprint_is_tampered(treatment);
+        if (fingerprint_differs && (changed.is_empty() || fingerprint_tampered))
+            || (!fingerprint_differs && !changed.is_empty())
+        {
+            changed.push("effective_config_fingerprint");
+        }
+        changed
+    }
+
+    /// Whether the stored fingerprint is the digest of this profile's knobs.
+    #[must_use]
+    pub fn fingerprint_matches_derived_knobs(&self) -> bool {
+        !fingerprint_is_tampered(self)
+    }
+}
+
+/// Every comparable field of a [`RegisteredRetrievalProfile`], including the derived fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrievalProfileAxes {
+    pub profile_id: String,
+    pub query_transform: QueryTransform,
+    pub top_k: u32,
+    pub cand_multiplier: u32,
+    pub leg_depth: u32,
+    pub rrf_k: u32,
+    pub sparse_leg_enabled: bool,
+    pub sparse_timeout_ms: u32,
+    pub rerank_enabled: bool,
+    pub rerank_depth: u32,
+    pub rerank_max_len: u32,
+    pub rerank_timeout_ms: u32,
+    pub rerank_threads: u32,
+    pub effective_config_fingerprint: String,
+}
+
+fn fingerprint_is_tampered(profile: &RegisteredRetrievalProfile) -> bool {
+    derived_effective_fingerprint(profile).as_deref()
+        != Some(profile.effective_config_fingerprint.as_str())
+}
+
+fn derived_effective_fingerprint(profile: &RegisteredRetrievalProfile) -> Option<String> {
+    let RegisteredRetrievalProfile {
+        profile_id,
+        query_transform,
+        top_k,
+        cand_multiplier,
+        leg_depth,
+        rrf_k,
+        sparse_leg_enabled,
+        sparse_timeout_ms,
+        rerank_enabled,
+        rerank_depth,
+        rerank_max_len,
+        rerank_timeout_ms,
+        rerank_threads,
+        effective_config_fingerprint: _stored_fingerprint,
+    } = profile;
+    let mut raw = BTreeMap::new();
+    raw.insert(PROFILE_ID.to_string(), profile_id.clone());
+    raw.insert(
+        QUERY_TRANSFORM.to_string(),
+        match query_transform {
+            QueryTransform::Deterministic => "deterministic".to_string(),
+        },
+    );
+    raw.insert(TOP_K.to_string(), top_k.to_string());
+    raw.insert(CAND_MULTIPLIER.to_string(), cand_multiplier.to_string());
+    raw.insert(LEG_DEPTH.to_string(), leg_depth.to_string());
+    raw.insert(RRF_K.to_string(), rrf_k.to_string());
+    raw.insert(
+        SPARSE_LEG_ENABLED.to_string(),
+        sparse_leg_enabled.to_string(),
+    );
+    raw.insert(SPARSE_TIMEOUT_MS.to_string(), sparse_timeout_ms.to_string());
+    raw.insert(RERANK_ENABLED.to_string(), rerank_enabled.to_string());
+    raw.insert(RERANK_DEPTH.to_string(), rerank_depth.to_string());
+    raw.insert(RERANK_MAX_LEN.to_string(), rerank_max_len.to_string());
+    raw.insert(RERANK_TIMEOUT_MS.to_string(), rerank_timeout_ms.to_string());
+    raw.insert(RERANK_THREADS.to_string(), rerank_threads.to_string());
+    resolve_registered_retrieval_profile(&raw)
+        .ok()
+        .map(|resolved| resolved.effective_config_fingerprint)
 }
 
 /// Parsing errors at the retrieval-specific typed boundary.
@@ -829,5 +1039,22 @@ mod tests {
             default.effective_config_fingerprint(),
             deeper.effective_config_fingerprint()
         );
+    }
+
+    #[test]
+    fn changing_effective_config_fingerprint_alongside_another_axis_counts_two_axes() {
+        let control = resolve_registered_retrieval_profile(&BTreeMap::new()).expect("defaults");
+        let mut raw = BTreeMap::new();
+        raw.insert(RERANK_ENABLED.to_string(), "true".to_string());
+        let treatment = resolve_registered_retrieval_profile(&raw).expect("rerank on");
+        assert_eq!(
+            control.changed_axes_against(&treatment),
+            vec!["rerank_enabled"]
+        );
+        let tampered = treatment.replace_effective_config_fingerprint("0".repeat(64));
+        let changed = control.changed_axes_against(&tampered);
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(changed.contains(&"rerank_enabled"));
+        assert!(changed.contains(&"effective_config_fingerprint"));
     }
 }

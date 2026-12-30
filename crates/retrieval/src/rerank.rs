@@ -10,7 +10,7 @@
 //!   on every failure and never returns scores of a model other than the pinned one (ADR-0084 D-D); `degradations`
 //!   holds the only two exits of `RERANK_PROVIDER_TIMEOUT` and `RERANK_MODEL_MISMATCH`, each through `abstain()`
 //!   (§53.1)]
-//! Spec: Baseline §23.1③; §23.3; §53.1; §53.4; ADR-0084 D-A; ADR-0084 D-C; ADR-0084 D-D
+//! Spec: Baseline §23.1③; §23.3; §53.1; §53.4; §55.5; ADR-0084 D-A; ADR-0084 D-C; ADR-0084 D-D
 //!
 //! No IO and no model: the gateway sends the texts and hands the answer to [`settle`]. The ordering step takes ids, not
 //! documents, so G-RET-15 needs no model. `Id` is whatever identifies a visible candidate (a Memory id).
@@ -257,6 +257,93 @@ pub fn degradations(failure: Option<RerankFailure>) -> Vec<DegradeCode> {
     }
 }
 
+/// §55.5 / DOD-016: pool recall, final recall, and rerank loss as one readout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecallLossDecomposition {
+    pub relevant_count: usize,
+    pub pool_hits: usize,
+    pub final_hits: usize,
+    pub pool_recall: f64,
+    pub final_recall: f64,
+    pub rerank_loss: f64,
+}
+
+/// Fail-closed errors for [`decompose_recall_loss`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecallLossError {
+    EmptyRelevant,
+    FinalIdOutsidePool,
+    EnvelopeMismatch,
+    InvariantViolation,
+}
+
+/// Exact `pool_recall`, `final_recall`, and `rerank_loss = pool_recall - final_recall`.
+///
+/// Empty `relevant_ids`, or a `final_ids` entry absent from `pool_ids`, returns `Err`.
+pub fn decompose_recall_loss<Id: Eq + Hash>(
+    relevant_ids: &[Id],
+    pool_ids: &[Id],
+    final_ids: &[Id],
+) -> Result<RecallLossDecomposition, RecallLossError> {
+    let relevant: HashSet<&Id> = relevant_ids.iter().collect();
+    if relevant.is_empty() {
+        return Err(RecallLossError::EmptyRelevant);
+    }
+    let pool: HashSet<&Id> = pool_ids.iter().collect();
+    if final_ids.iter().any(|id| !pool.contains(id)) {
+        return Err(RecallLossError::FinalIdOutsidePool);
+    }
+    let pool_hits = relevant.iter().filter(|id| pool.contains(*id)).count();
+    let final_set: HashSet<&Id> = final_ids.iter().collect();
+    let final_hits = relevant.iter().filter(|id| final_set.contains(*id)).count();
+    let relevant_count = relevant.len();
+    let pool_recall = pool_hits as f64 / relevant_count as f64;
+    let final_recall = final_hits as f64 / relevant_count as f64;
+    let decomposition = RecallLossDecomposition {
+        relevant_count,
+        pool_hits,
+        final_hits,
+        pool_recall,
+        final_recall,
+        rerank_loss: pool_recall - final_recall,
+    };
+    decomposition.sanity_invariants()?;
+    Ok(decomposition)
+}
+
+impl RecallLossDecomposition {
+    /// `0 <= final_recall <= pool_recall <= 1` and `rerank_loss == pool_recall - final_recall`.
+    pub fn sanity_invariants(&self) -> Result<(), RecallLossError> {
+        let in_unit = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
+        if !in_unit(self.pool_recall)
+            || !in_unit(self.final_recall)
+            || self.final_recall > self.pool_recall
+            || self.rerank_loss < 0.0
+            || (self.pool_recall - self.final_recall - self.rerank_loss).abs() > f64::EPSILON
+            || self.final_hits > self.pool_hits
+            || self.pool_hits > self.relevant_count
+        {
+            return Err(RecallLossError::InvariantViolation);
+        }
+        Ok(())
+    }
+
+    /// Envelope `candidate_count` / `returned` must match the pool and final id lists.
+    pub fn validate_against_envelope<Id>(
+        &self,
+        pool_ids: &[Id],
+        final_ids: &[Id],
+        candidate_count: u32,
+        returned: u32,
+    ) -> Result<(), RecallLossError> {
+        self.sanity_invariants()?;
+        if pool_ids.len() != candidate_count as usize || final_ids.len() != returned as usize {
+            return Err(RecallLossError::EnvelopeMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,6 +506,48 @@ mod tests {
         assert!(
             ModelIdentity::new("a", "r", "c", &HEX_A.to_uppercase(), HEX_B).is_none(),
             "upper-case hash"
+        );
+    }
+
+    #[test]
+    fn pool_miss_keeps_final_recall_equal_to_pool_recall() {
+        let relevant = ["a", "b", "c"];
+        let pool = ["a", "b", "x"];
+        let fin = ["a", "b"];
+        let got = decompose_recall_loss(&relevant, &pool, &fin).expect("valid pool miss");
+        assert_eq!(got.relevant_count, 3);
+        assert_eq!(got.pool_hits, 2);
+        assert_eq!(got.final_hits, 2);
+        assert!(got.pool_recall < 1.0);
+        assert_eq!(got.final_recall, got.pool_recall);
+        assert_eq!(got.rerank_loss, 0.0);
+        got.validate_against_envelope(&pool, &fin, 3, 2)
+            .expect("envelope counts");
+    }
+
+    #[test]
+    fn rerank_drop_makes_positive_loss_equal_to_recall_delta() {
+        let relevant = ["a", "b"];
+        let pool = ["a", "b", "x"];
+        let fin = ["a"];
+        let got = decompose_recall_loss(&relevant, &pool, &fin).expect("valid rerank drop");
+        assert_eq!(got.pool_recall, 1.0);
+        assert!(got.final_recall < got.pool_recall);
+        assert!(got.rerank_loss > 0.0);
+        assert_eq!(got.pool_recall - got.final_recall, got.rerank_loss);
+    }
+
+    /// Fault: a final id outside the pool, or an empty relevant set, must not invent
+    /// `final_recall > pool_recall` or a negative `rerank_loss`.
+    #[test]
+    fn decompose_recall_loss_rejects_final_id_outside_pool_and_empty_relevant() {
+        assert_eq!(
+            decompose_recall_loss(&["a"], &["a"], &["a", "injected"]),
+            Err(RecallLossError::FinalIdOutsidePool)
+        );
+        assert_eq!(
+            decompose_recall_loss::<&str>(&[], &["a"], &["a"]),
+            Err(RecallLossError::EmptyRelevant)
         );
     }
 }

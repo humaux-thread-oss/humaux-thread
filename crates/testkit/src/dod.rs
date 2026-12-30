@@ -264,6 +264,13 @@ pub const PHASE_7: &[DodVerifier] = &[
         verifier_ref: "test-lib::humaux-retrieval::one_mandatory_survives_two_hundred_higher_scoring_supplementals",
     },
     DodVerifier {
+        id: "DOD-016",
+        phase: 7,
+        fault: "decompose_recall_loss_rejects_final_id_outside_pool_and_empty_relevant",
+        kind: "test",
+        verifier_ref: "test-lib::humaux-retrieval::rerank::tests",
+    },
+    DodVerifier {
         id: "DOD-021",
         phase: 7,
         fault: "a_label_bound_to_another_fingerprint_is_refused",
@@ -304,6 +311,13 @@ pub const PHASE_7: &[DodVerifier] = &[
         fault: "every_field_change_is_a_distinct_key_and_a_miss",
         kind: "test",
         verifier_ref: "test::humaux-cache::_",
+    },
+    DodVerifier {
+        id: "DOD-087",
+        phase: 7,
+        fault: "g80_35_rejects_two_changed_axes_when_top_k_also_changes",
+        kind: "test",
+        verifier_ref: "test-lib::humaux-retrieval::counterfactual::tests",
     },
 ];
 

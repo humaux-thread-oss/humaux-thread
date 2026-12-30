@@ -25,11 +25,6 @@ owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; no evaluator, fixture or baseline_min for continuation_198_v2 (see the benchset row)"
 
 [[dod]]
-id = "DOD-016"
-owner = "M11"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no rerank stage yet, so rerank loss cannot be decomposed (card 52)"
-
-[[dod]]
 id = "DOD-018"
 owner = "M24"
 reason = "no verifier registered in crates/testkit/src/dod.rs; ProfileFingerprint exists but no benchmark runner uses it"
@@ -93,11 +88,6 @@ id = "DOD-084"
 owner = "M24"
 reason = "not yet due (Phase 14); the G5 recovery gate reads a live target"
 deferred_past_go_live = "D318: needs a live target with production observations"
-
-[[dod]]
-id = "DOD-087"
-owner = "M24-9"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no CounterfactualExperimentManifest check yet (G80-35 lands in M24-9)"
 
 [[dod]]
 id = "DOD-095"

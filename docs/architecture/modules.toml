@@ -1277,6 +1277,7 @@ files = [
   "crates/retrieval/src/candidate.rs",
   "crates/retrieval/src/compiler.rs",
   "crates/retrieval/src/completeness.rs",
+  "crates/retrieval/src/counterfactual.rs",
   "crates/retrieval/src/envelope.rs",
   "crates/retrieval/src/fusion.rs",
   "crates/retrieval/src/graph.rs",
