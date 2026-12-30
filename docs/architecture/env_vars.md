@@ -5411,6 +5411,7 @@ processes:
 modules:
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_policy_lifecycle_0132`
+- `adapters::tests::graph_analysis`
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::project_continuity_read_0137`
 - `adapters::tests::support::continuity_0137_fixture`
@@ -6916,6 +6917,7 @@ modules:
 - `adapters::tests::forget_repo`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::graph_analysis`
 - `adapters::tests::graph_expansion`
 - `adapters::tests::graph_snapshot_ddl`
 - `adapters::tests::health_snapshot`

@@ -1,0 +1,44 @@
+migration_id = "0374_graph_snapshot_live_subjects"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.memory_subjects') IS NOT NULL
+   AND to_regclass('private.subjects') IS NOT NULL
+   AND to_regclass('private.graph_snapshots') IS NOT NULL
+   AND to_regprocedure('private.graph_snapshot_live_memory_subjects(uuid,uuid[])') IS NULL
+   AND NOT has_table_privilege('role_consolidation_worker', 'private.subjects', 'SELECT')
+ AS precheck_ok
+"""
+
+postcheck = """
+SELECT to_regprocedure('private.graph_snapshot_live_memory_subjects(uuid,uuid[])') IS NOT NULL
+   AND (SELECT count(*) = 1 FROM pg_proc p
+         WHERE p.oid = 'private.graph_snapshot_live_memory_subjects(uuid,uuid[])'::regprocedure
+           AND p.prosecdef AND p.provolatile = 's'
+           AND pg_get_userbyid(p.proowner) = 'role_migration_owner'
+           AND p.proconfig = ARRAY['search_path=pg_catalog']::text[])
+   AND NOT has_function_privilege('public',
+         'private.graph_snapshot_live_memory_subjects(uuid,uuid[])', 'EXECUTE')
+   AND NOT EXISTS (
+         SELECT 1 FROM unnest(ARRAY[
+           'role_admin', 'role_gateway', 'role_private_worker',
+           'role_consolidation_worker', 'role_public_worker', 'role_retrieval_worker',
+           'role_batch_issuer', 'role_maintenance']) AS r(name)
+          WHERE has_function_privilege(r.name,
+                  'private.graph_snapshot_live_memory_subjects(uuid,uuid[])', 'EXECUTE')
+            IS DISTINCT FROM (r.name = 'role_consolidation_worker'))
+   AND NOT has_table_privilege('role_consolidation_worker', 'private.subjects', 'SELECT')
+   AND strpos(pg_get_functiondef(
+         'private.graph_snapshot_live_memory_subjects(uuid,uuid[])'::regprocedure),
+         'ms.relation = ''ABOUT''') > 0
+   AND strpos(pg_get_functiondef(
+         'private.graph_snapshot_live_memory_subjects(uuid,uuid[])'::regprocedure),
+         's.merged_into IS NULL') > 0
+   AND strpos(pg_get_functiondef(
+         'private.graph_snapshot_live_memory_subjects(uuid,uuid[])'::regprocedure),
+         'humaux.tenant_id') > 0
+ AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Drop the function in a forward migration only after snapshot export no longer calls it. Do not grant SELECT on private.subjects to role_consolidation_worker."
+backup_restore_requirement = "none (new function only; no table or row data)."
