@@ -15192,6 +15192,7 @@ read by:
 
 written by:
 - (no process): `adapters::graph_snapshot_repo`
+- (no process): `adapters::tests::graph_analysis`
 - (no process): `adapters::tests::graph_snapshot_ddl`
 
 executed by:

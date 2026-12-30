@@ -1746,6 +1746,10 @@ path = "bins/consolidation-worker/src/bootstrap.rs"
 contexts = ["knowledge_curation", "operations_platform"]
 
 [[shared_file]]
+path = "bins/consolidation-worker/src/graph_job.rs"
+contexts = ["knowledge_association", "knowledge_curation"]
+
+[[shared_file]]
 path = "crates/public-pool/src/bootstrap.rs"
 contexts = ["operations_platform", "public_knowledge"]
 
