@@ -10337,6 +10337,254 @@ fn g80_2_build_request_unique(root: &Path) -> Verdict {
 }
 
 // ============================================================================
+// §55.7 G55-7 / G80-35: mechanism.* counterfactual attribution
+// ============================================================================
+
+const G80_35_MANIFEST_STRINGS: [&str; 8] = [
+    "experiment_id",
+    "fixture_set_id",
+    "treatment_profile_fingerprint",
+    "control_profile_fingerprint",
+    "changed_axis",
+    "fixed_randomness_policy",
+    "measured_at",
+    "artifact_hash",
+];
+
+/// §55.7 / G80-35: every `mechanism.*` slice or report under `evals/` binds one complete
+/// CounterfactualExperimentManifest whose profiles differ on exactly `changed_axis`.
+fn g80_35_counterfactual_attribution(root: &Path) -> Verdict {
+    let evals = root.join("evals");
+    let files = if evals.is_dir() {
+        walk_files(&evals, &["json", "toml"])
+    } else {
+        Vec::new()
+    };
+    let mut entries = 0usize;
+    let mut violations = Vec::new();
+    for path in files {
+        match g80_35_scan_file(root, &path) {
+            Ok((found, mut file_violations)) => {
+                entries += found;
+                violations.append(&mut file_violations);
+            }
+            Err(error) => violations.push(error),
+        }
+    }
+    println!(
+        "g80-35: {entries} mechanism.* entries, {} violations",
+        violations.len()
+    );
+    if violations.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(violations)
+    }
+}
+
+fn g80_35_scan_file(root: &Path, path: &Path) -> Result<(usize, Vec<String>), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("{}: unreadable ({error})", display(root, path)))?;
+    let value = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("json") => serde_json::from_str(&text)
+            .map_err(|error| format!("{}: invalid json ({error})", display(root, path)))?,
+        Some("toml") => {
+            let parsed: toml::Value = toml::from_str(&text)
+                .map_err(|error| format!("{}: invalid toml ({error})", display(root, path)))?;
+            g80_35_toml_to_json(&parsed)
+        }
+        _ => return Ok((0, Vec::new())),
+    };
+    let mut found = Vec::new();
+    g80_35_collect_entries(&value, &mut found);
+    let mut violations = Vec::new();
+    for (name, report) in &found {
+        if let Err(reason) = g80_35_validate_entry(name, report) {
+            violations.push(format!("{}: {name}: {reason}", display(root, path)));
+        }
+    }
+    Ok((found.len(), violations))
+}
+
+fn g80_35_toml_to_json(value: &toml::Value) -> serde_json::Value {
+    match value {
+        toml::Value::String(text) => serde_json::Value::String(text.clone()),
+        toml::Value::Integer(number) => serde_json::Value::Number((*number).into()),
+        toml::Value::Float(number) => serde_json::Number::from_f64(*number)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        toml::Value::Boolean(flag) => serde_json::Value::Bool(*flag),
+        toml::Value::Datetime(stamp) => serde_json::Value::String(stamp.to_string()),
+        toml::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(g80_35_toml_to_json).collect())
+        }
+        toml::Value::Table(table) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in table {
+                map.insert(key.clone(), g80_35_toml_to_json(item));
+            }
+            serde_json::Value::Object(map)
+        }
+    }
+}
+
+fn g80_35_is_mechanism_name(name: &str) -> bool {
+    name.starts_with("mechanism.")
+}
+
+fn g80_35_collect_entries(value: &serde_json::Value, found: &mut Vec<(String, serde_json::Value)>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                if g80_35_is_mechanism_name(key) {
+                    found.push((key.clone(), item.clone()));
+                }
+                if let Some(name) = item.as_str()
+                    && g80_35_is_mechanism_name(name)
+                {
+                    found.push((name.to_string(), value.clone()));
+                }
+                g80_35_collect_entries(item, found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                g80_35_collect_entries(item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn g80_35_validate_entry(name: &str, report: &serde_json::Value) -> Result<(), String> {
+    let suffix = name.strip_prefix("mechanism.").unwrap_or("");
+    if suffix.trim().is_empty() {
+        return Err("mechanism name suffix is empty after trim".to_string());
+    }
+    let object = report
+        .as_object()
+        .ok_or_else(|| "mechanism entry is not an object with a bound manifest".to_string())?;
+    let manifest = g80_35_manifest_object(object)?;
+    g80_35_validate_manifest(manifest)?;
+    let changed_axis = g80_35_required_str(manifest, "changed_axis")?;
+    let control = g80_35_profile_object(manifest, object, "control_profile")?;
+    let treatment = g80_35_profile_object(manifest, object, "treatment_profile")?;
+    let changed = g80_35_changed_profile_fields(control, treatment);
+    if changed.len() != 1 {
+        return Err(format!(
+            "control_profile and treatment_profile differ on {} fields, expected exactly 1",
+            changed.len()
+        ));
+    }
+    if changed[0] != changed_axis {
+        return Err(format!(
+            "changed profile field {} does not equal changed_axis {changed_axis}",
+            changed[0]
+        ));
+    }
+    let control_fp = g80_35_required_str(manifest, "control_profile_fingerprint")?;
+    let treatment_fp = g80_35_required_str(manifest, "treatment_profile_fingerprint")?;
+    if control_fp == treatment_fp {
+        return Err(
+            "control_profile_fingerprint and treatment_profile_fingerprint must differ".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn g80_35_manifest_object(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<&serde_json::Map<String, serde_json::Value>, String> {
+    for key in ["manifest", "counterfactual_manifest"] {
+        if let Some(nested) = object.get(key) {
+            return nested.as_object().ok_or_else(|| {
+                format!("{key} is present but is not a CounterfactualExperimentManifest object")
+            });
+        }
+    }
+    if G80_35_MANIFEST_STRINGS
+        .iter()
+        .any(|field| object.contains_key(*field))
+        || object.contains_key("repeated_runs")
+        || object.contains_key("measured_delta")
+    {
+        return Ok(object);
+    }
+    Err("missing bound CounterfactualExperimentManifest".to_string())
+}
+
+fn g80_35_validate_manifest(
+    manifest: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    for field in G80_35_MANIFEST_STRINGS {
+        let value = g80_35_required_str(manifest, field)?;
+        if value.trim().is_empty() {
+            return Err(format!("{field} is empty after trim"));
+        }
+    }
+    let artifact_hash = g80_35_required_str(manifest, "artifact_hash")?;
+    if !g80_35_sha256_hex(artifact_hash) {
+        return Err("artifact_hash is not 64 lowercase hex".to_string());
+    }
+    let repeated_runs = manifest
+        .get("repeated_runs")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "repeated_runs missing or not an integer".to_string())?;
+    if repeated_runs < 1 {
+        return Err("repeated_runs must be >= 1".to_string());
+    }
+    let measured_delta = manifest
+        .get("measured_delta")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| "measured_delta missing or not a number".to_string())?;
+    if !measured_delta.is_finite() {
+        return Err("measured_delta is not finite".to_string());
+    }
+    Ok(())
+}
+
+fn g80_35_required_str<'a>(
+    manifest: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<&'a str, String> {
+    manifest
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("{field} missing or not a string"))
+}
+
+fn g80_35_profile_object<'a>(
+    manifest: &'a serde_json::Map<String, serde_json::Value>,
+    report: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
+    manifest
+        .get(field)
+        .or_else(|| report.get(field))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("{field} missing or not an object"))
+}
+
+fn g80_35_changed_profile_fields(
+    control: &serde_json::Map<String, serde_json::Value>,
+    treatment: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    keys.extend(control.keys().cloned());
+    keys.extend(treatment.keys().cloned());
+    keys.into_iter()
+        .filter(|key| control.get(key) != treatment.get(key))
+        .collect()
+}
+
+fn g80_35_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+// ============================================================================
 // §55.6 G55-6 ① (G80-27): retrieval depth is never caller input
 // ============================================================================
 
@@ -20798,6 +21046,10 @@ pub fn run(args: &[String]) -> i32 {
         (
             "§55.6 G55-6 ① / G80-27 (no caller-assignable retrieval depth name on RetrievalRequest or build_request)",
             g55_6_1_caller_depth_names(&root),
+        ),
+        (
+            "§55.7 G55-7 / G80-35 (mechanism.* counterfactual attribution)",
+            g80_35_counterfactual_attribution(&root),
         ),
         (
             "§16.2 G80-4 (serving_version sole retrieval entry point)",
@@ -37060,6 +37312,123 @@ async fn serving_version_in_txn() {}
             )),
             "{lines:?}"
         );
+    }
+
+    fn g80_35_tmp(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "arch-check-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn g80_35_write_eval(root: &Path, name: &str, body: &str) {
+        let dir = root.join("evals");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(name), body).unwrap();
+    }
+
+    fn g80_35_valid_report() -> String {
+        r#"{
+          "slice": "mechanism.rerank_gain",
+          "experiment_id": "exp-1",
+          "fixture_set_id": "fixture-1",
+          "treatment_profile_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "control_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "changed_axis": "rerank_enabled",
+          "fixed_randomness_policy": "fixed-seed",
+          "repeated_runs": 3,
+          "measured_delta": 0.12,
+          "measured_at": "2026-12-30T00:00:00Z",
+          "artifact_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "control_profile": {"rerank_enabled": false, "top_k": 5},
+          "treatment_profile": {"rerank_enabled": true, "top_k": 5}
+        }"#
+        .to_string()
+    }
+
+    #[test]
+    fn g80_35_scanner_passes_on_valid_single_axis_mechanism_report() {
+        let tmp = g80_35_tmp("g80-35-green");
+        g80_35_write_eval(&tmp, "report.json", &g80_35_valid_report());
+        assert_eq!(g80_35_counterfactual_attribution(&tmp), Verdict::Pass);
+        fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn g80_35_scanner_fails_on_mechanism_slice_without_manifest() {
+        let tmp = g80_35_tmp("g80-35-missing-manifest");
+        g80_35_write_eval(
+            &tmp,
+            "slice.json",
+            r#"{"slice":"mechanism.rerank_gain","score":0.4}"#,
+        );
+        match g80_35_counterfactual_attribution(&tmp) {
+            Verdict::Fail(details) => assert!(
+                details.iter().any(|line| line.contains("missing bound")),
+                "{details:?}"
+            ),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn g80_35_scanner_fails_when_top_k_changes_alongside_changed_axis() {
+        let tmp = g80_35_tmp("g80-35-two-axis");
+        let body = g80_35_valid_report().replace(
+            r#""treatment_profile": {"rerank_enabled": true, "top_k": 5}"#,
+            r#""treatment_profile": {"rerank_enabled": true, "top_k": 10}"#,
+        );
+        g80_35_write_eval(&tmp, "report.json", &body);
+        match g80_35_counterfactual_attribution(&tmp) {
+            Verdict::Fail(details) => assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("differ on 2 fields")),
+                "{details:?}"
+            ),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn g80_35_scanner_fails_on_zero_changed_axes_or_whitespace_fields() {
+        let tmp = g80_35_tmp("g80-35-zero-or-blank");
+        let zero = g80_35_valid_report().replace(
+            r#""treatment_profile": {"rerank_enabled": true, "top_k": 5}"#,
+            r#""treatment_profile": {"rerank_enabled": false, "top_k": 5}"#,
+        );
+        g80_35_write_eval(&tmp, "zero.json", &zero);
+        match g80_35_counterfactual_attribution(&tmp) {
+            Verdict::Fail(details) => assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("differ on 0 fields")),
+                "{details:?}"
+            ),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        fs::remove_dir_all(&tmp).ok();
+
+        let tmp = g80_35_tmp("g80-35-whitespace");
+        let blank = g80_35_valid_report()
+            .replace(r#""experiment_id": "exp-1""#, r#""experiment_id": "   ""#);
+        g80_35_write_eval(&tmp, "blank.json", &blank);
+        match g80_35_counterfactual_attribution(&tmp) {
+            Verdict::Fail(details) => assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("experiment_id is empty after trim")),
+                "{details:?}"
+            ),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        fs::remove_dir_all(&tmp).ok();
     }
 }
 

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use humaux_contracts::retrieval_config::RETRIEVAL_CANDIDATE_CAP;
 pub use humaux_contracts::retrieval_config::{
-    QueryTransform, RegisteredRetrievalProfile, RetrievalConfigError,
+    QueryTransform, RegisteredRetrievalProfile, RetrievalConfigError, RetrievalProfileAxes,
     resolve_registered_retrieval_profile,
 };
 use humaux_domain::authority::MemoryId;

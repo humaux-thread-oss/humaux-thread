@@ -5,7 +5,7 @@
 //!   profile axis and that axis equals manifest.changed_axis]
 //! Spec: Baseline §55.7; G55-7; G80-35; DOD-087
 
-use crate::request::{RegisteredRetrievalProfile, profile_fingerprint};
+use crate::request::{RegisteredRetrievalProfile, RetrievalProfileAxes, profile_fingerprint};
 
 /// Baseline §55.7 ten-field counterfactual experiment record.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +46,7 @@ pub fn validate_counterfactual_attribution(
     let suffix = mechanism_name
         .strip_prefix("mechanism.")
         .ok_or(CounterfactualAttributionError::InvalidMechanismName)?;
-    if suffix.is_empty() {
+    if suffix.trim().is_empty() {
         return Err(CounterfactualAttributionError::InvalidMechanismName);
     }
     let manifest = manifest.ok_or(CounterfactualAttributionError::MissingManifest)?;
@@ -81,7 +81,7 @@ fn validate_manifest_fields(
         manifest.measured_at.as_str(),
         manifest.artifact_hash.as_str(),
     ];
-    if strings.iter().any(|value| value.is_empty()) {
+    if strings.iter().any(|value| value.trim().is_empty()) {
         return Err(CounterfactualAttributionError::EmptyManifestField);
     }
     if !is_sha256_hex(&manifest.artifact_hash) {
@@ -107,45 +107,86 @@ fn changed_axes(
     control: &RegisteredRetrievalProfile,
     treatment: &RegisteredRetrievalProfile,
 ) -> Vec<&'static str> {
+    let RetrievalProfileAxes {
+        profile_id: control_profile_id,
+        query_transform: control_query_transform,
+        top_k: control_top_k,
+        cand_multiplier: control_cand_multiplier,
+        leg_depth: control_leg_depth,
+        rrf_k: control_rrf_k,
+        sparse_leg_enabled: control_sparse_leg_enabled,
+        sparse_timeout_ms: control_sparse_timeout_ms,
+        rerank_enabled: control_rerank_enabled,
+        rerank_depth: control_rerank_depth,
+        rerank_max_len: control_rerank_max_len,
+        rerank_timeout_ms: control_rerank_timeout_ms,
+        rerank_threads: control_rerank_threads,
+        effective_config_fingerprint: control_effective_config_fingerprint,
+    } = control.axes();
+    let RetrievalProfileAxes {
+        profile_id: treatment_profile_id,
+        query_transform: treatment_query_transform,
+        top_k: treatment_top_k,
+        cand_multiplier: treatment_cand_multiplier,
+        leg_depth: treatment_leg_depth,
+        rrf_k: treatment_rrf_k,
+        sparse_leg_enabled: treatment_sparse_leg_enabled,
+        sparse_timeout_ms: treatment_sparse_timeout_ms,
+        rerank_enabled: treatment_rerank_enabled,
+        rerank_depth: treatment_rerank_depth,
+        rerank_max_len: treatment_rerank_max_len,
+        rerank_timeout_ms: treatment_rerank_timeout_ms,
+        rerank_threads: treatment_rerank_threads,
+        effective_config_fingerprint: treatment_effective_config_fingerprint,
+    } = treatment.axes();
     let mut changed = Vec::new();
-    if control.profile_id() != treatment.profile_id() {
+    if control_profile_id != treatment_profile_id {
         changed.push("profile_id");
     }
-    if control.query_transform() != treatment.query_transform() {
+    if control_query_transform != treatment_query_transform {
         changed.push("query_transform");
     }
-    if control.top_k() != treatment.top_k() {
+    if control_top_k != treatment_top_k {
         changed.push("top_k");
     }
-    if control.cand_multiplier() != treatment.cand_multiplier() {
+    if control_cand_multiplier != treatment_cand_multiplier {
         changed.push("cand_multiplier");
     }
-    if control.leg_depth() != treatment.leg_depth() {
+    if control_leg_depth != treatment_leg_depth {
         changed.push("leg_depth");
     }
-    if control.rrf_k() != treatment.rrf_k() {
+    if control_rrf_k != treatment_rrf_k {
         changed.push("rrf_k");
     }
-    if control.sparse_leg_enabled() != treatment.sparse_leg_enabled() {
+    if control_sparse_leg_enabled != treatment_sparse_leg_enabled {
         changed.push("sparse_leg_enabled");
     }
-    if control.sparse_timeout_ms() != treatment.sparse_timeout_ms() {
+    if control_sparse_timeout_ms != treatment_sparse_timeout_ms {
         changed.push("sparse_timeout_ms");
     }
-    if control.rerank_enabled() != treatment.rerank_enabled() {
+    if control_rerank_enabled != treatment_rerank_enabled {
         changed.push("rerank_enabled");
     }
-    if control.rerank_depth() != treatment.rerank_depth() {
+    if control_rerank_depth != treatment_rerank_depth {
         changed.push("rerank_depth");
     }
-    if control.rerank_max_len() != treatment.rerank_max_len() {
+    if control_rerank_max_len != treatment_rerank_max_len {
         changed.push("rerank_max_len");
     }
-    if control.rerank_timeout_ms() != treatment.rerank_timeout_ms() {
+    if control_rerank_timeout_ms != treatment_rerank_timeout_ms {
         changed.push("rerank_timeout_ms");
     }
-    if control.rerank_threads() != treatment.rerank_threads() {
+    if control_rerank_threads != treatment_rerank_threads {
         changed.push("rerank_threads");
+    }
+    let fingerprint_differs =
+        control_effective_config_fingerprint != treatment_effective_config_fingerprint;
+    let fingerprint_tampered = !control.fingerprint_matches_derived_knobs()
+        || !treatment.fingerprint_matches_derived_knobs();
+    if (fingerprint_differs && (changed.is_empty() || fingerprint_tampered))
+        || (!fingerprint_differs && !changed.is_empty())
+    {
+        changed.push("effective_config_fingerprint");
     }
     changed
 }
@@ -280,6 +321,51 @@ mod tests {
                 &treatment,
             ),
             Err(CounterfactualAttributionError::FingerprintMismatch)
+        );
+    }
+
+    #[test]
+    fn changing_effective_config_fingerprint_alongside_another_axis_is_two_axes() {
+        let control = profile(&[]);
+        let treatment = profile(&[("rerank_enabled", "true")])
+            .replace_effective_config_fingerprint("0".repeat(64));
+        let manifest = manifest_for(&control, &treatment, "rerank_enabled");
+        assert_eq!(
+            validate_counterfactual_attribution(
+                "mechanism.rerank_gain",
+                Some(&manifest),
+                &control,
+                &treatment,
+            ),
+            Err(CounterfactualAttributionError::ChangedAxisCount)
+        );
+        assert_eq!(control.changed_axes_against(&treatment).len(), 2);
+    }
+
+    #[test]
+    fn whitespace_only_required_strings_are_rejected() {
+        let control = profile(&[]);
+        let treatment = profile(&[("rerank_enabled", "true")]);
+        let mut manifest = manifest_for(&control, &treatment, "rerank_enabled");
+        manifest.experiment_id = "   ".to_string();
+        assert_eq!(
+            validate_counterfactual_attribution(
+                "mechanism.rerank_gain",
+                Some(&manifest),
+                &control,
+                &treatment,
+            ),
+            Err(CounterfactualAttributionError::EmptyManifestField)
+        );
+        let manifest = manifest_for(&control, &treatment, "rerank_enabled");
+        assert_eq!(
+            validate_counterfactual_attribution(
+                "mechanism.   ",
+                Some(&manifest),
+                &control,
+                &treatment,
+            ),
+            Err(CounterfactualAttributionError::InvalidMechanismName)
         );
     }
 
