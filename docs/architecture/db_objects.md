@@ -12453,6 +12453,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 
 executed by:
@@ -17662,6 +17663,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`

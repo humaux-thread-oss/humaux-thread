@@ -12362,6 +12362,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 
 executed by:
@@ -14995,6 +14996,7 @@ executed by:
 
 ### `private.relation_predicates`
 read by:
+- (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::relation_bitemporal_ddl`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
