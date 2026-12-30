@@ -2924,6 +2924,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `domain::vocab`
 
+#### `gateway::acceptance`
+
 #### `gateway::admission`
 - service `HTTP(loopback)`
 
@@ -3083,6 +3085,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_BUILD_TIME`
 
 #### `gateway::continuity`
+
+#### `gateway::coordinate`
 
 #### `gateway::guard`
 
@@ -10405,6 +10409,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -10419,6 +10424,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -10477,6 +10483,7 @@ read by:
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::coord_task_repo`
@@ -10488,6 +10495,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -10593,6 +10601,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -11439,6 +11448,7 @@ written by:
 - (no process): `admin::tests::probes`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -15160,12 +15170,14 @@ read by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -22156,6 +22168,8 @@ modules naming it:
 - `gateway::recall`
 - `gateway::rerank_client`
 - `gateway::retrieval_embedding_client`
+- `gateway::tests::mcp_gateway`
+- `tests`
 
 ### humaux-gateway → `serde_json` (normal)
 why: JSON payloads and envelopes

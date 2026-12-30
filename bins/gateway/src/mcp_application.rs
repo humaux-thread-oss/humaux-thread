@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::artifact, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_upload, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::acceptance, gateway::artifact, gateway::bootstrap, gateway::context, gateway::continuity, gateway::coordinate, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -12,7 +12,7 @@
 use std::{
     num::NonZeroU64,
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -80,10 +80,12 @@ use humaux_domain::{
 };
 use humaux_protocol::{
     mcp::{
-        McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments, ToolName,
-        ToolOutput, host_startup_response,
+        LaunchToolName, McpApplication, McpHttpConfig, McpHttpContext, McpOperation,
+        McpToolArguments, ToolName, ToolOutput, host_startup_response,
     },
-    mcp_catalog::{CanonicalCatalog, OperationDescriptor},
+    mcp_catalog::{
+        CanonicalCatalog, LaunchCatalog, LaunchOperationDescriptor, OperationDescriptor,
+    },
 };
 use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
@@ -170,6 +172,157 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 36] = [
     "coordinate.task_complete",
     "coordinate.task_fail",
 ];
+
+/// Closed 26-operation ADR-0143 launch-candidate catalog wired through
+/// [`GatewayMcpApplication::invoke_launch`]. Locked v2 [`SUPPORTED_OPERATION_KEYS`] stays 36 and
+/// remains the default `/mcp` and `/mcp/legacy` exposure until K5.
+pub const LAUNCH_SUPPORTED_OPERATION_KEYS: [&str; 26] = [
+    "context.assemble",
+    "continuity.get",
+    "continuity_publish.publish",
+    "remember.put",
+    "remember.begin_batch",
+    "remember.put_batch",
+    "ingest_status.batch_status",
+    "recall.search",
+    "memory.get",
+    "memory.enumerate",
+    "memory.grep",
+    "experience_lookup.lookup",
+    "memory_manage.correct",
+    "memory_manage.supersede",
+    "memory_forget.forget",
+    "artifact.status",
+    "artifact.get",
+    "artifact.search",
+    "artifact_upload.create_upload",
+    "coordinate.task_submit",
+    "coordinate.task_claim",
+    "coordinate.task_heartbeat",
+    "coordinate.task_complete",
+    "coordinate.task_fail",
+    "coordinate.handoff",
+    "coordinate.record_acceptance",
+];
+
+/// Single-mapping launch route table: every one of the 26 launch operations resolves once to
+/// either its canonical v2 handler or one of the 3 launch-specific handlers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchRoute {
+    CarriedForward(ToolName, &'static str),
+    ArtifactStatus,
+    CoordinateHandoff,
+    CoordinateRecordAcceptance,
+}
+
+struct ValidatedLaunch<'a> {
+    catalog: &'static LaunchCatalog,
+    descriptor: LaunchOperationDescriptor,
+    action: String,
+    raw_arguments: &'a str,
+    decoded: Value,
+}
+
+fn launch_route(tool: LaunchToolName, action: &str) -> Result<LaunchRoute, ErrorCode> {
+    match (tool, action) {
+        (LaunchToolName::Context, "assemble") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Context,
+            "context.assemble",
+        )),
+        (LaunchToolName::Continuity, "get") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Continuity,
+            "continuity.get",
+        )),
+        (LaunchToolName::ContinuityPublish, "publish") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Continuity,
+            "continuity.publish",
+        )),
+        (LaunchToolName::Remember, "put") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Remember,
+            "remember.put",
+        )),
+        (LaunchToolName::Remember, "begin_batch") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Remember,
+            "remember.begin_batch",
+        )),
+        (LaunchToolName::Remember, "put_batch") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Remember,
+            "remember.put_batch",
+        )),
+        (LaunchToolName::IngestStatus, "batch_status") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Remember,
+            "remember.batch_status",
+        )),
+        (LaunchToolName::Recall, "search") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Recall,
+            "recall.search",
+        )),
+        (LaunchToolName::Memory, "get") => {
+            Ok(LaunchRoute::CarriedForward(ToolName::Memory, "memory.get"))
+        }
+        (LaunchToolName::Memory, "enumerate") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Memory,
+            "memory.enumerate",
+        )),
+        (LaunchToolName::Memory, "grep") => {
+            Ok(LaunchRoute::CarriedForward(ToolName::Memory, "memory.grep"))
+        }
+        (LaunchToolName::ExperienceLookup, "lookup") => Ok(LaunchRoute::CarriedForward(
+            ToolName::ExperienceLookup,
+            "experience_lookup.lookup",
+        )),
+        (LaunchToolName::MemoryManage, "correct") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Memory,
+            "memory.correct",
+        )),
+        (LaunchToolName::MemoryManage, "supersede") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Memory,
+            "memory.supersede",
+        )),
+        (LaunchToolName::MemoryForget, "forget") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Memory,
+            "memory.forget",
+        )),
+        (LaunchToolName::Artifact, "status") => Ok(LaunchRoute::ArtifactStatus),
+        (LaunchToolName::Artifact, "get") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Artifact,
+            "artifact.get",
+        )),
+        (LaunchToolName::Artifact, "search") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Artifact,
+            "artifact.search",
+        )),
+        (LaunchToolName::ArtifactUpload, "create_upload") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Artifact,
+            "artifact.create_upload",
+        )),
+        (LaunchToolName::Coordinate, "task_submit") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Coordinate,
+            "coordinate.task_submit",
+        )),
+        (LaunchToolName::Coordinate, "task_claim") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Coordinate,
+            "coordinate.task_claim",
+        )),
+        (LaunchToolName::Coordinate, "task_heartbeat") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Coordinate,
+            "coordinate.task_heartbeat",
+        )),
+        (LaunchToolName::Coordinate, "task_complete") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Coordinate,
+            "coordinate.task_complete",
+        )),
+        (LaunchToolName::Coordinate, "task_fail") => Ok(LaunchRoute::CarriedForward(
+            ToolName::Coordinate,
+            "coordinate.task_fail",
+        )),
+        (LaunchToolName::Coordinate, "handoff") => Ok(LaunchRoute::CoordinateHandoff),
+        (LaunchToolName::Coordinate, "record_acceptance") => {
+            Ok(LaunchRoute::CoordinateRecordAcceptance)
+        }
+        _ => Err(ErrorCode::InvalidInput),
+    }
+}
 
 /// Bootstrap-owned, authenticated MCP dispatch.  It has no client-selected
 /// tenant, user, stream, profile, or policy fields.
@@ -654,6 +807,229 @@ impl GatewayMcpApplication {
             config: self.context_bootstrap.clone(),
             ports: self.context_recall_reads.clone(),
         }
+    }
+
+    /// Compile-time embedded ADR-0143 launch-candidate catalog (13 tools / 26 ops), loaded once.
+    /// Does not alter locked v2 default exposure on `/mcp` or `/mcp/legacy`.
+    pub fn launch_catalog(&self) -> Result<&'static LaunchCatalog, ErrorCode> {
+        static CATALOG: OnceLock<Result<LaunchCatalog, ErrorCode>> = OnceLock::new();
+        CATALOG
+            .get_or_init(LaunchCatalog::load)
+            .as_ref()
+            .map_err(|code| *code)
+    }
+
+    /// Single-mapping launch-candidate dispatch adapter (ADR-0143 §1 / §3).
+    ///
+    /// Expects canonical arguments decoded by `protocol::mcp_profile::validate_launch` alongside
+    /// the original lexical `raw_json` (matching v2 [`McpApplication::invoke`]). Validates through
+    /// [`LaunchCatalog::validate`], never trusts client-supplied scope/meter/operation_key,
+    /// delegates all 23 carried-forward and split operations directly to their canonical v2
+    /// `GatewayGuard` + handler paths, and routes the 3 launch-specific handlers
+    /// (`artifact.status`, `coordinate.handoff`, `coordinate.record_acceptance`) through
+    /// `GatewayGuard` into their canonical handlers.
+    pub async fn invoke_launch(
+        &self,
+        context: &McpHttpContext,
+        tool: LaunchToolName,
+        arguments: McpToolArguments<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let launch = self.validated_launch(tool, arguments)?;
+        match launch_route(launch.descriptor.tool(), &launch.action)? {
+            LaunchRoute::CarriedForward(v2_tool, expected_v2_key) => {
+                self.invoke_launch_carried_forward(context, &launch, v2_tool, expected_v2_key)
+                    .await
+            }
+            LaunchRoute::ArtifactStatus => self.launch_artifact_status(context, &launch).await,
+            LaunchRoute::CoordinateHandoff => {
+                self.launch_coordinate_handoff(context, &launch).await
+            }
+            LaunchRoute::CoordinateRecordAcceptance => {
+                self.launch_coordinate_record_acceptance(context, &launch)
+                    .await
+            }
+        }
+    }
+
+    fn validated_launch<'a>(
+        &self,
+        tool: LaunchToolName,
+        arguments: McpToolArguments<'a>,
+    ) -> Result<ValidatedLaunch<'a>, ErrorCode> {
+        let decoded = Value::Object(arguments.decoded().clone());
+        let catalog = self.launch_catalog()?;
+        let descriptor = catalog.validate(tool, &decoded)?;
+        // ADR-0058 R8 (b): reject U+0000 before any transaction opens.
+        if json_has_nul(&decoded) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let raw_arguments = arguments.raw_json().ok_or(ErrorCode::InvalidInput)?;
+        let prefix = format!("{}.", tool.as_str());
+        let action = descriptor
+            .operation_key()
+            .strip_prefix(&prefix)
+            .ok_or(ErrorCode::Internal)?
+            .to_owned();
+        Ok(ValidatedLaunch {
+            catalog,
+            descriptor,
+            action,
+            raw_arguments,
+            decoded,
+        })
+    }
+
+    async fn invoke_launch_carried_forward(
+        &self,
+        context: &McpHttpContext,
+        launch: &ValidatedLaunch<'_>,
+        v2_tool: ToolName,
+        expected_v2_key: &'static str,
+    ) -> Result<ToolOutput, ErrorCode> {
+        if launch.descriptor.v2_operation_key() != Some(expected_v2_key) {
+            return Err(ErrorCode::Internal);
+        }
+        let v2_descriptor = self.catalog.validate(v2_tool, &launch.decoded)?;
+        if v2_descriptor.operation_key() != expected_v2_key
+            || v2_descriptor.required_scope() != launch.descriptor.required_scope()
+            || v2_descriptor.feature_key() != launch.descriptor.feature_key()
+            || v2_descriptor.meter_kind() != launch.descriptor.meter_kind()
+        {
+            return Err(ErrorCode::Internal);
+        }
+        let decoded_object = launch.decoded.as_object().ok_or(ErrorCode::InvalidInput)?;
+        let raw_json = RawValue::from_string(launch.raw_arguments.to_owned())
+            .map_err(|_| ErrorCode::InvalidInput)?;
+        let args = McpToolArguments::from_local_json(decoded_object, &raw_json);
+        let result = McpApplication::invoke(self, context, v2_tool, args).await?;
+        if !result.is_error {
+            launch.catalog.validate_output(
+                launch.descriptor.operation_key(),
+                &result.structured_content,
+            )?;
+        }
+        Ok(result)
+    }
+
+    async fn launch_artifact_status(
+        &self,
+        context: &McpHttpContext,
+        launch: &ValidatedLaunch<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let session_id = wire_uuid(&launch.decoded, "session_id")?;
+        let requested_workspace = workspace(&launch.decoded)?;
+        let Some(upload) = &self.artifact_upload else {
+            return self
+                .reject_unsupported_launch(context, &launch.descriptor, requested_workspace)
+                .await;
+        };
+        let catalog = launch.catalog;
+        let operation_key = launch.descriptor.operation_key();
+        self.guard
+            .run_launch_local_read(
+                context,
+                &launch.descriptor,
+                requested_workspace,
+                launch.raw_arguments,
+                |request| async move {
+                    let status = crate::artifact::status_session(
+                        upload.as_ref(),
+                        request.authorization(),
+                        session_id,
+                        requested_workspace,
+                    )
+                    .await?;
+                    let result = json!({
+                        "session_id": session_id,
+                        "state": status.state,
+                        "deadline_at": rfc3339(status.deadline_at)?,
+                    });
+                    catalog.validate_output(operation_key, &result)?;
+                    output(result)
+                },
+            )
+            .await
+    }
+
+    async fn launch_coordinate_handoff(
+        &self,
+        context: &McpHttpContext,
+        launch: &ValidatedLaunch<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let requested_workspace = handoff_workspace(&launch.decoded)?;
+        let Some((tasks, _)) = self.task_coordination.clone() else {
+            return self
+                .reject_unsupported_launch(context, &launch.descriptor, requested_workspace)
+                .await;
+        };
+        let catalog = launch.catalog;
+        let operation_key = launch.descriptor.operation_key();
+        let value = &launch.decoded;
+        self.guard
+            .run_launch_local_write(
+                context,
+                &launch.descriptor,
+                requested_workspace,
+                launch.raw_arguments,
+                |request| async move {
+                    let result = crate::coordinate::handoff_run(
+                        tasks.as_ref(),
+                        request.authorization(),
+                        value,
+                    )
+                    .await?;
+                    catalog.validate_output(operation_key, &result)?;
+                    output(result)
+                },
+            )
+            .await
+    }
+
+    async fn launch_coordinate_record_acceptance(
+        &self,
+        context: &McpHttpContext,
+        launch: &ValidatedLaunch<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let requested_workspace = workspace(&launch.decoded)?;
+        if self.task_coordination.is_none() {
+            return self
+                .reject_unsupported_launch(context, &launch.descriptor, requested_workspace)
+                .await;
+        }
+        let pool = Arc::clone(&self.context_recall_reads.pool);
+        let catalog = launch.catalog;
+        let operation_key = launch.descriptor.operation_key();
+        let value = &launch.decoded;
+        self.guard
+            .run_launch_local_write(
+                context,
+                &launch.descriptor,
+                requested_workspace,
+                launch.raw_arguments,
+                |request| async move {
+                    let result = crate::acceptance::record_acceptance(
+                        pool.as_ref(),
+                        request.authorization(),
+                        value,
+                    )
+                    .await?;
+                    catalog.validate_output(operation_key, &result)?;
+                    output(result)
+                },
+            )
+            .await
+    }
+
+    async fn reject_unsupported_launch(
+        &self,
+        context: &McpHttpContext,
+        operation: &LaunchOperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        self.guard
+            .reject_unsupported_launch(context, operation, requested_workspace)
+            .await?;
+        Err(ErrorCode::DependencyUnavailable)
     }
 
     fn validated(
@@ -4300,6 +4676,13 @@ fn workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
     )))
 }
 
+fn handoff_workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
+    let Some(facet) = value.get("facet") else {
+        return Ok(None);
+    };
+    workspace(facet)
+}
+
 fn decode_sha256(value: &str) -> Result<[u8; 32], ErrorCode> {
     hex::decode(value)
         .map_err(|_| ErrorCode::InvalidInput)?
@@ -5580,5 +5963,230 @@ mod tests {
             RememberPutWire::from_raw(raw, &unrelated),
             Err(ErrorCode::InvalidInput)
         ));
+    }
+
+    #[test]
+    fn launch_route_covers_all_26_operations_without_gaps_or_exclusions() {
+        use std::collections::BTreeSet;
+
+        let launch_catalog = LaunchCatalog::load().unwrap();
+        let catalog_keys: Vec<&str> = launch_catalog.operations().map(|op| op.key).collect();
+        assert_eq!(catalog_keys.len(), 26);
+        assert_eq!(LAUNCH_SUPPORTED_OPERATION_KEYS.len(), 26);
+        let unique_supported: BTreeSet<&str> =
+            LAUNCH_SUPPORTED_OPERATION_KEYS.into_iter().collect();
+        let unique_catalog: BTreeSet<&str> = catalog_keys.iter().copied().collect();
+        assert_eq!(unique_supported.len(), 26);
+        assert_eq!(unique_supported, unique_catalog);
+
+        let mut carried_forward_count = 0usize;
+        let mut launch_specific_count = 0usize;
+        for op in launch_catalog.operations() {
+            let route = launch_route(op.tool, op.action).unwrap_or_else(|error| {
+                panic!("missing launch route for {}: {error}", op.key);
+            });
+            match route {
+                LaunchRoute::CarriedForward(v2_tool, v2_key) => {
+                    carried_forward_count += 1;
+                    assert_eq!(op.v2_operation_key, Some(v2_key), "{}", op.key);
+                    assert!(
+                        SUPPORTED_OPERATION_KEYS.contains(&v2_key),
+                        "carried-forward key `{v2_key}` must stay wired in v2"
+                    );
+                    assert!(
+                        v2_key.starts_with(&format!("{}.", v2_tool.as_str())),
+                        "tool/key mismatch: {v2_tool:?} vs {v2_key}"
+                    );
+                }
+                LaunchRoute::ArtifactStatus => {
+                    launch_specific_count += 1;
+                    assert_eq!(op.key, "artifact.status");
+                }
+                LaunchRoute::CoordinateHandoff => {
+                    launch_specific_count += 1;
+                    assert_eq!(op.key, "coordinate.handoff");
+                }
+                LaunchRoute::CoordinateRecordAcceptance => {
+                    launch_specific_count += 1;
+                    assert_eq!(op.key, "coordinate.record_acceptance");
+                }
+            }
+        }
+        assert_eq!(carried_forward_count, 23);
+        assert_eq!(launch_specific_count, 3);
+
+        // Locked v2 default surface remains 100% unchanged.
+        assert_eq!(SUPPORTED_OPERATION_KEYS.len(), 36);
+        for launch_only in [
+            "artifact.status",
+            "coordinate.handoff",
+            "coordinate.record_acceptance",
+        ] {
+            assert!(
+                !SUPPORTED_OPERATION_KEYS.contains(&launch_only),
+                "v2 surface must not expose `{launch_only}`"
+            );
+        }
+
+        // Excluded v2-only / deferred operations must never map.
+        for (tool, action) in [
+            (LaunchToolName::Coordinate, "lock_acquire"),
+            (LaunchToolName::Coordinate, "lock_release"),
+            (LaunchToolName::Coordinate, "canvas_get"),
+            (LaunchToolName::Coordinate, "canvas_update"),
+            (LaunchToolName::Artifact, "list"),
+            (LaunchToolName::Memory, "pin"),
+            (LaunchToolName::Memory, "note_put"),
+            (LaunchToolName::MemoryManage, "archive"),
+        ] {
+            assert_eq!(
+                launch_route(tool, action),
+                Err(ErrorCode::InvalidInput),
+                "{}.{}",
+                tool.as_str(),
+                action
+            );
+        }
+        assert!(LaunchToolName::parse("code").is_none());
+        assert!(LaunchToolName::parse("coordinate_board").is_none());
+    }
+
+    #[test]
+    fn launch_catalog_preserves_scope_meter_and_confirmation_parity() {
+        use humaux_protocol::mcp_catalog::MeterKind;
+
+        let launch_catalog = LaunchCatalog::load().unwrap();
+        let frozen: Value = serde_json::from_str(include_str!(
+            "../../../tests/clients/reference/launch_ops.json"
+        ))
+        .unwrap();
+        let frozen_ops = frozen["launch"].as_object().unwrap();
+        assert_eq!(frozen_ops.len(), 26);
+
+        let meter_label = |kind: MeterKind| match kind {
+            MeterKind::Ordinary => "ordinary1",
+            MeterKind::Zero => "zeroControl",
+            MeterKind::BatchReservation => "batchReservation",
+            MeterKind::BatchConsumption => "batchConsumption",
+        };
+        for op in launch_catalog.operations() {
+            let entry = &frozen_ops[op.key];
+            assert_eq!(
+                op.required_scope,
+                entry["scope"].as_str().unwrap(),
+                "{}",
+                op.key
+            );
+            assert_eq!(
+                meter_label(op.meter_kind),
+                entry["meter"]["meter_kind"].as_str().unwrap(),
+                "{}",
+                op.key
+            );
+            assert_eq!(
+                op.feature_key,
+                entry["meter"]["feature_key"].as_str().unwrap(),
+                "{}",
+                op.key
+            );
+            assert_eq!(
+                op.confirmation,
+                entry["confirmation"].as_str(),
+                "{}",
+                op.key
+            );
+            assert_eq!(op.v2_operation_key, entry["v2"].as_str(), "{}", op.key);
+        }
+
+        let by_key = |key: &str| {
+            launch_catalog
+                .operations()
+                .find(|op| op.key == key)
+                .unwrap_or_else(|| panic!("missing launch op {key}"))
+        };
+        assert_eq!(
+            by_key("coordinate.task_heartbeat").meter_kind,
+            MeterKind::Zero
+        );
+        assert_eq!(
+            by_key("ingest_status.batch_status").meter_kind,
+            MeterKind::Zero
+        );
+        assert_eq!(
+            by_key("remember.begin_batch").meter_kind,
+            MeterKind::BatchReservation
+        );
+        assert_eq!(
+            by_key("remember.put_batch").meter_kind,
+            MeterKind::BatchConsumption
+        );
+        assert_eq!(
+            by_key("memory_manage.correct").confirmation,
+            Some("memory.correct")
+        );
+        assert_eq!(
+            by_key("memory_manage.supersede").confirmation,
+            Some("memory.supersede")
+        );
+        assert_eq!(
+            by_key("memory_forget.forget").confirmation,
+            Some("memory.forget")
+        );
+    }
+
+    #[test]
+    fn launch_validation_rejects_excluded_ops_bad_locators_and_spoofed_acceptance() {
+        use humaux_protocol::mcp_profile::validate_launch;
+
+        let launch_catalog = LaunchCatalog::load().unwrap();
+        let id = "018f0000-0000-7000-8000-000000000001";
+        let id_b = "018f0000-0000-7000-8000-000000000002";
+        let id_c = "018f0000-0000-7000-8000-000000000003";
+        let id_d = "018f0000-0000-7000-8000-000000000004";
+        let reject = |tool: LaunchToolName, args: Value| {
+            let err = validate_launch(tool, &args)
+                .map_err(|error| error.code())
+                .and_then(|validated| launch_catalog.validate(tool, &validated.args).map(|_| ()));
+            assert_eq!(err, Err(ErrorCode::InvalidInput), "{tool:?} {args}");
+        };
+        reject(
+            LaunchToolName::Coordinate,
+            json!({"action": "lock_release", "task_id": id}),
+        );
+        reject(
+            LaunchToolName::Coordinate,
+            json!({"action": "canvas_get", "project_id": id}),
+        );
+        reject(
+            LaunchToolName::Artifact,
+            json!({"action": "status", "artifact_id": id}),
+        );
+        reject(
+            LaunchToolName::Artifact,
+            json!({"action": "status", "session_id": id, "artifact_id": id}),
+        );
+        reject(LaunchToolName::Artifact, json!({"action": "list"}));
+        let acceptance = json!({
+            "action": "record_acceptance",
+            "task_id": id,
+            "candidate_id": id_b,
+            "task_run_id": id_c,
+            "gate_kind": "STRUCTURE",
+            "evidence_id": id_d,
+            "receipt_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "receipt_environment": "ci",
+            "receipt_attempt": 1,
+            "criterion_id": "structure.schema",
+            "criterion_version": "1"
+        });
+        let mut waived = acceptance.clone();
+        waived["result"] = json!("WAIVED");
+        reject(LaunchToolName::Coordinate, waived);
+        let mut spoofed_verifier = acceptance.clone();
+        spoofed_verifier["verifier"] = json!("CI");
+        reject(LaunchToolName::Coordinate, spoofed_verifier);
+        let mut spoofed_kind = acceptance;
+        spoofed_kind["verifier_kind"] = json!("USER");
+        reject(LaunchToolName::Coordinate, spoofed_kind);
     }
 }

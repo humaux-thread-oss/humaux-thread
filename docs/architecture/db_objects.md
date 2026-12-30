@@ -7894,6 +7894,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -7932,6 +7933,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -8175,6 +8177,7 @@ read by:
 - (no process): `adapters::tests::coord_handoff`
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::coord_task_repo`
@@ -8186,6 +8189,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_handoff_seal`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -8483,6 +8487,7 @@ written by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -10344,6 +10349,7 @@ written by:
 - (no process): `admin::tests::probes`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -18066,12 +18072,14 @@ read by:
 - (no process): `adapters::tests::coord_accept`
 - (no process): `adapters::tests::coord_acceptance_ddl`
 - (no process): `gateway::tests::coord_acceptance_gateway`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::coord_acceptance_repo`
 - (no process): `adapters::tests::coord_acceptance_ddl`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 

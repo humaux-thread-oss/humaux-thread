@@ -1,6 +1,6 @@
 //! `gateway::coordinate` — Launch-prep admission for `coordinate.handoff` (ADR-0109 `run_yield(HANDOFF)`).
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [tests]
+//! Called-by: [gateway::mcp_application, tests]
 //! Invariants: [JSON is parsed fail-closed before any port call; a missing user, empty workspace grant, omitted workspace with several grants, or an out-of-scope workspace is Forbidden with zero port calls; v2 MCP dispatch stays unwired]
 //! Spec: ADR-0109; ADR-0143 §1; ADR-0143 §3
 
