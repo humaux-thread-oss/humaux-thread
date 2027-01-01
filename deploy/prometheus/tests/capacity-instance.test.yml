@@ -4,7 +4,7 @@ evaluation_interval: 1m
 fuzzy_compare: true
 
 tests:
-  - name: Same instance matches across scrape jobs
+  - name: Label consistency across scrape jobs
     interval: 1m
     input_series:
       - series: 'host_cpu_busy_ratio{instance="a",job="cpu",mode="health-serve"}'
@@ -30,7 +30,7 @@ tests:
           - labels: capacity:additional_users
             value: -30
 
-  - name: Other instances cannot corroborate CPU or provide tenant demand
+  - name: Label consistency excludes other instances
     interval: 1m
     input_series:
       - series: 'host_cpu_busy_ratio{instance="a",job="cpu",mode="health-serve"}'
@@ -47,7 +47,7 @@ tests:
       - expr: capacity:additional_users
         eval_time: 6m
         exp_samples: []
-  - name: Old issue 222 PSI headroom limits the CPU estimate at real scrape labels
+  - name: PSI headroom 2.105263157894739 at real scrape labels
     interval: 1m
     input_series:
       - series: 'host_cpu_busy_ratio{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
@@ -57,15 +57,22 @@ tests:
       - series: 'tenants_active_7d{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
         values: '40+0x7'
     promql_expr_test:
+      - expr: capacity:additional_users_by_resource
+        eval_time: 6m
+        exp_samples:
+          - labels: 'capacity:additional_users_by_resource{resource="cpu_busy"}'
+            value: 15.999999999999996
+          - labels: 'capacity:additional_users_by_resource{resource="cpu_psi"}'
+            value: 2.105263157894739
       - expr: capacity:additional_users
         eval_time: 6m
         exp_samples:
           - labels: capacity:additional_users
             value: 2.105263157894739
 
-  - name: Old issue 222 high CPU with no same-instance PSI stays silent
+  - name: Missing same-instance PSI stays silent at 4m
     interval: 1m
-    input_series:
+    input_series: &missing_same_instance_psi
       - series: 'host_cpu_busy_ratio{instance="127.0.0.1:19107",job="humaux-maintenance",mode="health-serve"}'
         values: '0.90+0x7'
       - series: 'host_cpu_busy_ratio{instance="127.0.0.2:19107",job="humaux-maintenance",mode="health-serve"}'
@@ -76,9 +83,19 @@ tests:
       - eval_time: 4m
         alertname: CapacityCpuBusyCritical
         exp_alerts: []
+
+  - name: Missing same-instance PSI stays silent at 5m
+    interval: 1m
+    input_series: *missing_same_instance_psi
+    alert_rule_test:
       - eval_time: 5m
         alertname: CapacityCpuBusyCritical
         exp_alerts: []
+
+  - name: Missing same-instance PSI stays silent at 6m
+    interval: 1m
+    input_series: *missing_same_instance_psi
+    alert_rule_test:
       - eval_time: 6m
         alertname: CapacityCpuBusyCritical
         exp_alerts: []
