@@ -986,6 +986,27 @@ fn change_document_fixture_block(owner: &mut Handle, extraction: Uuid, body: &st
     );
 }
 
+const ARTIFACT_READ_LEASE_COUNTS_SQL: &str = "SELECT count(*),
+                        count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
+                          AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
+                          AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
+                          AND l.entitlement_key='mcp.billable_operations.per_period'
+                          AND l.granted_slots=1 AND j.slot=0
+                          AND (h.operation,h.principal_id,h.authorization_epoch,h.request_fingerprint)
+                             =(j.operation,j.principal_id,j.authorization_epoch,j.request_fingerprint)
+                          AND (h.lease_id,h.window_start,h.slot,h.journal_event_id)
+                             =(j.lease_id,j.window_start,j.slot,j.event_id)
+                          AND (h.plan_version_id,h.gateway_boot_id,h.fence_generation)
+                             =(l.plan_version_id,l.gateway_boot_id,l.fence_generation)
+                          AND h.reserved_audit_id=$8 AND h.terminal_audit_id=$9),
+                        (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+                   FROM ops.usage_journal j LEFT JOIN control.quota_leases l
+                     USING (tenant_id,lease_id,window_start)
+                   LEFT JOIN control.memory_get_lease_slots h
+                     ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
+                    AND h.state='CONSUMED'
+                  WHERE j.tenant_id=$1";
+
 #[test]
 fn read_quota_local_artifact_get_charges_its_own_lease_once() {
     run_db_fixture::<Fixture, _>(
@@ -1047,32 +1068,23 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
             let audit_ids: Vec<Uuid> = audit.get(1);
             assert_eq!(audit_ids.len(), 3, "one reserve, consume and finish audit");
 
-            let counts = handle.admin.query_one(
-                "SELECT count(*),
-                        count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
-                          AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
-                          AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
-                          AND l.entitlement_key='mcp.billable_operations.per_period'
-                          AND l.granted_slots=1 AND j.slot=0
-                          AND (h.operation,h.principal_id,h.authorization_epoch,h.request_fingerprint)
-                             =(j.operation,j.principal_id,j.authorization_epoch,j.request_fingerprint)
-                          AND (h.lease_id,h.window_start,h.slot,h.journal_event_id)
-                             =(j.lease_id,j.window_start,j.slot,j.event_id)
-                          AND (h.plan_version_id,h.gateway_boot_id,h.fence_generation)
-                             =(l.plan_version_id,l.gateway_boot_id,l.fence_generation)
-                          AND h.reserved_audit_id=$8 AND h.terminal_audit_id=$9),
-                        (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
-                   FROM ops.usage_journal j LEFT JOIN control.quota_leases l
-                     USING (tenant_id,lease_id,window_start)
-                   LEFT JOIN control.memory_get_lease_slots h
-                     ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
-                    AND h.state='CONSUMED'
-                  WHERE j.tenant_id=$1",
-                &[
-                    &tenant, &request, &operation, &actor, &epoch, &start_at, &plan,
-                    &audit_ids[0], &audit_ids[1],
-                ],
-            ).expect("local read journal and legacy reservations");
+            let counts = handle
+                .admin
+                .query_one(
+                    ARTIFACT_READ_LEASE_COUNTS_SQL,
+                    &[
+                        &tenant,
+                        &request,
+                        &operation,
+                        &actor,
+                        &epoch,
+                        &start_at,
+                        &plan,
+                        &audit_ids[0],
+                        &audit_ids[1],
+                    ],
+                )
+                .expect("local read journal and legacy reservations");
             let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
             assert_eq!(
                 actual,
