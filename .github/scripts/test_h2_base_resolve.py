@@ -61,11 +61,11 @@ class BaseResolutionTest(unittest.TestCase):
             "artifacts": self.artifacts,
         }[key][endpoint]
 
-    def add_run(self, sha, run, comparison="success", expired=False):
+    def add_run(self, sha, run, comparison="success", expired=False, producer="success"):
         self.runs.setdefault(sha, []).append({"id": run})
         steps = [{
             "name": "Run H2 fixture controls, unit census and syn comparison",
-            "conclusion": "success",
+            "conclusion": producer,
         }]
         if comparison is not None:
             steps.append({
@@ -75,7 +75,7 @@ class BaseResolutionTest(unittest.TestCase):
         self.jobs[f"{self.repo}/runs/{run}/jobs"] = [{
             "name": "ADR-0139 H2 compiler shadow",
             "status": "completed",
-            "conclusion": "success",
+            "conclusion": "failure" if comparison == "failure" or producer == "failure" else "success",
             "steps": steps,
         }]
         self.artifacts[f"{self.repo}/runs/{run}/artifacts"] = [{
@@ -116,14 +116,28 @@ class BaseResolutionTest(unittest.TestCase):
         self.assertIn("H2 skipped main commits 2", log.getvalue())
         print(log.getvalue(), end="")
 
-    def test_rejects_failed_or_missing_compare_and_expired_artifact(self):
+    def test_failed_comparison_does_not_disqualify_native_producer(self):
         self.add_run(self.chain[0], 1, comparison="failure")
-        self.add_run(self.chain[1], 2, comparison=None)
-        self.add_run(self.chain[2], 3, expired=True)
-        self.add_run(self.chain[3], 4)
+        self.add_run(self.chain[1], 2)
 
-        self.assertEqual(self.resolve()["actual_sha"], self.chain[3])
-        self.assertEqual(self.checked_shas, self.chain[:4])
+        self.assertEqual(self.resolve()["actual_sha"], self.chain[0])
+        self.assertEqual(self.checked_shas, self.chain[:1])
+
+    def test_rejects_failed_producer_and_expired_artifact(self):
+        self.add_run(self.chain[0], 1, producer="failure")
+        self.add_run(self.chain[1], 2, expired=True)
+        self.add_run(self.chain[2], 3, comparison=None)
+
+        self.assertEqual(self.resolve()["actual_sha"], self.chain[2])
+        self.assertEqual(self.checked_shas, self.chain[:3])
+
+    def test_missing_artifact_fails_closed_even_after_native_production(self):
+        self.add_run(self.chain[0], 1, comparison="failure")
+        self.artifacts[f"{self.repo}/runs/1/artifacts"] = []
+        self.add_run(self.chain[1], 2, producer="failure")
+
+        self.assertIsNone(self.resolve())
+        self.assertEqual(self.checked_shas, self.chain[:31])
 
     def test_available_pinned_artifact_needs_no_fallback(self):
         self.add_run(self.chain[0], 1)
