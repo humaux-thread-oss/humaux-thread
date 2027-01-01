@@ -1027,7 +1027,7 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
             let audit = handle
                 .admin
                 .query_one(
-                    "SELECT request_id::uuid,
+                    "SELECT request_id::uuid, array_agg(audit_event_id ORDER BY audit_seq),
                         count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
                                            AND metadata->>'plan'=$4),
                         bool_and(actor_id=$3 AND actor_type='SERVICE_CREDENTIAL' AND result='OK')
@@ -1041,9 +1041,11 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                 .expect("one successful read with matching credential and ordered audits");
             let request: Uuid = audit.get(0);
             assert!(
-                !request.is_nil() && audit.get::<_, bool>(2),
+                !request.is_nil() && audit.get::<_, bool>(3),
                 "{operation} identity and audit order"
             );
+            let audit_ids: Vec<Uuid> = audit.get(1);
+            assert_eq!(audit_ids.len(), 3, "one reserve, consume and finish audit");
 
             let counts = handle.admin.query_one(
                 "SELECT count(*),
@@ -1052,9 +1054,13 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                           AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
                           AND l.entitlement_key='mcp.billable_operations.per_period'
                           AND l.granted_slots=1 AND j.slot=0
-                          AND h.operation=j.operation AND h.plan_version_id=l.plan_version_id
-                          AND (h.lease_id,h.window_start,h.slot)=(j.lease_id,j.window_start,j.slot)
-                          AND h.journal_event_id=j.event_id),
+                          AND (h.operation,h.principal_id,h.authorization_epoch,h.request_fingerprint)
+                             =(j.operation,j.principal_id,j.authorization_epoch,j.request_fingerprint)
+                          AND (h.lease_id,h.window_start,h.slot,h.journal_event_id)
+                             =(j.lease_id,j.window_start,j.slot,j.event_id)
+                          AND (h.plan_version_id,h.gateway_boot_id,h.fence_generation)
+                             =(l.plan_version_id,l.gateway_boot_id,l.fence_generation)
+                          AND h.reserved_audit_id=$8 AND h.terminal_audit_id=$9),
                         (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
                    FROM ops.usage_journal j LEFT JOIN control.quota_leases l
                      USING (tenant_id,lease_id,window_start)
@@ -1062,7 +1068,10 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                      ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
                     AND h.state='CONSUMED'
                   WHERE j.tenant_id=$1",
-                &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan],
+                &[
+                    &tenant, &request, &operation, &actor, &epoch, &start_at, &plan,
+                    &audit_ids[0], &audit_ids[1],
+                ],
             ).expect("local read journal and legacy reservations");
             let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
             assert_eq!(
@@ -1070,7 +1079,7 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                 (1, 1, 0),
                 "{operation} {request}: total journal, matching lease charge, legacy reservations"
             );
-            assert_eq!(audit.get::<_, i64>(1), 2, "both quota audits bind the plan");
+            assert_eq!(audit.get::<_, i64>(2), 2, "both quota audits bind the plan");
             let final_window = handle.admin.query_one(
                 "SELECT reserved,consumed FROM control.quota_windows WHERE tenant_id=$1
                   AND entitlement_key='mcp.billable_operations.per_period' AND window_start::text=$2",
