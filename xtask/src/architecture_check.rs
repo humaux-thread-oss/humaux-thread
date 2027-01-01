@@ -21218,6 +21218,34 @@ impl State {
     }
 
     #[test]
+    fn p2_types_compound_audit_does_not_promote_unclassified_checks() {
+        let root = fresh_tmp("p2-types-compound-audit");
+        p2_types_fixture(&root);
+        let path = root.join("migrations/0345_compound_audit.sql");
+        let checks = "ALTER TABLE projection.stream_log ADD CHECK (state = 'OPEN' OR state = 'CLOSED');\n\
+                      ALTER TABLE private.document_nodes ADD CONSTRAINT document_nodes_anchor_check CHECK (anchor IS NULL OR anchor->>'kind' IN ('PDF', 'DOCX'));\n\
+                      ALTER TABLE control.quota_leases ADD CHECK (slots >= 0);";
+        fs::write(&path, checks).unwrap();
+        let verdict = p2_types_report(&root);
+        assert!(
+            matches!(&verdict, Verdict::NotApplicable(why)
+            if why.contains("projection.stream_log/@CHECK#")
+                && why.contains("private.document_nodes/document_nodes_anchor_check")
+                && why.contains("control.quota_leases/@CHECK#")),
+            "{verdict:?}"
+        );
+        fs::write(
+            &path,
+            "ALTER TABLE control.quota_leases ADD CHECK (slots >= 0);",
+        )
+        .unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(_)));
+        fs::remove_file(path).unwrap();
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn p2_types_repository_observation() {
         report(P2_TYPES_REPORT, &p2_types_report(&real_root()));
     }
