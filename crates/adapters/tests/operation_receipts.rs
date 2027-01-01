@@ -1910,6 +1910,227 @@ fn memory_enumerate_lease_rolls_back_releases_and_replays_once() {
     });
 }
 
+const PG19_READ_OPERATIONS: [&str; 6] = [
+    "memory.grep",
+    "context.assemble",
+    "continuity.get",
+    "experience_lookup.lookup",
+    "recall.search",
+    "artifact.get",
+];
+
+fn assert_pg19_read_operation_conflicts(operation: &'static str) {
+    run_db_fixture::<Fixture, _>("pg19_read_operation_conflicts", |mut handle| {
+        handle.seed_current_entitlement_and_window(8);
+        let no_plan = Uuid::new_v4();
+        let no_plan_audit = get_reserved_audit(&handle, no_plan, operation);
+        let no_plan_result =
+            handle
+                .rt
+                .block_on(PostgresReadQuota::new(&handle.runtime, true).reserve(
+                    &handle.auth,
+                    fixture_read_request(operation, &"a".repeat(64)),
+                    &no_plan_audit,
+                ));
+        assert!(matches!(
+            no_plan_result,
+            Ok(PostgresReadReservation::Legacy(_))
+        ));
+        assert_eq!(read_charge_rows(&mut handle, no_plan, operation), (1, 0, 0));
+
+        let plan = seed_receipt_lease_plan(&mut handle, 2);
+        let id = Uuid::new_v4();
+        let boot = Uuid::new_v4();
+        let capacity = handle
+            .rt
+            .block_on(meter::claim(
+                &handle.runtime,
+                &handle.auth,
+                id,
+                boot,
+                plan,
+                Duration::from_secs(30),
+            ))
+            .unwrap();
+        let lease = GetLease {
+            operation: Some(operation),
+            id,
+            boot,
+            lease: capacity,
+        };
+        let other = PG19_READ_OPERATIONS
+            .iter()
+            .copied()
+            .find(|name| *name != operation)
+            .unwrap();
+        let conflicting = GetLease {
+            operation: Some(other),
+            ..lease
+        };
+
+        assert_pg19_release_conflicts(&mut handle, plan, &lease, &conflicting, other);
+        assert_pg19_consume_replay(&mut handle, plan, &lease, &conflicting);
+    });
+}
+
+fn assert_pg19_release_conflicts(
+    handle: &mut Handle,
+    plan: Uuid,
+    lease: &GetLease,
+    conflicting: &GetLease,
+    other: &str,
+) {
+    let operation = lease.operation.unwrap();
+    let released = Uuid::new_v4();
+    commit_get_hold(handle, released, plan, lease, 0).unwrap();
+    assert_eq!(
+        get_sqlstate(commit_get_hold(handle, released, plan, conflicting, 1)),
+        "40001"
+    );
+    assert_eq!(
+        get_sqlstate(commit_get_hold(handle, released, plan, lease, 1)),
+        "40001"
+    );
+    assert_eq!(
+        get_sqlstate(read_slot_as(handle, released, 0, Some(other))),
+        "40001"
+    );
+    assert_eq!(
+        spend_read_slot(handle, &lease.lease, released, 1, "memory.pin"),
+        Err(ErrorCode::Conflict)
+    );
+    assert_eq!(matching_pin_spends(handle, released, plan, lease.id, 1), 0);
+    assert_eq!(
+        get_sqlstate(finish_get_hold(
+            handle,
+            released,
+            plan,
+            (conflicting, 0),
+            false,
+            true
+        )),
+        "40001"
+    );
+    assert_eq!(
+        get_sqlstate(finish_get_hold(
+            handle,
+            released,
+            plan,
+            (lease, 0),
+            false,
+            false
+        )),
+        "23514"
+    );
+    assert_eq!(
+        read_slot_as(handle, released, 0, lease.operation).unwrap(),
+        Some(("HELD".into(), None, false))
+    );
+    assert_eq!(read_charge_rows(handle, released, operation), (0, 1, 0));
+    assert_eq!(
+        finish_get_hold(handle, released, plan, (lease, 0), false, true).unwrap(),
+        ("RELEASED".into(), None, true)
+    );
+    assert_eq!(
+        finish_get_hold(handle, released, plan, (lease, 0), false, true).unwrap(),
+        ("RELEASED".into(), None, false)
+    );
+    assert_eq!(
+        get_sqlstate(commit_get_hold(handle, released, plan, conflicting, 1)),
+        "40001"
+    );
+    assert!(matches!(
+        reserve_legacy_get(handle, released, other),
+        Err(ErrorCode::Conflict)
+    ));
+    assert_eq!(read_charge_rows(handle, released, operation), (0, 1, 0));
+}
+
+fn assert_pg19_consume_replay(
+    handle: &mut Handle,
+    plan: Uuid,
+    lease: &GetLease,
+    conflicting: &GetLease,
+) {
+    let operation = lease.operation.unwrap();
+    let consumed = Uuid::new_v4();
+    commit_get_hold(handle, consumed, plan, lease, 0).unwrap();
+    let first = finish_get_hold(handle, consumed, plan, (lease, 0), true, true).unwrap();
+    assert_eq!(first.0, "CONSUMED");
+    assert!(first.1.is_some() && first.2);
+    assert_eq!(
+        finish_get_hold(handle, consumed, plan, (lease, 0), true, true).unwrap(),
+        (first.0, first.1, false)
+    );
+    assert_eq!(
+        get_sqlstate(finish_get_hold(
+            handle,
+            consumed,
+            plan,
+            (conflicting, 1),
+            true,
+            true
+        )),
+        "40001"
+    );
+    assert_eq!(
+        get_sqlstate(commit_get_hold(handle, consumed, plan, conflicting, 1)),
+        "40001"
+    );
+    assert_eq!(read_charge_rows(handle, consumed, operation), (0, 1, 1));
+    assert!(matches!(
+        reserve_legacy_get(handle, consumed, operation),
+        Err(ErrorCode::Conflict)
+    ));
+    assert_eq!(read_charge_rows(handle, consumed, operation), (0, 1, 1));
+
+    let pin_first = Uuid::new_v4();
+    assert!(matches!(
+        spend_read_slot(handle, &lease.lease, pin_first, 1, "memory.pin"),
+        Ok(SpendResult::Inserted(_))
+    ));
+    assert_eq!(
+        get_sqlstate(commit_get_hold(handle, pin_first, plan, lease, 0)),
+        "40001"
+    );
+    assert_eq!(read_charge_rows(handle, pin_first, operation), (0, 0, 1));
+    assert_eq!(matching_pin_spends(handle, pin_first, plan, lease.id, 1), 1);
+}
+
+macro_rules! pg19_read_operation_test {
+    ($name:ident, $operation:literal) => {
+        #[test]
+        fn $name() {
+            assert_pg19_read_operation_conflicts($operation);
+        }
+    };
+}
+
+pg19_read_operation_test!(
+    pg19_memory_grep_conflicts_settlement_and_legacy,
+    "memory.grep"
+);
+pg19_read_operation_test!(
+    pg19_context_assemble_conflicts_settlement_and_legacy,
+    "context.assemble"
+);
+pg19_read_operation_test!(
+    pg19_continuity_get_conflicts_settlement_and_legacy,
+    "continuity.get"
+);
+pg19_read_operation_test!(
+    pg19_experience_lookup_conflicts_settlement_and_legacy,
+    "experience_lookup.lookup"
+);
+pg19_read_operation_test!(
+    pg19_recall_search_conflicts_settlement_and_legacy,
+    "recall.search"
+);
+pg19_read_operation_test!(
+    pg19_artifact_get_conflicts_settlement_and_legacy,
+    "artifact.get"
+);
+
 #[test]
 fn memory_enumerate_consumed_excludes_legacy_grep() {
     assert_enumerate_excludes_grep(MemoryGetLeaseState::Consumed);
