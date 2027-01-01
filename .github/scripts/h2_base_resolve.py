@@ -4,9 +4,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-MAX_ANCESTORS = 30
+MAX_ANCESTORS = 60
 H2_JOB = "ADR-0139 H2 compiler shadow"
 PRODUCE_STEP = "Run H2 fixture controls, unit census and syn comparison"
+COMPARE_STEP = "Compare H2 with the pinned main artifact"
 
 
 def api_rows(endpoint, key, *fields):
@@ -18,9 +19,9 @@ def api_rows(endpoint, key, *fields):
 
 
 def successful_job(job):
-    return (job["name"] == H2_JOB and job["status"] == "completed"
-            and any(step["name"] == PRODUCE_STEP and step["conclusion"] == "success"
-                    for step in job["steps"]))
+    return job["name"] == H2_JOB and job["status"] == "completed" and {
+        PRODUCE_STEP, COMPARE_STEP,
+    } <= {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
 
 
 def resolve(repo, pinned):

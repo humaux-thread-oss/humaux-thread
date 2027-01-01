@@ -965,7 +965,7 @@ jobs:
             fi
           fi
           [[ "$base" =~ ^[a-f0-9]{40}$ ]]
-          git fetch --no-tags --depth=31 origin "$base"
+          git fetch --no-tags --depth=61 origin "$base"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Test H2 baseline resolution
         run: python3 -B -m unittest discover -s .github/scripts -p test_h2_base_resolve.py -v

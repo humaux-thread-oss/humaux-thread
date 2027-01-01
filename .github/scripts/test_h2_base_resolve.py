@@ -31,7 +31,7 @@ class BaseResolutionTest(unittest.TestCase):
                        "commit-tree", tree, "-m", message, *args)
 
         chain = [commit("root")]
-        for number in range(1, 31):
+        for number in range(1, 62):
             chain.append(commit(str(number), chain[-1]))
         cls.side = commit("side branch", chain[-2])
         cls.chain = [commit("pinned merge", chain[-1], cls.side), *reversed(chain)]
@@ -116,28 +116,28 @@ class BaseResolutionTest(unittest.TestCase):
         self.assertIn("H2 skipped main commits 2", log.getvalue())
         print(log.getvalue(), end="")
 
-    def test_failed_comparison_does_not_disqualify_native_producer(self):
+    def test_rejects_failed_or_missing_compare_and_expired_artifact(self):
         self.add_run(self.chain[0], 1, comparison="failure")
-        self.add_run(self.chain[1], 2)
+        self.add_run(self.chain[1], 2, comparison=None)
+        self.add_run(self.chain[2], 3, producer="failure")
+        self.add_run(self.chain[3], 4, expired=True)
+        self.add_run(self.chain[4], 5)
 
-        self.assertEqual(self.resolve()["actual_sha"], self.chain[0])
-        self.assertEqual(self.checked_shas, self.chain[:1])
+        self.assertEqual(self.resolve()["actual_sha"], self.chain[4])
+        self.assertEqual(self.checked_shas, self.chain[:5])
 
-    def test_rejects_failed_producer_and_expired_artifact(self):
-        self.add_run(self.chain[0], 1, producer="failure")
-        self.add_run(self.chain[1], 2, expired=True)
-        self.add_run(self.chain[2], 3, comparison=None)
-
-        self.assertEqual(self.resolve()["actual_sha"], self.chain[2])
-        self.assertEqual(self.checked_shas, self.chain[:3])
-
-    def test_missing_artifact_fails_closed_even_after_native_production(self):
-        self.add_run(self.chain[0], 1, comparison="failure")
+    def test_missing_artifact_fails_closed_even_after_comparison(self):
+        self.add_run(self.chain[0], 1)
         self.artifacts[f"{self.repo}/runs/1/artifacts"] = []
-        self.add_run(self.chain[1], 2, producer="failure")
+        self.add_run(self.chain[1], 2, comparison="failure")
 
         self.assertIsNone(self.resolve())
-        self.assertEqual(self.checked_shas, self.chain[:31])
+        self.assertEqual(self.checked_shas, self.chain[:61])
+
+    def test_qualified_anchor_beyond_old_limit_is_included(self):
+        self.add_run(self.chain[44], 1)
+        self.assertEqual(self.resolve()["skipped_commits"], 44)
+        self.assertEqual(self.checked_shas, self.chain[:45])
 
     def test_available_pinned_artifact_needs_no_fallback(self):
         self.add_run(self.chain[0], 1)
@@ -146,21 +146,21 @@ class BaseResolutionTest(unittest.TestCase):
         self.assertEqual(self.resolve()["skipped_commits"], 0)
         self.assertEqual(self.checked_shas, self.chain[:1])
 
-    def test_thirtieth_first_parent_is_included(self):
-        self.add_run(self.chain[30], 1)
-        self.assertEqual(self.resolve()["skipped_commits"], 30)
+    def test_sixtieth_first_parent_is_included(self):
+        self.add_run(self.chain[60], 1)
+        self.assertEqual(self.resolve()["skipped_commits"], 60)
 
-    def test_fails_closed_after_thirty_ancestors_even_if_next_is_eligible(self):
-        self.add_run(self.chain[31], 1)
+    def test_fails_closed_after_sixty_ancestors_even_if_next_is_eligible(self):
+        self.add_run(self.chain[61], 1)
         log = io.StringIO()
         archive = self.output / "base.zip"
 
         with contextlib.chdir(self.directory), contextlib.redirect_stdout(log):
             self.assertEqual(h2.main(self.repo, self.chain[0], self.output, archive), 1)
 
-        self.assertEqual(self.checked_shas, self.chain[:31])
+        self.assertEqual(self.checked_shas, self.chain[:61])
         self.assertIn("::error::No successful native H2 artifact", log.getvalue())
-        self.assertIn("30 first-parent ancestors", log.getvalue())
+        self.assertIn("60 first-parent ancestors", log.getvalue())
         self.assertFalse(archive.exists())
         self.assertFalse((self.output / "main-artifact.json").exists())
 
