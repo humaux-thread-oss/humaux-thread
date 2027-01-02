@@ -15156,8 +15156,10 @@ fn enum_migration_sets(
                 .split_once('/')
                 .map_or(object.as_str(), |(table, _)| table);
             let has_closed_set_on_table = sets.keys().chain(contracts.keys()).any(|site| {
-                site.split_once('/')
-                    .is_some_and(|(known_table, _)| known_table == table)
+                site.split_once('/').is_some_and(|(known_table, _)| {
+                    known_table == table
+                        || (!table.contains('.') && known_table.rsplit('.').next() == Some(table))
+                })
             });
             let change = match change {
                 EnumDdl::Shape if !has_closed_set_on_table => continue,
@@ -21358,6 +21360,34 @@ impl State {
         assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
             if why.contains("migrations/0346_replace_unnamed.sql control.quota_leases/@CHECK#")
                 && why.contains("scalar CHECK on table with a registered closed set")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_search_path_does_not_hide_closed_set_replacement() {
+        let root = fresh_tmp("p2-types-search-path");
+        p2_types_fixture(&root);
+        let followup = root.join("migrations/0345_search_path_replacement.sql");
+        fs::write(
+            &followup,
+            "SET search_path = projection; ALTER TABLE stream_log DROP CONSTRAINT stream_log_state_check, ADD CONSTRAINT stream_log_state_check CHECK (state >= 0);",
+        )
+        .unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+            if why.contains("migrations/0345_search_path_replacement.sql stream_log/stream_log_state_check")
+                && why.contains("scalar CHECK on table with a registered closed set")));
+        fs::write(
+            &followup,
+            "SET search_path = control; ALTER TABLE quota_leases ADD CHECK (slots >= 0);",
+        )
+        .unwrap();
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        fs::write(
+            &followup,
+            "ALTER TABLE control.stream_log ADD CHECK (slots >= 0);",
+        )
+        .unwrap();
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
         fs::remove_dir_all(root).unwrap();
     }
 
