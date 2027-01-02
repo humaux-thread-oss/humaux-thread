@@ -28,6 +28,10 @@ on:
         description: Run paid live provider tests (requires prior user approval)
         type: boolean
         default: false
+      bootstrap_h2:
+        description: One-time exact-main H2 baseline bootstrap (owner-approved, never for PRs)
+        type: boolean
+        default: false
 
 # Main pushes publish H2 baselines for subsequent revisions.
 concurrency:
@@ -946,6 +950,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify exact-main H2 bootstrap authorization
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_h2 }}
+        env:
+          H2_BOOTSTRAP_SHA: ${{ vars.H2_BOOTSTRAP_SHA }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$H2_BOOTSTRAP_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$H2_BOOTSTRAP_SHA" ]]
+          [[ "$GITHUB_SHA" == "$(git ls-remote origin refs/heads/main | cut -f1)" ]]
       - name: Pin the main revision for H2
         id: h2-base
         env:
@@ -953,7 +966,9 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PR_BASE_REF" == main ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.bootstrap_h2 }}" == true ]]; then
+            base="$(git rev-parse HEAD)"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request && "$PR_BASE_REF" == main ]]; then
             base="$PR_BASE"
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             base="$PUSH_BEFORE"
@@ -965,7 +980,11 @@ jobs:
             fi
           fi
           [[ "$base" =~ ^[a-f0-9]{40}$ ]]
-          git fetch --no-tags --depth=31 origin "$base"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.bootstrap_h2 }}" == true ]]; then
+            git fetch --no-tags --depth=61 origin "$base"
+          else
+            git fetch --no-tags --depth=31 origin "$base"
+          fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Test H2 baseline resolution
         run: python3 -B -m unittest discover -s .github/scripts -p test_h2_base_resolve.py -v
@@ -987,9 +1006,15 @@ jobs:
         run: |
           evidence="$RUNNER_TEMP/h2-evidence"
           python3 -B xtask/tests/gate_h2/compare.py controls "$evidence"
-          python3 -B .github/scripts/h2_base_resolve.py "$H2_BASE" "$evidence" "$RUNNER_TEMP/h2-base.zip"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.bootstrap_h2 }}" == true ]]; then
+            python3 -B .github/scripts/h2_base_resolve.py "$H2_BASE" "$evidence" "$RUNNER_TEMP/h2-base.zip" --bootstrap
+            mode=bootstrap
+          else
+            python3 -B .github/scripts/h2_base_resolve.py "$H2_BASE" "$evidence" "$RUNNER_TEMP/h2-base.zip"
+            mode=compare
+          fi
           actual_base="$(jq -er '.actual_sha' "$evidence/main-artifact.json")"
-          python3 -B xtask/tests/gate_h2/compare.py compare "$RUNNER_TEMP/h2-base.zip" "$evidence" "$actual_base" "$H2_HEAD"
+          python3 -B xtask/tests/gate_h2/compare.py "$mode" "$RUNNER_TEMP/h2-base.zip" "$evidence" "$actual_base" "$H2_HEAD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
