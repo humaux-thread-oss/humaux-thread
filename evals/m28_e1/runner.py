@@ -41,6 +41,8 @@ def record(status="NOT_RUN", **extra):
 def manifest_cases(path):
     raw = path.read_bytes()
     data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("manifest root must be an object")
     if not isinstance(data.get("corpus_sha256"), str) or len(data["corpus_sha256"]) != 71 or not all(c in "0123456789abcdef" for c in data["corpus_sha256"][7:]):
         raise ValueError("manifest needs pinned corpus_sha256")
     if not isinstance(data.get("index_generation"), str) or not data["index_generation"]:

@@ -22,6 +22,16 @@ class FailClosed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing matrix slices"):
             self.manifest(cases=[{"id": "one", "query": "q", "workspace_id": "w", "slices": ["degree_low"], "forbidden_memory_ids": []}])
 
+    def test_non_object_manifest(self):
+        with self.assertRaisesRegex(ValueError, "manifest root must be an object"):
+            self.manifest_root_list()
+
+    def manifest_root_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text("[]")
+            return runner.manifest_cases(path)
+
     def test_missing_pin(self):
         with self.assertRaisesRegex(ValueError, "pinned corpus"):
             self.manifest(corpus_sha256=None)
