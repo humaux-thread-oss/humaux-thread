@@ -32,6 +32,100 @@ fn check_values(
     assert_eq!(literals, expected.into_iter().collect(), "{table}/{check}");
 }
 
+fn check_condition(pg: &mut Transaction<'_>, table: &str, name: &str, expected: String) {
+    let rows = pg
+        .query(
+            "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+         WHERE conrelid=$1::text::regclass AND conname=$2 AND contype='c'",
+            &[&table, &name],
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{table}/{name}");
+    let definition: String = rows[0].get(0);
+    let validated: bool = rows[0].get(1);
+    assert!(validated, "{table}/{name} is not validated");
+    assert_eq!(definition, expected, "{table}/{name}");
+}
+
+#[test]
+fn document_conditional_checks_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "document_conditional_checks_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — read deployed document conditional CHECKs on a disposable migrated database.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    let mut pg = client.transaction().unwrap();
+    check_condition(
+        &mut pg,
+        "private.subjects",
+        "document_subject_identity",
+        format!(
+            "CHECK (((kind <> '{0}'::text) OR ((display_name = '{0}'::text) AND (merged_into IS NULL))))",
+            SubjectKind::Document.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_receipts",
+        "document_receipts_original_verified_shape",
+        format!(
+            "CHECK (((NOT original_bytes_verified) OR (received_payload_kind = '{}'::text)))",
+            ReceivedPayloadKind::OriginalBytes.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_nodes",
+        "document_nodes_cp_check",
+        format!(
+            "CHECK ((((start_cp IS NULL) AND (end_cp IS NULL) AND (derivation = '{}'::text)) OR ((start_cp IS NOT NULL) AND (end_cp IS NOT NULL) AND (start_cp >= 0) AND ((end_cp - start_cp) = char_length(body)))))",
+            Derivation::LegacyUnverified.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_state",
+        "document_state_check",
+        format!(
+            "CHECK (((NOT head_erased) OR (authority_state = '{}'::text)))",
+            AuthorityState::Unknown.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_state",
+        "document_state_check1",
+        format!(
+            "CHECK (((scope_kind = '{}'::text) = (scope_project_id IS NULL)))",
+            ScopeKind::Global.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_state",
+        "document_state_check2",
+        format!(
+            "CHECK (((authority_state = '{}'::text) = (head_version_id IS NOT NULL)))",
+            AuthorityState::Resolved.as_str(),
+        ),
+    );
+    check_condition(
+        &mut pg,
+        "private.document_adoptions",
+        "document_adoptions_check",
+        format!(
+            "CHECK (((scope_kind = '{}'::text) = (scope_project_id IS NULL)))",
+            ScopeKind::Global.as_str(),
+        ),
+    );
+    pg.rollback().unwrap();
+}
+
 #[test]
 fn document_storage_contract() {
     let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
