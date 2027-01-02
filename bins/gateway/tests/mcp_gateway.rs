@@ -10419,12 +10419,10 @@ async fn assert_lookup_qdrant_top_k(
                 scoped,
                 "{leg} Top-1={first:?}, expected memory={memory}, scoped={scoped}"
             );
-            if scoped {
-                eprintln!(
-                    "real Qdrant {leg} Top-1={first:?}, workspace={}",
-                    workspace.0
-                );
-            }
+            eprintln!(
+                "real Qdrant {leg} Top-1={first:?}, workspace={}, scoped={scoped}",
+                workspace.0
+            );
         }
     }
 }
