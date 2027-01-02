@@ -115,7 +115,7 @@ async fn insert_job_idempotent(
     let row = sqlx::query(
         "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key, payload) \
          VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (idempotency_key) DO NOTHING \
+         ON CONFLICT DO NOTHING \
          RETURNING job_id",
     )
     .bind(tenant_id)
