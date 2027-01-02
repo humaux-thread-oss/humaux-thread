@@ -15152,14 +15152,17 @@ fn enum_migration_sets(
             if !in_scope {
                 continue;
             }
+            let table = object
+                .split_once('/')
+                .map_or(object.as_str(), |(table, _)| table);
+            let has_closed_set_on_table = sets.keys().chain(contracts.keys()).any(|site| {
+                site.split_once('/')
+                    .is_some_and(|(known_table, _)| known_table == table)
+            });
             let change = match change {
-                EnumDdl::Shape
-                    if !sets.contains_key(&object) && !contracts.contains_key(&object) =>
-                {
-                    continue;
-                }
+                EnumDdl::Shape if !has_closed_set_on_table => continue,
                 EnumDdl::Shape => EnumDdl::Review(
-                    "registered closed-set constraint changed to scalar shape".into(),
+                    "scalar CHECK on table with a registered closed set; verify dropped or replaced constraints".into(),
                 ),
                 other => other,
             };
@@ -21335,7 +21338,26 @@ impl State {
         )
         .unwrap();
         assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
-            if why.contains("registered closed-set constraint changed to scalar shape")));
+            if why.contains("scalar CHECK on table with a registered closed set")));
+        fs::remove_dir_all(root).unwrap();
+        let root = fresh_tmp("p2-types-unnamed-replacement");
+        p2_types_fixture(&root);
+        let original = root.join("migrations/0345_unnamed_closed_set.sql");
+        fs::write(
+            &original,
+            "ALTER TABLE control.quota_leases ADD CHECK (state IN ('OPEN', 'CLOSED'));",
+        )
+        .unwrap();
+        fs::write(
+            root.join(ENUM_CONTRACTS),
+            format!("{ENUM_FIXTURE_REGISTRY}\n[contract.\"control.quota_leases/@state\"]\nmigrations = [\"0345_unnamed_closed_set.sql\"]\nrust = \"{ENUM_FIXTURE_RUST}::State::as_db_str\"\nfixture = \"crates/adapters/tests/stream_repo.rs::catalog_contract\"\n"),
+        )
+        .unwrap();
+        let followup = root.join("migrations/0346_replace_unnamed.sql");
+        fs::write(&followup, "ALTER TABLE control.quota_leases DROP CONSTRAINT quota_leases_state_check, ADD CHECK (state >= 0);").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+            if why.contains("migrations/0346_replace_unnamed.sql control.quota_leases/@CHECK#")
+                && why.contains("scalar CHECK on table with a registered closed set")));
         fs::remove_dir_all(root).unwrap();
     }
 
