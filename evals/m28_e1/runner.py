@@ -7,6 +7,7 @@ interface yet, so this tool never returns PASS or changes production sampling.
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 SLICES = frozenset({
     "degree_low", "degree_high", "history_short", "history_deep",
@@ -138,7 +139,25 @@ def validate_envelope(wire, case):
             "reranked_count": completeness["reranked_count"]}
 
 
+def secure_gateway_url(url):
+    parsed = urlparse(url)
+    try:
+        loopback = ipaddress.ip_address(parsed.hostname or "").is_loopback
+    except ValueError:
+        loopback = False
+    return (parsed.path == "/mcp" and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment
+            and (parsed.scheme == "https" or (parsed.scheme == "http" and loopback)))
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, newurl):
+        return None
+
+
 def recall(url, token, case):
+    if not secure_gateway_url(url):
+        raise ValueError("gateway requires HTTPS or a literal loopback HTTP address")
     args = {"action": "search", "query": case["query"], "workspace_id": case["workspace_id"], "mode": "semantic"}
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "recall", "arguments": args, "_meta": {
@@ -153,7 +172,7 @@ def recall(url, token, case):
         "Origin": urlparse(url).scheme + "://" + urlparse(url).netloc,
     })
     started = time.monotonic_ns()
-    with urlopen(req, timeout=30) as response:
+    with build_opener(NoRedirects).open(req, timeout=30) as response:
         if response.status != 200:
             raise ValueError("gateway did not return HTTP 200")
         wire = json.load(response)
@@ -187,9 +206,8 @@ def main(argv=None):
         model_id = os.environ.get("HUMAUX_E_M28_1_EMBEDDING_MODEL_ID", "")
         report["dependencies"]["embedding_model_pin"] = record("DECLARED_NOT_PROVIDER_VERIFIED" if model_id else "NOT_RUN")
         token = os.environ.get("HUMAUX_E_M28_1_BEARER", "")
-        parsed = urlparse(args.gateway_url)
         ready = (all(v["status"] != "NOT_RUN" for v in report["dependencies"].values())
-                 and token and parsed.scheme in {"http", "https"} and parsed.hostname and parsed.path == "/mcp")
+                 and token and secure_gateway_url(args.gateway_url))
         if ready:
             for case in cases:
                 measured_ms, evidence = recall(args.gateway_url, token, case)

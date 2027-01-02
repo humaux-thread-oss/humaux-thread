@@ -36,11 +36,19 @@ class FailClosed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pinned corpus"):
             self.manifest(corpus_sha256=None)
 
+    def test_reject_insecure_gateway_and_redirect(self):
+        self.assertFalse(runner.secure_gateway_url("http://example.com/mcp"))
+        self.assertFalse(runner.secure_gateway_url("http://localhost/mcp"))
+        self.assertTrue(runner.secure_gateway_url("http://127.0.0.1:8080/mcp"))
+        self.assertTrue(runner.secure_gateway_url("https://example.com/mcp"))
+        self.assertIsNone(runner.NoRedirects().redirect_request(None, None, 307, "", {}, "https://elsewhere/mcp"))
+
     def test_mcp_accepts_json_and_events(self):
-        with patch.object(runner, "urlopen", side_effect=OSError("no live gateway")) as call:
+        with patch.object(runner, "build_opener") as opener:
+            opener.return_value.open.side_effect = OSError("no live gateway")
             with self.assertRaises(OSError):
                 runner.recall("https://example.com/mcp", "test-token", {"query": "q", "workspace_id": "w"})
-            self.assertEqual(call.call_args.args[0].get_header("Accept"), "application/json, text/event-stream")
+            self.assertEqual(opener.return_value.open.call_args.args[0].get_header("Accept"), "application/json, text/event-stream")
 
     def test_missing_artifacts(self):
         self.assertFalse(runner.check_artifact(None, None))
