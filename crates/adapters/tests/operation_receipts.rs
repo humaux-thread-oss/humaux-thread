@@ -1297,6 +1297,37 @@ fn quota_lease_closed_sets_match_pg_catalog() {
 }
 
 #[test]
+fn usage_journal_charge_class_matches_pg_catalog() {
+    run_db_fixture::<Fixture, _>("usage_journal_charge_class_check", |mut handle| {
+        let definitions: Vec<(String, bool)> = handle
+            .admin
+            .query(
+                "SELECT pg_get_constraintdef(c.oid), c.convalidated
+                   FROM pg_constraint c JOIN pg_attribute a
+                     ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+                  WHERE c.conrelid='ops.usage_journal'::regclass
+                    AND c.contype='c' AND a.attname='charge_class'",
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(ChargeClass::ALL.len(), 1);
+        assert_eq!(
+            definitions,
+            vec![(
+                format!(
+                    "CHECK ((charge_class = '{}'::text))",
+                    ChargeClass::ALL[0].as_str()
+                ),
+                true,
+            )]
+        );
+    });
+}
+
+#[test]
 fn partition_registry_table_key_matches_pg_catalog() {
     run_db_fixture::<Fixture, _>(
         "partition_registry_table_key_matches_pg_catalog",
