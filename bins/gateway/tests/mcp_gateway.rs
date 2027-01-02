@@ -5900,6 +5900,7 @@ struct RecallFailureProbe {
     after_sparse: std::sync::Mutex<Option<G8SparseChange>>,
     provider: Arc<TestDoubleProvider>,
     calls: AtomicUsize,
+    lookup_hits: Option<std::sync::Mutex<LookupHits>>,
     sparse: AtomicUsize,
     stall_dense: AtomicBool,
     pause_after_dense: std::sync::Mutex<Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>>,
@@ -5945,6 +5946,7 @@ impl RecallFailureProbe {
             after_sparse: std::sync::Mutex::new(None),
             provider: semantic_provider(),
             calls: AtomicUsize::new(0),
+            lookup_hits: None,
             sparse: AtomicUsize::new(0),
             stall_dense: AtomicBool::new(false),
             pause_after_dense: std::sync::Mutex::new(None),
@@ -6335,6 +6337,21 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
         }
         let dense = !sparse && request.path.contains("/points/query");
         let response = self.inner.execute(permit, request).await?;
+        if let Some(hits) = &self.probe.lookup_hits
+            && (dense || sparse)
+        {
+            let first = response.json_body.as_ref().unwrap()["result"]["groups"]
+                .as_array()
+                .unwrap()
+                .first()
+                .map(|group| group["id"].as_str().unwrap().parse().unwrap());
+            let mut hits = hits.lock().unwrap();
+            if dense {
+                hits.dense.push(first);
+            } else {
+                hits.sparse.push(first);
+            }
+        }
         if dense {
             let pause = self.probe.pause_after_dense.lock().unwrap().take();
             if let Some(pause) = pause {
@@ -9983,6 +10000,12 @@ enum LookupWireCase {
     Lesson,
 }
 
+#[derive(Default)]
+struct LookupHits {
+    dense: Vec<Option<Uuid>>,
+    sparse: Vec<Option<Uuid>>,
+}
+
 fn exercise_lookup_wire(name: &str, case: LookupWireCase) {
     run_db_fixture::<Fixture, _>(name, |mut handle| {
         handle.assert_gateway_login();
@@ -9994,6 +10017,9 @@ fn exercise_lookup_wire(name: &str, case: LookupWireCase) {
         let mut probe = RecallFailureProbe::new(true);
         probe.dense = G8DenseFault::Healthy;
         probe.enable_sparse = Some(true);
+        if matches!(case, LookupWireCase::Lesson) {
+            probe.lookup_hits = Some(std::sync::Mutex::default());
+        }
         let probe = Arc::new(probe);
         let mut harness = recall_harness_with(&mut handle, "lookup", Some(probe.clone()));
         let (kind, claim) = match case {
@@ -10384,24 +10410,21 @@ async fn assert_lookup_qdrant_top_k(
             .search_sparse(&permit, &query, G8_QUERY, &corpus)
             .await
             .unwrap();
-        assert_eq!(semantic.len(), 1);
-        assert_eq!(lexical.len(), 1);
         let scoped = startup_point_ids.is_some();
-        assert_eq!(
-            semantic[0].memory_id == Some(memory),
-            scoped,
-            "semantic Top-1 with PG-eligible IDs"
-        );
-        assert_eq!(
-            lexical[0].memory_id == Some(memory),
-            scoped,
-            "lexical Top-1 with PG-eligible IDs"
-        );
-        if scoped {
-            eprintln!(
-                "real Qdrant scoped Top-1: dense={:?}, sparse={:?}, expected={memory}",
-                semantic[0].memory_id, lexical[0].memory_id
+        for (leg, hits) in [("dense", semantic), ("sparse", lexical)] {
+            assert_eq!(hits.len(), 1, "{leg} Top-1, scoped={scoped}");
+            let first = hits[0].memory_id;
+            assert_eq!(
+                first == Some(memory),
+                scoped,
+                "{leg} Top-1={first:?}, expected memory={memory}, scoped={scoped}"
             );
+            if scoped {
+                eprintln!(
+                    "real Qdrant {leg} Top-1={first:?}, workspace={}",
+                    workspace.0
+                );
+            }
         }
     }
 }
@@ -10424,28 +10447,18 @@ async fn exercise_lookup_internal_http(
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
-    let LookupWireCase::Practice { legacy } = case else {
+    if !matches!(case, LookupWireCase::Practice { legacy: true }) {
         assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
+    }
+    let LookupWireCase::Practice { legacy } = case else {
         let claimed = coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
             .await
             .unwrap();
-        let (memory_id, run_id) = (record.memory_id, claimed.task_run_id.0);
-        assert_lookup_lesson_wire(
-            handle,
-            probe,
-            memory_id,
-            run_id,
-            address,
-            &harness.bearer,
-            &args,
-        )
-        .await;
+        let ids = (record.memory_id, claimed.task_run_id.0);
+        assert_lookup_lesson_wire(handle, probe, ids, address, &harness.bearer, &args).await;
         stop_server(server).await.unwrap();
         return;
     };
-    if !legacy {
-        assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
-    }
     let wire = ContextWire {
         address,
         bearer: &harness.bearer,
@@ -10523,8 +10536,7 @@ async fn exercise_lookup_internal_http(
 async fn assert_lookup_lesson_wire(
     handle: &mut Handle,
     probe: &RecallFailureProbe,
-    memory_id: Uuid,
-    task_run_id: Uuid,
+    (memory_id, task_run_id): (Uuid, Uuid),
     address: SocketAddr,
     bearer: &str,
     args: &Value,
@@ -10543,27 +10555,31 @@ async fn assert_lookup_lesson_wire(
             bearer,
             legacy,
         };
-        let before = (
-            probe.calls.load(Ordering::SeqCst),
-            probe.sparse.load(Ordering::SeqCst),
-        );
+        let embeddings_before = probe.calls.load(Ordering::SeqCst);
         let (_, hit) = lookup_wire_items(wire, args).await;
-        let dense_calls = probe.calls.load(Ordering::SeqCst) - before.0;
-        let sparse_calls = probe.sparse.load(Ordering::SeqCst) - before.1;
+        let embeddings = probe.calls.load(Ordering::SeqCst) - embeddings_before;
+        let hits = std::mem::take(&mut *probe.lookup_hits.as_ref().unwrap().lock().unwrap());
+        assert_eq!(embeddings, 1, "legacy={legacy}: LESSON embedding calls");
         assert_eq!(
-            dense_calls, 1,
-            "legacy={legacy}: LESSON dense embedding calls"
+            hits.dense,
+            [Some(memory_id), None],
+            "legacy={legacy}: LESSON Qdrant dense Top-1 and empty grouped refill"
         );
         assert_eq!(
-            sparse_calls, 1,
-            "legacy={legacy}: LESSON Qdrant sparse calls"
+            hits.sparse,
+            [Some(memory_id)],
+            "legacy={legacy}: LESSON Qdrant sparse Top-1"
         );
         assert_eq!(
             hit, expected,
             "legacy={legacy}: explicit cross-business LESSON"
         );
         eprintln!(
-            "LESSON {memory_id}: legacy={legacy}, dense embedding calls={dense_calls}, sparse Qdrant calls={sparse_calls}, returned={hit}"
+            "LESSON {memory_id}: legacy={legacy}, embeddings={embeddings}, Qdrant dense calls={} hits={:?}, sparse calls={} hits={:?}",
+            hits.dense.len(),
+            hits.dense,
+            hits.sparse.len(),
+            hits.sparse
         );
         assert_eq!(lookup_formal_state(handle, memory_id), before);
     }
