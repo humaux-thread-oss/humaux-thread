@@ -247,10 +247,37 @@ mod bootstrap {
         else:
             raise AssertionError(f"U3 accepted {name}")
     assert compare(before, after, absent, clean) == "new-startup-endpoint"
+    prior = {"head": before["head"], "phases": {"cold": clean, "warm": clean}}
+    assert transition(prior, after, before["head"], after["head"],
+                      after["head"], clean, clean, bootstrap=True) == "preserved"
+    for name, old, pinned, witness, expected in (
+        ("normal-still-exact", prior, after["head"], clean, "exact observed base"),
+        ("bootstrap-missing-old", None, after["head"], None, "prior proved endpoint"),
+        ("bootstrap-absent-old", before, after["head"], absent, "prior proved endpoint"),
+        ("bootstrap-wrong-head", prior, before["head"], clean, "exact main head"),
+    ):
+        try:
+            transition(old, after, before["head"], after["head"], pinned,
+                       witness, clean, bootstrap=name != "normal-still-exact")
+        except AssertionError as error:
+            assert expected in str(error), (name, error)
+        else:
+            raise AssertionError(f"U3 accepted {name}")
+    altered = {**clean, "edges": {**clean["edges"], "signature": [
+        [*clean["edges"]["signature"][0][:1], "fn() -> AnotherPort", *clean["edges"]["signature"][0][2:]]
+    ]}}
+    changed = {**after, "phases": {"cold": altered, "warm": altered}}
+    try:
+        transition(prior, changed, before["head"], after["head"], after["head"],
+                   clean, altered, bootstrap=True)
+    except AssertionError as error:
+        assert "signature changed" in str(error), error
+    else:
+        raise AssertionError("U3 bootstrap accepted a changed signature")
     (evidence / "upload-transition-green.json").write_text(json.dumps({"base": before, "head": after}, indent=2))
 
 
-def transition(old, new, base, head, pinned, old_witness, new_witness):
+def transition(old, new, base, head, pinned, old_witness, new_witness, bootstrap=False):
     def phases(receipt, revision):
         assert set(receipt) == {"head", "phases"} and receipt["head"] == revision, "U3 unexpected or stale endpoint receipt"
         cold, warm = (receipt["phases"][phase] for phase in ("cold", "warm"))
@@ -266,7 +293,10 @@ def transition(old, new, base, head, pinned, old_witness, new_witness):
     before = phases(old, base) if old is not None else None
     assert before == old_witness and after == new_witness, "U3 comparison differs from sealed compiler observations"
     if after["state"] == "proved":
-        assert base == pinned and before is not None, "U3 admission requires exact observed base"
+        if bootstrap:
+            assert pinned == head and base != head and before is not None and before["state"] == "proved", "U3 bootstrap requires prior proved endpoint and exact main head"
+        else:
+            assert base == pinned and before is not None, "U3 admission requires exact observed base"
         assert (before.get("profile") or before["profiles"]["inventory"][0]) == after["profiles"]["inventory"][0], "U3 base profile mismatch"
         if before["state"] == "proved":
             assert before["edges"]["signature"][0][1] == after["edges"]["signature"][0][1], "U3 admitted signature changed"
