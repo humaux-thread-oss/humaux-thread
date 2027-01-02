@@ -1337,6 +1337,52 @@ fn reasoning_profile_capabilities_match_pg_catalog() {
 }
 
 #[test]
+fn memory_get_lease_state_and_terminal_checks_match_pg_catalog() {
+    run_db_fixture::<Fixture, _>("memory_get_lease_state_checks", |mut handle| {
+        let definitions: Vec<(String, bool)> = handle
+            .admin
+            .query(
+                "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+                 WHERE conrelid='control.memory_get_lease_slots'::regclass AND contype='c'
+                   AND (pg_get_constraintdef(oid) LIKE '%state%'
+                     OR pg_get_constraintdef(oid) LIKE '%journal_event_id%'
+                     OR pg_get_constraintdef(oid) LIKE '%terminal_audit_id%')
+                 ORDER BY pg_get_constraintdef(oid)",
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let labels = MemoryGetLeaseState::ALL
+            .map(MemoryGetLeaseState::as_str)
+            .map(|label| format!("'{label}'::text"))
+            .join(", ");
+        assert_eq!(MemoryGetLeaseState::ALL.len(), 3);
+        assert_eq!(
+            definitions,
+            vec![
+                (format!("CHECK ((state = ANY (ARRAY[{labels}])))"), true,),
+                (
+                    format!(
+                        "CHECK (((state = '{}'::text) = (journal_event_id IS NOT NULL)))",
+                        MemoryGetLeaseState::Consumed.as_str(),
+                    ),
+                    true,
+                ),
+                (
+                    format!(
+                        "CHECK (((state = '{}'::text) OR (terminal_audit_id IS NOT NULL)))",
+                        MemoryGetLeaseState::Held.as_str(),
+                    ),
+                    true,
+                ),
+            ]
+        );
+    });
+}
+
+#[test]
 fn usage_journal_charge_class_matches_pg_catalog() {
     run_db_fixture::<Fixture, _>("usage_journal_charge_class_check", |mut handle| {
         let definitions: Vec<(String, bool)> = handle
