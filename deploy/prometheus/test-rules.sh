@@ -25,3 +25,21 @@ for a in $(sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([^[:space:]]*\).*$/\1/p'
 done
 [ "$fail" -eq 0 ] || exit 1
 echo "test-rules: pass — every alert in *.rules.yml has >= 2 checks"
+
+run_evidence_case() {
+  junit=$(mktemp "${TMPDIR:-/tmp}/prometheus-evidence.XXXXXX") || exit 1
+  if ! sh "$here/pinned-tool.sh" promtool test rules --junit="$junit" --run "$1" "$here/tests/capacity-instance.test.yml" ||
+     ! grep -q ' tests="1" failures="0"' "$junit"; then
+    rm -f "$junit"
+    echo "test-rules: fail — fixture evidence $2 (expected exactly one passing test case)" >&2
+    exit 1
+  fi
+  rm -f "$junit"
+  echo "test-rules: pass — fixture evidence $2"
+}
+run_evidence_case '^PSI headroom ' 'psi_headroom=2.105263157894739'
+run_evidence_case '^Missing same-instance PSI stays silent at 4m$' 'missing_same_instance_psi_4m=silent'
+run_evidence_case '^Missing same-instance PSI stays silent at 5m$' 'missing_same_instance_psi_5m=silent'
+run_evidence_case '^Missing same-instance PSI stays silent at 6m$' 'missing_same_instance_psi_6m=silent'
+run_evidence_case '^Label consistency across scrape jobs$' 'scrape_label_consistency=same_instance_across_jobs'
+run_evidence_case '^Label consistency excludes other instances$' 'scrape_label_consistency=other_instances_excluded'

@@ -833,6 +833,76 @@ tests:
             exp_annotations:
               reason: queue_full
 
+  # Distinct warning-window leader: bottomk in the High annotation must not choose queue_full.
+  - interval: 1m
+    input_series:
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="queue_full"}'
+        values: '0+1x30'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="wait_timeout"}'
+        values: '0+3x30'
+      - series: 'humaux_mcp_requests_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",tool="recall",result="ok",plan_class="unclassified"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CapacityRejectionRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              reason: wait_timeout
+
+  # Equal refusal rates use queue_full for both windows regardless of input series order; key_limit is excluded.
+  - interval: 1m
+    input_series:
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="queue_full"}'
+        values: '0+1x30'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="wait_timeout"}'
+        values: '0+1x30'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="key_limit"}'
+        values: '0+10x30'
+      - series: 'humaux_mcp_requests_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",tool="recall",result="ok",plan_class="unclassified"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CapacityRejectionRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              reason: queue_full
+      - eval_time: 20m
+        alertname: CapacityRejectionRatioCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              reason: queue_full
+  - interval: 1m
+    input_series:
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="key_limit"}'
+        values: '0+10x30'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="wait_timeout"}'
+        values: '0+1x30'
+      - series: 'admission_rejected_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",class="gateway_inbound",reason="queue_full"}'
+        values: '0+1x30'
+      - series: 'humaux_mcp_requests_total{job="humaux-gateway",mode="serve",instance="127.0.0.1:19101",tool="recall",result="ok",plan_class="unclassified"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CapacityRejectionRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              reason: queue_full
+      - eval_time: 20m
+        alertname: CapacityRejectionRatioCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              reason: queue_full
+
   # DNS pin deferred fire (§42 injection, ADR-0066 D-P: the pinned address stops answering ⇒ every distill call is a
   # TRANSPORT retry): deferrals rise one per minute, outputs stay flat. The condition holds from the second sample, so
   # at 10m the alert is still pending (for: 15m) and at 45m it fires.
