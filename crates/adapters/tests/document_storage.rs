@@ -7,8 +7,8 @@
 //! Spec: Baseline §8.3.1, §78.2; M17-4a
 
 use humaux_domain::document::{
-    AttributionMode, AuthorityState, Coverage, Derivation, IngestChannel, NodeKind,
-    ReceivedPayloadKind, ScopeKind,
+    AttributionMode, AuthorityState, Coverage, Derivation, DocumentAnchorKind, IngestChannel,
+    NodeKind, ReceivedPayloadKind, ScopeKind,
 };
 use humaux_domain::subject::SubjectKind;
 use humaux_testkit::{ExternalDep, skip_or_fail};
@@ -76,6 +76,18 @@ fn document_conditional_checks_match_pg_catalog() {
         format!(
             "CHECK (((NOT original_bytes_verified) OR (received_payload_kind = '{}'::text)))",
             ReceivedPayloadKind::OriginalBytes.as_str(),
+        ),
+    );
+    let labels = DocumentAnchorKind::ALL
+        .map(DocumentAnchorKind::as_str)
+        .map(|label| format!("'{label}'::text"))
+        .join(", ");
+    check_condition(
+        &mut pg,
+        "private.document_nodes",
+        "document_nodes_anchor_check",
+        format!(
+            "CHECK (((anchor IS NULL) OR ((jsonb_typeof(anchor) = 'object'::text) AND (anchor ? 'kind'::text) AND ((anchor ->> 'kind'::text) IS NOT NULL) AND ((anchor ->> 'kind'::text) = ANY (ARRAY[{labels}])))))",
         ),
     );
     check_condition(

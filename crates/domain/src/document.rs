@@ -93,6 +93,47 @@ impl AttributionMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentAnchorKind {
+    Pdf,
+    Docx,
+    Pptx,
+    Xlsx,
+    Email,
+    Archive,
+    Audio,
+    Image,
+    TextPosition,
+}
+
+impl DocumentAnchorKind {
+    pub const ALL: [Self; 9] = [
+        Self::Pdf,
+        Self::Docx,
+        Self::Pptx,
+        Self::Xlsx,
+        Self::Email,
+        Self::Archive,
+        Self::Audio,
+        Self::Image,
+        Self::TextPosition,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF",
+            Self::Docx => "DOCX",
+            Self::Pptx => "PPTX",
+            Self::Xlsx => "XLSX",
+            Self::Email => "EMAIL",
+            Self::Archive => "ARCHIVE",
+            Self::Audio => "AUDIO",
+            Self::Image => "IMAGE",
+            Self::TextPosition => "TEXT_POSITION",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
     Section,
     Heading,
