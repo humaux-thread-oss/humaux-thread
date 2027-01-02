@@ -4,6 +4,9 @@
 //! Invariants: [export reads only M08-admitted live memories and live ABOUT subjects; READY requires completeness other than INCOMPLETE; serve-time rechecks every member regardless of nullable acl_epoch; a hidden member leaks no name or released field and suppresses the community summary; pressure yield writes no snapshot and claims no completeness; a rollup pin accepts only a READY snapshot whose completeness is not INCOMPLETE and whose watermark matches the current M09 frontier]
 //! Spec: ADR-0147
 
+use humaux_application::graph_snapshot_job::{
+    GraphJobBudget, GraphJobOutcome, GraphJobPressure, GraphJobRollupPin, GraphSnapshotJobPort,
+};
 use humaux_domain::{
     GraphCommunityMemberKind, GraphSnapshotCompleteness, GraphSnapshotScopeKind, GraphSnapshotState,
 };
@@ -646,6 +649,71 @@ pub async fn run_graph_snapshot_job_on_pool(
     }
 }
 
+#[async_trait::async_trait]
+impl GraphSnapshotJobPort for ConsolidationDbPool {
+    async fn run_job(
+        &self,
+        tenant_id: Uuid,
+        scope_kind: GraphSnapshotScopeKind,
+        scope_id: Uuid,
+        budget: GraphJobBudget,
+        pressure: GraphJobPressure,
+        fixed_seed: i64,
+    ) -> Result<GraphJobOutcome, humaux_domain::error::ErrorCode> {
+        let (kind, snapshot_id, manifest_sha256, active_backends, limit) =
+            run_graph_snapshot_job_on_pool(
+                self,
+                tenant_id,
+                (scope_kind, scope_id),
+                (
+                    budget.max_bytes,
+                    budget.max_nodes,
+                    budget.max_edges,
+                    budget.max_path_depth,
+                ),
+                pressure.max_active_backends,
+                fixed_seed,
+            )
+            .await?;
+        match kind {
+            0 => Ok(GraphJobOutcome::SkippedBusy),
+            1 => Ok(GraphJobOutcome::CapacityRefused {
+                snapshot_id: snapshot_id.ok_or(humaux_domain::error::ErrorCode::Internal)?,
+            }),
+            2 => Ok(GraphJobOutcome::Ready {
+                snapshot_id: snapshot_id.ok_or(humaux_domain::error::ErrorCode::Internal)?,
+                manifest_sha256: manifest_sha256
+                    .ok_or(humaux_domain::error::ErrorCode::Internal)?,
+            }),
+            3 => Ok(GraphJobOutcome::YieldedBackpressure {
+                active_backends,
+                limit,
+            }),
+            _ => Err(humaux_domain::error::ErrorCode::Internal),
+        }
+    }
+
+    async fn pin_for_rollup(
+        &self,
+        tenant_id: Uuid,
+        scope_kind: GraphSnapshotScopeKind,
+        scope_id: Uuid,
+        snapshot_id: Uuid,
+    ) -> Result<GraphJobRollupPin, humaux_domain::error::ErrorCode> {
+        let (tenant_id, snapshot_id, scope_kind, scope_id, input_watermark, manifest_sha256) =
+            pin_snapshot_for_rollup_on_pool(self, tenant_id, scope_kind, scope_id, snapshot_id)
+                .await?;
+        Ok(GraphJobRollupPin {
+            tenant_id,
+            snapshot_id,
+            scope_kind,
+            scope_id,
+            input_watermark,
+            manifest_sha256,
+        })
+    }
+}
+
 /// Cloud-host C-M28-6 pin lookup on [`ConsolidationDbPool`].
 /// Returns pin fields so the worker composition root never names adapter DTOs.
 pub async fn pin_snapshot_for_rollup_on_pool(
@@ -1014,4 +1082,33 @@ pub async fn serve_ready_snapshot(
         state,
         communities: served,
     })
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn graph_job_defaults_match_existing_adapter_bounds() {
+        let budget = GraphJobBudget::default();
+        assert_eq!(
+            (
+                budget.max_bytes,
+                budget.max_nodes,
+                budget.max_edges,
+                budget.max_path_depth
+            ),
+            default_graph_job_budget_fields()
+        );
+        assert_eq!(
+            GraphJobPressure::default().max_active_backends,
+            default_graph_pressure_limit()
+        );
+    }
+
+    #[test]
+    fn consolidation_pool_implements_graph_snapshot_port() {
+        fn check<T: GraphSnapshotJobPort>() {}
+        check::<ConsolidationDbPool>();
+    }
 }

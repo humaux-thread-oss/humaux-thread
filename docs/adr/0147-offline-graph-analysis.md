@@ -42,6 +42,14 @@ implementation remains UNKNOWN: first verify an eligible crates.io package, then
 fixed-seed implementation on petgraph, with vendoring only under a separate exception. The existing
 [cargo-deny policy](../../deny.toml) and ARM64 gate stay in force.
 
+## Graph job port boundary (ADR-0139)
+
+The consolidation-worker runtime calls the application-owned `GraphSnapshotJobPort` for the bounded
+job and C-M28-6 rollup pin. The PostgreSQL adapter implements this port on `ConsolidationDbPool`;
+it retains the existing transaction, advisory lock, pressure check, snapshot persistence and
+READY/watermark validation. Budget defaults and outcomes are application values. This boundary
+changes no scheduling, database role, transaction scope, refusal, or completeness semantics.
+
 ## Gates and enablement
 
 M28-18 retains G-M28-14/17/18/20: stale input and ACL suppression, contention with two jobs and memory cap,
