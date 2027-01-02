@@ -71,7 +71,7 @@ Follow-up for E: #1, #8, #10–#11, #13–#15 and #18 have deployed-catalog fixt
 
 ## Later migration inventory (0369–0373)
 
-The same `p2_types_report` emits 53 additional `Review` findings: 46 shape/quantity/presence checks (S) and 7 conditional finite-label references (E). These are **manual classifications**, not exemptions or checker passes. The predicates below are the checker's truncated excerpts, not asserted full SQL definitions. For E, compare validated deployed predicates to their canonical Rust parent sets; neither a conditional subset nor this inventory demonstrates that contract.
+The same `p2_types_report` emits 53 additional `Review` findings: 46 shape/quantity/presence checks (S) and 7 conditional finite-label references (E). These are **manual classifications**, not exemptions or checker passes. The predicates below are the checker's truncated excerpts, not asserted full SQL definitions. The seven E references below have validated deployed-catalog predicate fixtures bound to canonical Rust parent sets in `subject_graph_ddl.rs`, `relation_bitemporal_ddl.rs`, and `graph_snapshot_ddl.rs`; no conditional subset is treated as a full set.
 
 | # | Site | Extractor excerpt | Reason | Class |
 |---:|---|---|---|:---:|
@@ -129,4 +129,4 @@ The same `p2_types_report` emits 53 additional `Review` findings: 46 shape/quant
 | 52 | 0373:73 `private.graph_communities/graph_communities_member_count_check` | `member_count > = 0` | Scalar, string, JSON shape, temporal, or nullability invariant; no finite label predicate | S |
 | 53 | 0373:74 `private.graph_communities/graph_communities_summary_digest_check` | `summary_digest ~ '^[0-9a-f]{64}$'` | Scalar, string, JSON shape, temporal, or nullability invariant; no finite label predicate | S |
 
-The seven E references are #31, #36–#38 and #48–#50. Keep `not_applicable` until catalog fixtures and a sound mechanical classifier cover all review sites; do not treat manual S classification as a gate pass.
+The seven E references are #31, #36–#38 and #48–#50. Keep `not_applicable` until a sound mechanical classifier covers all review sites; do not treat manual S classification or catalog fixtures alone as a gate pass.
