@@ -1,10 +1,15 @@
 import json
 import os
+import re
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 MAX_ANCESTORS = 30
+PR_PREFLIGHT = 412
+PR_MAIN_SHA = "90c17936e30f05e8b771155fff7ed5d1e5c7829d"
 H2_JOB = "ADR-0139 H2 compiler shadow"
 PRODUCE_STEP = "Run H2 fixture controls, unit census and syn comparison"
 COMPARE_STEP = "Compare H2 with the pinned main artifact"
@@ -56,6 +61,8 @@ def resolve(repo, pinned, bootstrap=False):
         runs = api_rows(f"{repo}/workflows/ci.yml/runs", "workflow_runs",
                         "branch=main", "event=push", f"head_sha={sha}")
         for run in runs:
+            if run.get("head_sha") != sha or run.get("head_branch") != "main" or run.get("event") != "push":
+                continue
             run_id = run["id"]
             if not any(successful_job(job) for job in api_rows(f"{repo}/runs/{run_id}/jobs", "jobs")):
                 continue
@@ -85,7 +92,65 @@ def main(repo, pinned, evidence, archive, bootstrap=False):
     return 0
 
 
+def preflight_authorized(base, event, repository, checkout, main_tip):
+    pr = event.get("pull_request", {})
+    return (base == PR_MAIN_SHA and event.get("number") == PR_PREFLIGHT
+            and event.get("repository", {}).get("full_name") == repository
+            and pr.get("base", {}).get("ref") == "main"
+            and pr.get("base", {}).get("sha") == base
+            and pr.get("base", {}).get("repo", {}).get("full_name") == repository
+            and pr.get("head", {}).get("repo", {}).get("full_name") == repository
+            and pr.get("head", {}).get("sha") == checkout and checkout != base
+            and main_tip == base)
+
+
+def authorize_preflight(base):
+    assert os.environ["GITHUB_EVENT_NAME"] == "pull_request", "H2 preflight requires PR event"
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    main_tip = subprocess.check_output(["git", "ls-remote", "origin", "refs/heads/main"], text=True).split()[0]
+    assert preflight_authorized(base, event, os.environ["GITHUB_REPOSITORY"], checkout, main_tip), (
+        "H2 preflight requires PR #412 at the exact unchanged main SHA with its own checked-out head"
+    )
+    return checkout
+
+
+def seal_preflight(base, head, main_evidence, candidate_evidence, archive):
+    assert authorize_preflight(base) == head, "H2 preflight checkout changed"
+    pin = json.loads((main_evidence / "pin.json").read_text())
+    source = json.loads((main_evidence / "main-artifact.json").read_text())
+    comparison = json.loads((main_evidence / "upload-u3-compare.json").read_text())
+    assert pin["head"] == base and source["pinned_sha"] == base, "H2 main producer revision mismatch"
+    assert source["actual_sha"] != base and source.get("source") is None and all(
+        isinstance(source.get(field), int) for field in ("run", "artifact")
+    ), "H2 anchor must be a successful main-push artifact"
+    assert (comparison["mode"], comparison["result"], comparison["head"], comparison["pinned"],
+            comparison["base"]) == ("bootstrap", "preserved", base, base, source["actual_sha"]), (
+        "H2 exact main bootstrap comparison did not pass"
+    )
+    for phase in ("cold", "warm"):
+        assert json.loads((main_evidence / f"{phase}-main-delta.json").read_text())[
+            "registration_audit"]["status"] == "pass", "H2 main registration audit missing"
+    with ZipFile(archive, "w", ZIP_DEFLATED) as zipped:
+        for path in sorted(main_evidence.iterdir()):
+            assert path.is_file(), "H2 preflight expected only sealed evidence files"
+            zipped.write(path, path.name)
+    receipt = {"source": "same-job-pr-preflight", "head": base, "actual_sha": base,
+               "pinned_sha": base, "candidate_sha": head, "run": os.environ["GITHUB_RUN_ID"],
+               "anchor": source, "archive_sha256": sha256(archive.read_bytes()).hexdigest()}
+    (candidate_evidence / "main-artifact.json").write_text(json.dumps(receipt) + "\n")
+    print(f"H2 PR preflight: native main {base}, candidate {head}, anchor {source['actual_sha']}", flush=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "authorize-preflight":
+        assert len(sys.argv) == 3 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[2])
+        authorize_preflight(sys.argv[2])
+        sys.exit(0)
+    if sys.argv[1] == "seal-preflight":
+        assert len(sys.argv) == 7
+        seal_preflight(sys.argv[2], sys.argv[3], *(Path(arg) for arg in sys.argv[4:]))
+        sys.exit(0)
     pinned, evidence, archive, *flags = sys.argv[1:]
     assert flags in ([], ["--bootstrap"]), "H2 unknown baseline resolution mode"
     sys.exit(main(f"repos/{os.environ['GITHUB_REPOSITORY']}/actions", pinned,

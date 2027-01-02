@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -356,6 +357,29 @@ def assert_compilation_pin(old_pin, new_pin, head_toolchain):
         raise AssertionError("H2 compilation pin changed")
 
 
+def verify_local_preflight(source, archive, base_zip, base, head):
+    if source.get("source") != "same-job-pr-preflight":
+        return
+    assert os.environ.get("GITHUB_EVENT_NAME") == "pull_request", "H2 local baseline requires PR event"
+    assert (source["head"], source["actual_sha"], source["pinned_sha"], source["candidate_sha"],
+            source["run"]) == (base, base, base, head, os.environ["GITHUB_RUN_ID"]), (
+        "H2 local baseline revision or run mismatch"
+    )
+    assert sha256(base_zip.read_bytes()).hexdigest() == source["archive_sha256"], (
+        "H2 local baseline archive changed"
+    )
+    anchor = json.loads(archive.read("main-artifact.json"))
+    assert anchor == source["anchor"] and anchor["pinned_sha"] == base and anchor["actual_sha"] != base, (
+        "H2 local baseline anchor mismatch"
+    )
+    assert json.loads(archive.read("pin.json"))["head"] == base, "H2 local baseline was not native main"
+    comparison = json.loads(archive.read("upload-u3-compare.json"))
+    assert (comparison["mode"], comparison["result"], comparison["base"], comparison["head"],
+            comparison["pinned"]) == ("bootstrap", "preserved", anchor["actual_sha"], base, base), (
+        "H2 local baseline bootstrap proof missing"
+    )
+
+
 def compare(base_zip, evidence, base, head, bootstrap=False):
     assert re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
     assert git("rev-parse", "HEAD").strip() == head, "H2 checkout is not the candidate"
@@ -377,6 +401,7 @@ def compare(base_zip, evidence, base, head, bootstrap=False):
         old_upload = json.loads(artifact.read(member)) if member in artifact.namelist() else None
         new_upload = json.loads(read_head(member))
         artifact_source = json.loads(read_head("main-artifact.json"))
+        verify_local_preflight(artifact_source, artifact, base_zip, base, head)
         pinned = artifact_source["pinned_sha"]
         if bootstrap:
             assert artifact_source["actual_sha"] == base and pinned == head, "H2 bootstrap source revision mismatch"
