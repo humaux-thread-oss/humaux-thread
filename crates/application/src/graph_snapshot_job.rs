@@ -1,5 +1,5 @@
 //! `application::graph_snapshot_job` — ADR-0139 port for ADR-0147 graph jobs and C-M28-6 pins.
-//! Depends-on: crates=[async-trait, humaux-domain, uuid]; services=[]; env=[]; modules=[domain::error, domain::lifecycle_types]
+//! Depends-on: crates=[async-trait, humaux-domain, tokio, uuid]; services=[]; env=[]; modules=[domain::error, domain::lifecycle_types]
 //! Called-by: [adapters::graph_snapshot_repo, consolidation-worker::graph_job]
 //! Invariants: [adapter owns the PostgreSQL transaction, pressure yield writes no snapshot, rollup pin requires a current READY snapshot]
 //! Spec: ADR-0139; ADR-0147
