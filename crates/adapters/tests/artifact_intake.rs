@@ -12,7 +12,11 @@
 //! Invariants: [session contracts use disposable PostgreSQL fixtures; search returns only authorized published hits]
 //! Spec: C-6, G-M17-7; ADR-0115, ADR-0116, ADR-0120; M17-4b, M17-6, M17-SEARCH-1, #312
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use humaux_adapters::{document_upload_port, postgres::RuntimeDbPool};
 use humaux_application::{
@@ -85,6 +89,96 @@ fn upload_sessions_closed_sets_match_pg_catalog() {
         "visibility_class",
         &UploadSessionVisibilityClass::ALL.map(UploadSessionVisibilityClass::as_str),
     );
+}
+
+#[test]
+fn upload_session_conditional_checks_match_pg_catalog() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        skip_or_fail(
+            "upload_session_conditional_checks_match_pg_catalog",
+            "PG DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    // dep: PostgreSQL(owner) — compare deployed conditional CHECKs with their parent closed sets.
+    let mut client = Client::connect(&dsn, NoTls).unwrap();
+    let definitions: BTreeMap<String, (String, bool)> = client
+        .query(
+            "SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint
+             WHERE conrelid='private.upload_sessions'::regclass AND contype='c'
+               AND conname = ANY($1)",
+            &[&vec![
+                "upload_session_classified",
+                "upload_session_hash_nonce",
+                "upload_session_image_private",
+                "upload_session_workspace_shape",
+            ]],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2))))
+        .collect();
+    let labels = |states: &[UploadSessionState]| {
+        states
+            .iter()
+            .map(|state| format!("'{}'::text", state.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let unclassified = labels(&[
+        UploadSessionState::Pending,
+        UploadSessionState::Rejected,
+        UploadSessionState::Expired,
+    ]);
+    let nonce_absent = labels(&[
+        UploadSessionState::Published,
+        UploadSessionState::PartialAccepted,
+        UploadSessionState::Rejected,
+        UploadSessionState::Expired,
+    ]);
+    let expected = BTreeMap::from([
+        (
+            "upload_session_classified".to_owned(),
+            (
+                format!(
+                    "CHECK (((media_kind IS NOT NULL) OR (state = ANY (ARRAY[{unclassified}]))))"
+                ),
+                true,
+            ),
+        ),
+        (
+            "upload_session_hash_nonce".to_owned(),
+            (
+                format!(
+                    "CHECK (((nonce IS NOT NULL) OR ((content_sha256 IS NULL) AND (state = ANY (ARRAY[{nonce_absent}])))))"
+                ),
+                true,
+            ),
+        ),
+        (
+            "upload_session_image_private".to_owned(),
+            (
+                format!(
+                    "CHECK (((media_kind <> '{}'::text) OR (visibility_class = '{}'::text)))",
+                    UploadSessionMediaKind::Image.as_str(),
+                    UploadSessionVisibilityClass::UserPrivate.as_str(),
+                ),
+                true,
+            ),
+        ),
+        (
+            "upload_session_workspace_shape".to_owned(),
+            (
+                format!(
+                    "CHECK (((visibility_class = '{}'::text) = (visibility_workspace_id IS NOT NULL)))",
+                    UploadSessionVisibilityClass::WorkspaceShared.as_str(),
+                ),
+                true,
+            ),
+        ),
+    ]);
+    assert_eq!(definitions, expected);
 }
 
 #[test]
