@@ -3345,6 +3345,18 @@ modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
 
+### `HUMAUX_GRAPH_CONTROL_STRICT`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `adapters::tests::graph_expansion_e_m28_1`
+
 ### `HUMAUX_IMAGE_CONTEXT_DIR`
 - witness: literal
 - registry: raw

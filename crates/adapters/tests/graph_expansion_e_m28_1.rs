@@ -1,9 +1,9 @@
-//! `adapters::tests::graph_expansion_e_m28_1` — ADR-0146 E-M28-1 offline security, latency, and regression matrix.
+//! `adapters::tests::graph_expansion_e_m28_1` — ADR-0146 PostgreSQL-only graph control; not E-M28-1 acceptance.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-retrieval, humaux-testkit, postgres, time, tokio, uuid];
 //!   services=[PostgreSQL(owner) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, ops.jobs, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, private.memory_subjects, private.subject_relations, private.subjects, projection.stream_checkpoints],
-//!   PostgreSQL(role_gateway) r=[private.memory_records]]; env=[HUMAUX_E_M28_1_STRICT, HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN];
+//!   PostgreSQL(role_gateway) r=[private.memory_records]]; env=[HUMAUX_E_M28_1_STRICT, HUMAUX_GRAPH_CONTROL_STRICT, HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::graph_expansion_repo, adapters::postgres, application::graph_expansion_port, domain::identity, domain::ids,
 //!   humaux-testkit, retrieval::graph]
 //! Called-by: [cargo-test]
@@ -1434,13 +1434,37 @@ fn e_m28_1_security_matrix() {
     assert_clean_teardown(&mut admin, &tenants);
 }
 
+fn graph_control_strict_mode(legacy: Option<&str>, control: Option<&str>) -> bool {
+    assert_ne!(
+        legacy,
+        Some("1"),
+        "HUMAUX_E_M28_1_STRICT cannot certify an ID-scan baseline; run the real hybrid/RRF/local-rerank acceptance instead"
+    );
+    control == Some("1")
+}
+
 #[test]
-fn e_m28_1_latency_and_regression_matrix() {
+fn legacy_e_m28_1_strict_flag_is_rejected() {
+    assert!(std::panic::catch_unwind(|| graph_control_strict_mode(Some("1"), Some("1"))).is_err());
+    assert!(graph_control_strict_mode(None, Some("1")));
+}
+
+#[test]
+fn graph_expansion_control_latency_and_regression_matrix() {
+    let strict = graph_control_strict_mode(
+        std::env::var("HUMAUX_E_M28_1_STRICT").ok().as_deref(),
+        std::env::var("HUMAUX_GRAPH_CONTROL_STRICT").ok().as_deref(),
+    );
+    if strict {
+        assert!(
+            require_dsn().is_some(),
+            "graph control strict mode requires a disposable database"
+        );
+    }
     let Some(_) = require_dsn() else {
         return;
     };
     assert_eq!(graph_shadow_sample_rate(), 0.0);
-    let strict = std::env::var("HUMAUX_E_M28_1_STRICT").as_deref() == Ok("1");
     let iterations = if strict {
         STRICT_ITERATIONS
     } else {
@@ -1476,7 +1500,7 @@ fn e_m28_1_latency_and_regression_matrix() {
     assert!(regression_pct.is_finite());
 
     println!(
-        "E-M28-1 receipt: iterations={iterations} security_errors={security_errors} \
+        "graph-only control (NOT E-M28-1 acceptance): iterations={iterations} security_errors={security_errors} \
 graph_p50_ms={graph_p50_ms:.3} graph_p95_ms={graph_p95_ms:.3} graph_p99_ms={graph_p99_ms:.3} \
 baseline_p99_ms={baseline_p99_ms:.3} combined_p99_ms={combined_p99_ms:.3} \
 regression_pct={regression_pct:.3} strict={strict}"
