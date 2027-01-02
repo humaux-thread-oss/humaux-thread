@@ -1199,6 +1199,7 @@ files = [
   "crates/adapters/src/graph_analysis.rs",
   "crates/adapters/src/graph_expansion_repo.rs",
   "crates/adapters/src/graph_snapshot_repo.rs",
+  "crates/application/src/graph_snapshot_job.rs",
   "crates/adapters/tests/graph_expansion.rs",
   "crates/adapters/tests/graph_expansion_e_m28_1.rs",
 ]

@@ -18957,6 +18957,7 @@ modules naming it:
 - `adapters::exact_census`
 - `adapters::forget_repo`
 - `adapters::graph_expansion_repo`
+- `adapters::graph_snapshot_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
@@ -19180,6 +19181,7 @@ modules naming it:
 - `adapters::entitlement_repo`
 - `adapters::forget_repo`
 - `adapters::graph_expansion_repo`
+- `adapters::graph_snapshot_repo`
 - `adapters::grep_repo`
 - `adapters::health`
 - `adapters::independent_audit`
@@ -20330,6 +20332,7 @@ modules naming it:
 - `application::entitlement`
 - `application::forget`
 - `application::graph_expansion_port`
+- `application::graph_snapshot_job`
 - `application::health`
 - `application::independent_audit`
 - `application::lifecycle_execution`
@@ -20529,6 +20532,7 @@ modules naming it:
 - `application::document_upload`
 - `application::forget`
 - `application::graph_expansion_port`
+- `application::graph_snapshot_job`
 - `application::health`
 - `application::independent_audit`
 - `application::knowledge_backup`
@@ -20578,6 +20582,7 @@ modules naming it:
 - `application::document_upload`
 - `application::forget`
 - `application::graph_expansion_port`
+- `application::graph_snapshot_job`
 - `application::knowledge_backup`
 - `application::knowledge_backup::drill_projection`
 - `application::lifecycle_execution`
@@ -20641,6 +20646,7 @@ modules naming it:
 - `application::cimd`
 - `application::consolidate`
 - `application::contribute`
+- `application::graph_snapshot_job`
 - `application::private_inference`
 - `application::projection_execution`
 - `application::query_embedding_execution`
@@ -22075,6 +22081,7 @@ why: humaux-application dependency
 
 modules naming it:
 - `consolidation-worker::bootstrap`
+- `consolidation-worker::graph_job`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
