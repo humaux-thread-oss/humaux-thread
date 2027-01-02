@@ -14633,6 +14633,7 @@ enum EnumDdl {
     Rename(String, String),
     Drop,
     Review(String),
+    Shape,
 }
 
 fn enum_sql_tokens(mut sql: &str) -> Vec<&str> {
@@ -14777,6 +14778,41 @@ fn enum_check_labels<'a>(tokens: &'a [&'a str]) -> Option<(&'a str, BTreeSet<Str
     Some((column, enum_sql_labels(values)?))
 }
 
+fn enum_sql_identifier(token: &str) -> bool {
+    let mut bytes = token.bytes();
+    bytes
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn enum_shape_check(tokens: &[&str]) -> bool {
+    let Some((expr, tail)) = enum_sql_group(tokens, "(", ")") else {
+        return false;
+    };
+    if !matches!(tail, [] | [",", ..] | [")", ..]) {
+        return false;
+    }
+    match expr {
+        [column, ">", number] | [column, ">", "=", number]
+            if enum_sql_identifier(column)
+                && !number.is_empty()
+                && number.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            true
+        }
+        [function, "(", column, ")", "=", number]
+            if function.eq_ignore_ascii_case("octet_length")
+                && enum_sql_identifier(column)
+                && !number.is_empty()
+                && number.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 fn enum_type_changes(object: String, verb: &str, tokens: &[&str]) -> Option<(String, EnumDdl)> {
     let keywords: Vec<_> = tokens
         .iter()
@@ -14871,6 +14907,10 @@ fn enum_table_checks(table: &str, tokens: &[&str]) -> Vec<(String, EnumDdl)> {
         } else {
             let predicate = enum_sql_group(&tokens[i + 1..], "(", ")").map_or(&[][..], |(p, _)| p);
             let name = name.unwrap_or_else(|| format!("@CHECK#{}", i + 1));
+            if enum_shape_check(&tokens[i + 1..]) {
+                out.push((format!("{table}/{name}"), EnumDdl::Shape));
+                continue;
+            }
             let excerpt = predicate
                 .iter()
                 .take(12)
@@ -15053,7 +15093,7 @@ impl EnumMigrationSet {
                 self.values = None;
                 self.requires_review = false;
             }
-            EnumDdl::Review(_) => {
+            EnumDdl::Review(_) | EnumDdl::Shape => {
                 self.values = None;
                 self.requires_review = true;
             }
@@ -15112,6 +15152,22 @@ fn enum_migration_sets(
             if !in_scope {
                 continue;
             }
+            let table = object
+                .split_once('/')
+                .map_or(object.as_str(), |(table, _)| table);
+            let has_closed_set_on_table = sets.keys().chain(contracts.keys()).any(|site| {
+                site.split_once('/').is_some_and(|(known_table, _)| {
+                    known_table == table
+                        || (!table.contains('.') && known_table.rsplit('.').next() == Some(table))
+                })
+            });
+            let change = match change {
+                EnumDdl::Shape if !has_closed_set_on_table => continue,
+                EnumDdl::Shape => EnumDdl::Review(
+                    "scalar CHECK on table with a registered closed set; verify dropped or replaced constraints".into(),
+                ),
+                other => other,
+            };
             match &change {
                 EnumDdl::Review(predicate) => {
                     review.push(format!("migrations/{file} {object} ({predicate})"))
@@ -21231,7 +21287,7 @@ impl State {
             matches!(&verdict, Verdict::NotApplicable(why)
             if why.contains("projection.stream_log/@CHECK#")
                 && why.contains("private.document_nodes/document_nodes_anchor_check")
-                && why.contains("control.quota_leases/@CHECK#")),
+                && !why.contains("control.quota_leases/@CHECK#")),
             "{verdict:?}"
         );
         fs::write(
@@ -21239,8 +21295,98 @@ impl State {
             "ALTER TABLE control.quota_leases ADD CHECK (slots >= 0);",
         )
         .unwrap();
-        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(_)));
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
         fs::remove_file(path).unwrap();
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_shape_classifier_rejects_unknown_and_changed_predicates() {
+        let root = fresh_tmp("p2-types-shape-mutations");
+        let witness = p2_types_fixture(&root);
+        let path = root.join("migrations/0345_shape_mutations.sql");
+        for predicate in ["slots >= 0", "octet_length ( digest ) = 32"] {
+            fs::write(
+                &path,
+                format!("ALTER TABLE control.quota_leases ADD CHECK ({predicate});"),
+            )
+            .unwrap();
+            assert_eq!(p2_types_report(&root), Verdict::Pass, "{predicate}");
+        }
+        for predicate in [
+            "slots >= 0 OR state = 'OPEN'",
+            "slots >= 0 AND state IN ('OPEN', 'CLOSED')",
+            "slots >= 'OPEN'",
+            "octet_length(digest) = 32 OR kind = 'DOCUMENT'",
+            "custom_check(slots) > 0",
+            "slots >= 0) OR CHECK (state = 'OPEN'",
+        ] {
+            fs::write(
+                &path,
+                format!("ALTER TABLE control.quota_leases ADD CHECK ({predicate});"),
+            )
+            .unwrap();
+            assert!(
+                matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+                if why.contains("control.quota_leases/@CHECK#")),
+                "{predicate}"
+            );
+        }
+        fs::remove_file(path).unwrap();
+        fs::write(
+            root.join(witness),
+            ENUM_FIXTURE_SQL.replace("state = ANY (ARRAY['OPEN','CLOSED']::text[])", "state >= 0"),
+        )
+        .unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+            if why.contains("scalar CHECK on table with a registered closed set")));
+        fs::remove_dir_all(root).unwrap();
+        let root = fresh_tmp("p2-types-unnamed-replacement");
+        p2_types_fixture(&root);
+        let original = root.join("migrations/0345_unnamed_closed_set.sql");
+        fs::write(
+            &original,
+            "ALTER TABLE control.quota_leases ADD CHECK (state IN ('OPEN', 'CLOSED'));",
+        )
+        .unwrap();
+        fs::write(
+            root.join(ENUM_CONTRACTS),
+            format!("{ENUM_FIXTURE_REGISTRY}\n[contract.\"control.quota_leases/@state\"]\nmigrations = [\"0345_unnamed_closed_set.sql\"]\nrust = \"{ENUM_FIXTURE_RUST}::State::as_db_str\"\nfixture = \"crates/adapters/tests/stream_repo.rs::catalog_contract\"\n"),
+        )
+        .unwrap();
+        let followup = root.join("migrations/0346_replace_unnamed.sql");
+        fs::write(&followup, "ALTER TABLE control.quota_leases DROP CONSTRAINT quota_leases_state_check, ADD CHECK (state >= 0);").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+            if why.contains("migrations/0346_replace_unnamed.sql control.quota_leases/@CHECK#")
+                && why.contains("scalar CHECK on table with a registered closed set")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_search_path_does_not_hide_closed_set_replacement() {
+        let root = fresh_tmp("p2-types-search-path");
+        p2_types_fixture(&root);
+        let followup = root.join("migrations/0345_search_path_replacement.sql");
+        fs::write(
+            &followup,
+            "SET search_path = projection; ALTER TABLE stream_log DROP CONSTRAINT stream_log_state_check, ADD CONSTRAINT stream_log_state_check CHECK (state >= 0);",
+        )
+        .unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::NotApplicable(why)
+            if why.contains("migrations/0345_search_path_replacement.sql stream_log/stream_log_state_check")
+                && why.contains("scalar CHECK on table with a registered closed set")));
+        fs::write(
+            &followup,
+            "SET search_path = control; ALTER TABLE quota_leases ADD CHECK (slots >= 0);",
+        )
+        .unwrap();
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        fs::write(
+            &followup,
+            "ALTER TABLE control.stream_log ADD CHECK (slots >= 0);",
+        )
+        .unwrap();
         assert_eq!(p2_types_report(&root), Verdict::Pass);
         fs::remove_dir_all(root).unwrap();
     }
