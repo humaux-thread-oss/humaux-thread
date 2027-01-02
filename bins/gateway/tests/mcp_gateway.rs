@@ -18054,6 +18054,32 @@ fn memory_enumeration_recovers_the_same_charge_after_lost_commit_ack() {
 }
 
 #[test]
+fn memory_grep_recovers_one_leased_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        let _metrics = CONTEXT_METRIC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_db_fixture::<Fixture, _>("memory_grep_commit_ack", |mut handle| {
+            let credential = enumeration_credential(&mut handle, "grep-ack");
+            handle.seed_current_entitlement_and_window(1);
+            let hit = handle.seed_workspace_visible_context_record_with_content(
+                &json!({"title":"lease needle"}),
+            );
+            let issued = single_read_plan(&mut handle);
+            let (status, response) = memory_read_with_unknown_commit(
+                &handle,
+                &credential.bearer,
+                json!({"action":"grep","pattern":"needle","workspace_id":handle.workspace_id}),
+                fault,
+            );
+            assert_eq!(status, 200, "{response}");
+            assert_eq!(grep_keys(&response), [(hit.memory_id.to_string(), 1)]);
+            assert_read_lease_charge(&mut handle, "memory.grep", credential.api_key_id, issued);
+        });
+    }
+}
+
+#[test]
 fn read_quota_memory_get_recovers_committed_read_when_ack_is_lost() {
     for (fault, miss) in [
         (CommitAckFault::ReadHold, false),
