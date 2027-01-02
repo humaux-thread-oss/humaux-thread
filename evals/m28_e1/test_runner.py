@@ -36,6 +36,12 @@ class FailClosed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pinned corpus"):
             self.manifest(corpus_sha256=None)
 
+    def test_mcp_accepts_json_and_events(self):
+        with patch.object(runner, "urlopen", side_effect=OSError("no live gateway")) as call:
+            with self.assertRaises(OSError):
+                runner.recall("https://example.com/mcp", "test-token", {"query": "q", "workspace_id": "w"})
+            self.assertEqual(call.call_args.args[0].get_header("Accept"), "application/json, text/event-stream")
+
     def test_missing_artifacts(self):
         self.assertFalse(runner.check_artifact(None, None))
         self.assertFalse(runner.check_postgres("postgres://localhost/postgres"))

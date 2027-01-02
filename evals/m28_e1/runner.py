@@ -147,7 +147,7 @@ def recall(url, token, case):
             "io.modelcontextprotocol/clientCapabilities": {},
         }}}, separators=(",", ":")).encode()
     req = Request(url, body, headers={
-        "Content-Type": "application/json", "Accept": "application/json",
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call",
         "Mcp-Name": "recall", "Authorization": f"Bearer {token}",
         "Origin": urlparse(url).scheme + "://" + urlparse(url).netloc,
