@@ -25,9 +25,9 @@
 //!   still enqueues exactly one job.
 //! - [`FaultFixture`] builds its own scratch schema (repo CLAUDE.md hard rule ④: fault
 //!   injection that drops a constraint must never touch the shared `ops` schema other
-//!   parallel agents' tests are also writing to) mirroring only the one constraint under test,
+//!   parallel agents' tests are also writing to) mirroring both job uniqueness arbiters,
 //!   and proves the two named fault injections turn the mechanism red: removing the
-//!   `UNIQUE(idempotency_key)` constraint, and computing the key from `schedule_id` alone.
+//!   global `UNIQUE(idempotency_key)` index, and computing the key from `schedule_id` alone.
 //!
 //! Three-state skip (§79.2): no DSN, unreachable DB, `ops.jobs`/`ops.scheduler_leases`
 //! missing, or the `ops_jobs_idempotency_key_key` index (0044) missing all print a visible
@@ -321,19 +321,18 @@ impl DbIntegrationFixture for FaultFixture {
         let mut client = Client::connect(&dsn, NoTls)
             .map_err(|e| DbFixtureSkipReason::ConnectFailed(e.to_string()))?;
 
-        // Minimal mirror of ops.jobs' single column that matters here: idempotency_key, with
-        // the *named* UNIQUE constraint the "remove UNIQUE" fault injection later drops.
-        // Nothing else about ops.jobs' real shape (tenant FK, RLS, status CHECK, ...) is
-        // relevant to the property under test.
+        // Mirror both ops.jobs arbiters without altering the shared production table.
         client
             .batch_execute(&format!(
                 "DROP SCHEMA IF EXISTS {FAULT_SCHEMA} CASCADE;
                  CREATE SCHEMA {FAULT_SCHEMA};
                  CREATE TABLE {FAULT_SCHEMA}.jobs (
                      job_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                     tenant_id integer NOT NULL,
                      idempotency_key text NOT NULL,
-                     CONSTRAINT jobs_idempotency_key_key UNIQUE (idempotency_key)
-                 );"
+                     CONSTRAINT jobs_tenant_id_idempotency_key_key UNIQUE (tenant_id, idempotency_key)
+                 );
+                 CREATE UNIQUE INDEX jobs_idempotency_key_key ON {FAULT_SCHEMA}.jobs (idempotency_key);"
             ))
             .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
 
@@ -341,36 +340,27 @@ impl DbIntegrationFixture for FaultFixture {
     }
 }
 
-/// One `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING` attempt — the exact statement
-/// shape `adapters::scheduler::insert_job_idempotent` runs against `ops.jobs`, run here
-/// against the scratch table so the constraint can be safely dropped mid-test. Returns
-/// `Ok(true)` if a row was inserted, `Ok(false)` if the conflict fired (suppressed, not an
-/// error), `Err` for any real DB error (e.g. "no unique constraint matching" once the fault
-/// below drops it).
-fn try_insert(client: &mut Client, key: &str) -> Result<bool, postgres::Error> {
+fn try_insert_for_tenant(
+    client: &mut Client,
+    tenant: i32,
+    key: &str,
+) -> Result<bool, postgres::Error> {
     let row = client.query_opt(
         &format!(
-            "INSERT INTO {FAULT_SCHEMA}.jobs (idempotency_key) VALUES ($1) \
-             ON CONFLICT (idempotency_key) DO NOTHING RETURNING job_id"
+            "INSERT INTO {FAULT_SCHEMA}.jobs (tenant_id, idempotency_key) VALUES ($1, $2) \
+             ON CONFLICT DO NOTHING RETURNING job_id"
         ),
-        &[&key],
+        &[&tenant, &key],
     )?;
     Ok(row.is_some())
 }
 
-/// Fault injection 1 (§32.1 "移除 UNIQUE ... ⇒ ... 红"): with the constraint present, `N`
-/// concurrent racers inserting the *same* `idempotency_key` (bypassing any lease claim
-/// entirely — simulating a leader-election bug where more than one replica believes it won)
-/// still produce exactly 1 row, because `ops_jobs_idempotency_key_key`
-/// (`migrations/0044_scheduler_jobs_idempotency_key.sql`) is the final arbiter, not the lease.
-/// Dropping that exact constraint and re-running the identical `INSERT ... ON CONFLICT
-/// (idempotency_key)` statement does not silently let duplicates through — Postgres requires
-/// an existing unique constraint/index matching the conflict target, so every racer's
-/// statement fails outright with a real runtime error (`SQLSTATE 42P10`, not a parse error:
-/// the statement parses and plans identically, it is the *catalog* that changed) once the
-/// constraint is gone. That hard failure — not a duplicate-row count — is this test's red
-/// signal, and it is a stronger proof than counting duplicates would be: it holds even for a
-/// single racer, not only under a race window that got lucky.
+fn try_insert(client: &mut Client, key: &str) -> Result<bool, postgres::Error> {
+    try_insert_for_tenant(client, 1, key)
+}
+
+/// Preserve both unique arbiters: without the global key index, separate tenants can
+/// enqueue the same logical key; the tenant/key constraint still suppresses same-tenant replays.
 #[test]
 fn g32_1_fault_injection_unique_constraint_is_the_final_arbiter() {
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
@@ -415,33 +405,40 @@ fn g32_1_fault_injection_unique_constraint_is_the_final_arbiter() {
                 );
             }
 
-            // Red: drop the exact constraint the code path above relies on, re-run.
+            assert!(
+                !try_insert_for_tenant(&mut handle.client, 2, key)
+                    .expect("global index suppresses cross-tenant duplicate"),
+                "the global index is the cross-tenant final arbiter"
+            );
             handle
                 .client
                 .batch_execute(&format!(
-                    "ALTER TABLE {FAULT_SCHEMA}.jobs DROP CONSTRAINT jobs_idempotency_key_key;"
+                    "DROP INDEX {FAULT_SCHEMA}.jobs_idempotency_key_key;"
                 ))
-                .expect("drop constraint (fault injection) must succeed");
-
-            // dep: PostgreSQL(owner) — test opens a direct PG connection for setup/verification
-            let mut post_fault = Client::connect(&dsn, NoTls).expect("post-fault connect");
-            let err = try_insert(&mut post_fault, "dup-key-red").expect_err(
-                "ON CONFLICT (idempotency_key) must fail once no unique constraint matches it",
-            );
-            // SQLSTATE, not string-matching `Display` — `postgres::Error`'s top-level
-            // `Display` collapses to a generic "db error" (verified directly against this DB:
-            // the human-readable detail only lives on the nested `DbError`), and SQLSTATE is
-            // locale/wording-independent besides.
-            let db_err = err
-                .as_db_error()
-                .expect("expected a Postgres DbError (not a connection-level error)");
+                .expect("remove the global arbiter");
+            let old_sql_error = handle
+                .client
+                .execute(
+                    &format!(
+                        "INSERT INTO {FAULT_SCHEMA}.jobs (tenant_id, idempotency_key) \
+                         VALUES (1, 'old-arbiter') ON CONFLICT (idempotency_key) DO NOTHING"
+                    ),
+                    &[],
+                )
+                .expect_err("the old conflict target cannot arbitrate the composite constraint");
             assert_eq!(
-                *db_err.code(),
-                postgres::error::SqlState::INVALID_COLUMN_REFERENCE,
-                "expected SQLSTATE 42P10 (no unique/exclusion constraint matching ON CONFLICT) \
-                 after dropping the constraint, got {:?}: {}",
-                db_err.code(),
-                db_err.message()
+                old_sql_error.as_db_error().expect("database error").code(),
+                &postgres::error::SqlState::INVALID_COLUMN_REFERENCE,
+            );
+            assert!(
+                !try_insert_for_tenant(&mut handle.client, 1, key)
+                    .expect("composite uniqueness still suppresses same-tenant replay"),
+                "the composite constraint still protects the original tenant"
+            );
+            assert!(
+                try_insert_for_tenant(&mut handle.client, 2, key)
+                    .expect("missing global arbiter admits cross-tenant duplicate"),
+                "removing the global arbiter must expose the cross-tenant duplicate fault"
             );
         },
     );
