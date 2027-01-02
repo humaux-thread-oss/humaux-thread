@@ -405,8 +405,19 @@ pub struct OperationIdentity<'a> {
     pub authorization_epoch: i64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChargeClass {
     Ordinary,
+}
+
+impl ChargeClass {
+    pub const ALL: [Self; 1] = [Self::Ordinary];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ordinary => "ORDINARY",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -367,6 +367,50 @@ fn m28_c2_role_grants_and_immutability() {
 }
 
 #[test]
+fn graph_snapshot_conditional_checks_match_catalog() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    for state in [
+        GraphSnapshotState::Building,
+        GraphSnapshotState::Ready,
+        GraphSnapshotState::Stale,
+    ] {
+        assert!(GraphSnapshotState::ALL.contains(&state));
+    }
+    assert!(GraphSnapshotCompleteness::ALL.contains(&GraphSnapshotCompleteness::Incomplete));
+    let stale = GraphSnapshotState::Stale.as_str();
+    let ready = GraphSnapshotState::Ready.as_str();
+    let building = GraphSnapshotState::Building.as_str();
+    let incomplete = GraphSnapshotCompleteness::Incomplete.as_str();
+    for (constraint, expected) in [
+        (
+            "graph_snapshots_invalidated_reason_shape",
+            format!(
+                "CHECK ((((state = '{stale}'::text) AND (invalidated_reason IS NOT NULL) AND (char_length(btrim(invalidated_reason)) > 0)) OR ((state <> '{stale}'::text) AND (invalidated_reason IS NULL))))"
+            ),
+        ),
+        (
+            "graph_snapshots_ready_at_shape",
+            format!(
+                "CHECK ((((state = '{building}'::text) AND (ready_at IS NULL)) OR ((state = '{ready}'::text) AND (ready_at IS NOT NULL)) OR (state = '{stale}'::text)))"
+            ),
+        ),
+        (
+            "graph_snapshots_incomplete_never_ready",
+            format!(
+                "CHECK ((NOT ((state = '{ready}'::text) AND (completeness = '{incomplete}'::text))))"
+            ),
+        ),
+    ] {
+        let rows = admin.query("SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid='private.graph_snapshots'::regclass AND conname=$1 AND contype='c'", &[&constraint]).unwrap();
+        assert_eq!(rows.len(), 1, "{constraint}");
+        assert!(rows[0].get::<_, bool>(1));
+        assert_eq!(rows[0].get::<_, String>(0), expected, "{constraint}");
+    }
+}
+
+#[test]
 fn m28_c2_enum_contracts_match_db_checks() {
     let Some(mut admin) = connect() else {
         return;

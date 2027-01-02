@@ -7445,6 +7445,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::distill_dispatch_v2`
+- (no process): `adapters::tests::operation_receipts`
 
 written by:
 - (no process): `adapters::tests::contribution_pipeline`

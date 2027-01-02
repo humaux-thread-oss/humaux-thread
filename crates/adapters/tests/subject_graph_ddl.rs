@@ -446,6 +446,49 @@ fn enum_contracts_match_pg_catalog() {
     assert_eq!(statuses, expected_statuses);
 }
 
+#[test]
+fn subject_resolution_conditional_checks_match_catalog() {
+    let Some(mut admin) = connect() else {
+        return;
+    };
+    let event_labels = [
+        SubjectResolutionEventKind::Merge,
+        SubjectResolutionEventKind::Unmerge,
+    ]
+    .map(SubjectResolutionEventKind::as_str)
+    .map(|label| format!("'{label}'::text"))
+    .join(", ");
+    assert!(SubjectResolutionEventKind::ALL.contains(&SubjectResolutionEventKind::Merge));
+    assert!(SubjectResolutionEventKind::ALL.contains(&SubjectResolutionEventKind::Unmerge));
+    assert!(EvidenceMentionStatus::ALL.contains(&EvidenceMentionStatus::Resolved));
+    for (table, constraint, expected) in [
+        (
+            "private.subject_resolution_events",
+            "subject_resolution_events_merge_target",
+            format!(
+                "CHECK (((event_kind <> ALL (ARRAY[{event_labels}])) OR (target_subject_id IS NOT NULL)))"
+            ),
+        ),
+        (
+            "private.evidence_mentions",
+            "evidence_mentions_resolved_subject",
+            format!(
+                "CHECK (((resolution_status = '{}'::text) = (subject_id IS NOT NULL)))",
+                EvidenceMentionStatus::Resolved.as_str()
+            ),
+        ),
+    ] {
+        let rows = admin.query("SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid=$1::text::regclass AND conname=$2 AND contype='c'", &[&table, &constraint]).unwrap();
+        assert_eq!(rows.len(), 1, "{table}/{constraint}");
+        assert!(rows[0].get::<_, bool>(1));
+        assert_eq!(
+            rows[0].get::<_, String>(0),
+            expected,
+            "{table}/{constraint}"
+        );
+    }
+}
+
 fn digest32(bytes: &[u8]) -> [u8; 32] {
     bytes.try_into().expect("payload_sha256 is 32 bytes")
 }

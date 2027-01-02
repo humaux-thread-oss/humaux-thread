@@ -11,7 +11,7 @@
 //!   PostgreSQL(role_maintenance) x=[control.consume_forward_bmo_plan],
 //!   PostgreSQL(role_gateway) w=[control.usage_reservations] x=[control.pin_lease_plan, control.route_pin_charge]];
 //!   env=[]; modules=[adapters::entitlement_repo, adapters::plan_repo, adapters::postgres,
-//!   adapters::tests::support::throwaway_db, application::entitlement, application::membership_admin, application::operator_provisioning, domain::error, domain::ids, humaux-testkit]
+//!   adapters::tests::support::throwaway_db, application::entitlement, application::membership_admin, application::operator_provisioning, domain::error, domain::ids, domain::plan, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every test owns its throwaway database humaux_thread_m04_ent_<pid>_<n>, created and migrated by the
 //!   fixture and dropped by its Drop even on panic; recompute runs as role_maintenance through entitlement_repo, the
@@ -28,6 +28,7 @@ use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
+use humaux_domain::plan::EntitlementKey;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::error::SqlState;
 use postgres::{Client, NoTls};
@@ -422,6 +423,78 @@ fn grant_source_enum_matches_the_check() {
         let mut in_rust: Vec<&str> = GrantSource::ALL.map(GrantSource::as_str).to_vec();
         in_rust.sort_unstable();
         assert_eq!(in_check, in_rust, "{definition}");
+    });
+}
+
+#[test]
+fn plan_version_grant_condition_matches_pg_catalog() {
+    run_db_fixture::<ProjectorFixture, _>("plan_version_grant_condition", |mut h| {
+        let rows = h
+            .admin
+            .query(
+                "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+             WHERE conrelid='control.entitlement_grants'::regclass AND contype='c'
+               AND pg_get_constraintdef(oid) LIKE '%bmo_plan_version_id IS NULL%'",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let definition: String = rows[0].get(0);
+        let validated: bool = rows[0].get(1);
+        assert!(validated);
+        assert_eq!(
+            definition,
+            format!(
+                "CHECK (((bmo_plan_version_id IS NULL) OR ((source = '{}'::text) AND (feature = '{}'::text))))",
+                GrantSource::Plan.as_str(),
+                EntitlementKey::PerPeriod.wire(),
+            )
+        );
+        assert!(GrantSource::ALL.contains(&GrantSource::Plan));
+        assert!(EntitlementKey::ALL.contains(&EntitlementKey::PerPeriod));
+        let mut tx = h.admin.transaction().unwrap();
+        tx.batch_execute("CREATE TEMP TABLE grant_check_probe (LIKE control.entitlement_grants INCLUDING DEFAULTS INCLUDING CONSTRAINTS)").unwrap();
+        let probe = "INSERT INTO grant_check_probe (tenant_id, source, feature, value, bmo_plan_version_id) VALUES ($1, $2, $3, '{}'::jsonb, $4)";
+        let tenant = Uuid::new_v4();
+        let version = Uuid::new_v4();
+        tx.execute(
+            probe,
+            &[
+                &tenant,
+                &GrantSource::Plan.as_str(),
+                &EntitlementKey::PerPeriod.wire(),
+                &version,
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            probe,
+            &[
+                &tenant,
+                &GrantSource::Admin.as_str(),
+                &EntitlementKey::PerPeriod.wire(),
+                &Option::<Uuid>::None,
+            ],
+        )
+        .unwrap();
+        for (source, feature) in [
+            (
+                GrantSource::Admin.as_str(),
+                EntitlementKey::PerPeriod.wire(),
+            ),
+            (GrantSource::Plan.as_str(), EntitlementKey::Credit.wire()),
+        ] {
+            tx.batch_execute("SAVEPOINT invalid_grant").unwrap();
+            let error = tx
+                .execute(probe, &[&tenant, &source, &feature, &version])
+                .expect_err("invalid versioned grant");
+            assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+            tx.batch_execute(
+                "ROLLBACK TO SAVEPOINT invalid_grant; RELEASE SAVEPOINT invalid_grant",
+            )
+            .unwrap();
+        }
+        tx.rollback().unwrap();
     });
 }
 
