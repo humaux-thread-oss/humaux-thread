@@ -18187,6 +18187,67 @@ fn context_assemble_fails_closed_after_lost_read_commit_ack() {
 }
 
 #[test]
+fn continuity_get_recovers_one_leased_charge_after_lost_commit_ack() {
+    use humaux_adapters::continuity_repo::{
+        ContinuityMemorySource, PublishContinuityFacet, PublishFacetOutcome, publish_facet,
+    };
+    use humaux_domain::continuity::{ContinuityFacetKind, ContinuityPublishState, ProjectId};
+
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        let _metrics = CONTEXT_METRIC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_db_fixture::<Fixture, _>("continuity_get_commit_ack", |mut handle| {
+            let credential =
+                wiring_remember_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+            let args = wiring_continuity_project(&mut handle);
+            let source = &args["sources"]["memories"][0];
+            let goal = PublishContinuityFacet {
+                list_merge_attempts:
+                    humaux_contracts::config_registry::continuity_list_merge_attempts(None).unwrap(),
+                workspace_id: WorkspaceId(handle.workspace_id),
+                project_id: ProjectId(serde_json::from_value(args["project_id"].clone()).unwrap()),
+                facet_kind: ContinuityFacetKind::Goal,
+                published_state: ContinuityPublishState::Current,
+                body: &args["body"],
+                memories: &[ContinuityMemorySource {
+                    memory_id: serde_json::from_value(source["memory_id"].clone()).unwrap(),
+                    content_sha256: hex::decode(source["content_sha256"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                }],
+                evidence: &[],
+                removals: &[],
+            };
+            let PublishFacetOutcome::Published(version) = handle
+                .rt
+                .block_on(publish_facet(&handle.runtime, &handle.auth, &goal))
+                .expect("seed current project goal")
+            else {
+                panic!("unexpected fixture goal conflict");
+            };
+            handle.seed_current_entitlement_and_window(1);
+            let issued = single_read_plan(&mut handle);
+            let response = read_tool_with_unknown_commit(
+                &handle,
+                "continuity",
+                &credential.bearer,
+                wiring_continuity_get(&args),
+                fault,
+            );
+            assert_eq!(response.0, 200);
+            assert_wiring_continuity_get(
+                &response,
+                &json!({"facet_version_id":version.facet_version_id.0}),
+                goal.body,
+            );
+            assert_read_lease_charge(&mut handle, "continuity.get", credential.api_key_id, issued);
+        });
+    }
+}
+
+#[test]
 fn read_quota_memory_get_recovers_committed_read_when_ack_is_lost() {
     for (fault, miss) in [
         (CommitAckFault::ReadHold, false),
