@@ -1301,6 +1301,32 @@ fn quota_lease_closed_sets_match_pg_catalog() {
 }
 
 #[test]
+fn quota_lease_settlement_check_matches_pg_catalog() {
+    run_db_fixture::<Fixture, _>("quota_lease_settlement_check", |mut handle| {
+        let rows = handle
+            .admin
+            .query(
+                "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+                 WHERE conrelid='control.quota_leases'::regclass AND contype='c'
+                   AND pg_get_constraintdef(oid) LIKE '%settled_count IS NOT NULL%'",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let definition: String = rows[0].get(0);
+        let validated: bool = rows[0].get(1);
+        assert!(validated);
+        assert_eq!(
+            definition,
+            format!(
+                "CHECK (((state = '{}'::text) = (settled_count IS NOT NULL)))",
+                QuotaLeaseState::Settled.as_str(),
+            )
+        );
+    });
+}
+
+#[test]
 fn reasoning_profile_capabilities_match_pg_catalog() {
     run_db_fixture::<Fixture, _>("reasoning_profile_capabilities_check", |mut handle| {
         let rows = handle
