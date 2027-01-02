@@ -62,7 +62,10 @@ use operation_receipt_fixture::{
     Fixture, Handle, SYNTHETIC_CREDENTIAL_PEPPER, SyntheticCredentialScopes,
 };
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared proxy variants are exercised by mcp_gateway tests"
+)]
 #[path = "support/commit_ack_proxy.rs"]
 mod commit_ack_proxy;
 use commit_ack_proxy::{CommitAckFault, start_commit_ack_proxy};
