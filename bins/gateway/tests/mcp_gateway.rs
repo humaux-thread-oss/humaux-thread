@@ -5988,6 +5988,18 @@ fn recall_harness_with_limit(
     settings: GuardSettings,
     limit: i64,
 ) -> RecallHarness {
+    recall_harness_with_limit_and_runtime(handle, tag, probe, rerank, settings, limit, None)
+}
+
+fn recall_harness_with_limit_and_runtime(
+    handle: &mut Handle,
+    tag: &str,
+    probe: Option<Arc<RecallFailureProbe>>,
+    rerank: Option<humaux_application::recall_read::RerankLane>,
+    settings: GuardSettings,
+    limit: i64,
+    runtime_override: Option<RuntimeDbPool>,
+) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let short_budget = probe.as_ref().is_some_and(|p| p.short_budget);
@@ -6017,9 +6029,11 @@ fn recall_harness_with_limit(
     let collection = format!("c30_{tag}_{}", Uuid::now_v7().simple());
     seed_tenant_placement(handle, &collection);
     let runtime_handle = handle.rt.handle().clone();
-    let runtime = runtime_handle
-        .block_on(handle.fresh_runtime())
-        .expect("fresh semantic Gateway runtime");
+    let runtime = runtime_override.unwrap_or_else(|| {
+        runtime_handle
+            .block_on(handle.fresh_runtime())
+            .expect("fresh semantic Gateway runtime")
+    });
     let gateway_uid = runtime_handle.block_on(semantic_own_uid());
     let socket_path = match &probe {
         Some(probe) => runtime_handle.block_on(probe.spawn_worker(gateway_uid)),
@@ -17493,6 +17507,68 @@ fn read_quota_scoped_experience_lookup_charges_its_own_lease_once() {
 }
 
 #[test]
+fn experience_lookup_recovers_one_leased_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        with_single_retrieval_slot_with_fault(
+            "experience_lookup_commit_ack",
+            "experience_lookup.lookup",
+            Some(fault),
+            |handle, harness| {
+                let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
+                    handle,
+                    G8_QUERY,
+                    |_| json!({"key_claim":format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")}),
+                    &["PROCEDURE"],
+                );
+                seed_lookup_source(handle, target, source);
+                seed_g8_coverage(handle);
+                let record = &points[0].record;
+                seed_g8_lookup_signal(handle, harness, record, "ossuary", vec![1.0, 0.0, 0.0, 0.0]);
+                let auth = binding_fixture_auth(handle, harness.principal_id.0);
+                let claimed = handle
+                    .rt
+                    .block_on(coord_repo::claim(
+                        &handle.runtime,
+                        &auth,
+                        TaskId(task),
+                        Duration::from_secs(120),
+                    ))
+                    .expect("credential owns the active task");
+                let runtime = handle.rt.handle().clone();
+                let (state, hit) = runtime.block_on(async {
+                    let state = lookup_formal_state(handle, record.memory_id);
+                    let (address, server, _limits) = serve_internal_lookup(harness.app.take().unwrap()).await;
+                    let wire = ContextWire {
+                        address,
+                        bearer: &harness.bearer,
+                        legacy: false,
+                    };
+                    let args = json!({
+                        "action":"lookup", "workspace_id":handle.workspace_id, "task_id":task, "query":G8_QUERY
+                    });
+                    let (_, hit) = lookup_wire_items(wire, &args).await;
+                    stop_server(server).await.expect("stop lookup fixture");
+                    (state, hit)
+                });
+                assert_lookup_disclosure(&hit, state["recorded_at"].as_str().unwrap());
+                let debit = handle
+                    .admin
+                    .query_one(
+                        "SELECT lookup_published_items, lookup_published_token_bound
+                           FROM coord.task_runs WHERE tenant_id=$1 AND task_run_id=$2",
+                        &[&handle.tenant_id, &claimed.task_run_id.0],
+                    )
+                    .expect("lookup publication on the claimed run");
+                assert_eq!(
+                    (debit.get::<_, i64>(0), debit.get::<_, i64>(1)),
+                    (1, i64::from(lookup_fixture_token_bound(&hit)))
+                );
+            },
+        );
+    }
+}
+
+#[test]
 fn read_quota_scoped_recall_search_charges_its_own_lease_once() {
     with_single_retrieval_slot(
         "read_quota_scoped_recall_search_charges_its_own_lease_once",
@@ -17522,13 +17598,62 @@ fn read_quota_scoped_recall_search_charges_its_own_lease_once() {
     );
 }
 
+#[test]
+fn recall_search_recovers_one_leased_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        with_single_retrieval_slot_with_fault(
+            "recall_search_commit_ack",
+            "recall.search",
+            Some(fault),
+            |handle, harness| {
+                seed_g8_coverage(handle);
+                let memory = seed_g8_point(handle, harness);
+                let (status, reply) = handle.rt.block_on(async {
+                    let (address, server) = start(harness.app.take().unwrap()).await;
+                    let reply = recall_call(
+                        address,
+                        Some(&harness.bearer),
+                        json!({"query":G8_QUERY,"workspace_id":handle.workspace_id,"mode":"semantic"}),
+                    )
+                    .await;
+                    stop_server(server).await.expect("stop recall fixture");
+                    reply
+                });
+                assert_eq!(status, 200, "{reply}");
+                let body = assert_tool_response(&reply, ToolName::Recall);
+                assert_eq!(recalled_memory_ids(body), [memory.to_string()]);
+            },
+        );
+    }
+}
+
 fn with_single_retrieval_slot(
     name: &str,
     operation: &str,
     read: impl FnOnce(&mut Handle, &mut RecallHarness),
 ) {
+    with_single_retrieval_slot_with_fault(name, operation, None, read)
+}
+
+fn with_single_retrieval_slot_with_fault(
+    name: &str,
+    operation: &str,
+    fault: Option<CommitAckFault>,
+    read: impl FnOnce(&mut Handle, &mut RecallHarness),
+) {
     run_db_fixture::<Fixture, _>(name, |mut handle| {
         handle.assert_gateway_login();
+        let runtime = handle.rt.handle().clone();
+        let proxy = fault.map(|fault| {
+            runtime
+                .block_on(start_commit_ack_proxy(fault))
+                .expect("isolated commit proxy")
+        });
+        let runtime_override = proxy.as_ref().map(|proxy| {
+            runtime
+                .block_on(handle.runtime_via_loopback_proxy(proxy.port()))
+                .expect("checked retrieval runtime through the loopback proxy")
+        });
         let _cleanup = SemanticProjectionCleanup {
             owner: handle.owner_client().expect("semantic cleanup owner"),
             tenant_id: handle.tenant_id,
@@ -17537,16 +17662,16 @@ fn with_single_retrieval_slot(
         let mut probe = RecallFailureProbe::new(true);
         probe.dense = G8DenseFault::Healthy;
         probe.enable_sparse = Some(true);
-        let mut harness = recall_harness_with_limit(
+        let mut harness = recall_harness_with_limit_and_runtime(
             &mut handle,
             "scoped",
             Some(Arc::new(probe)),
             None,
             guard_settings(),
             1,
+            runtime_override,
         );
         let issued = single_read_plan(&mut handle);
-        let runtime = handle.rt.handle().clone();
         runtime.block_on(create_semantic_collection(
             &harness.transport,
             &harness.registry,
@@ -17554,6 +17679,16 @@ fn with_single_retrieval_slot(
         ));
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             read(&mut handle, &mut harness);
+            if let Some(proxy) = proxy {
+                let observations = runtime
+                    .block_on(proxy.shutdown())
+                    .expect("join commit proxy");
+                assert_eq!(
+                    observations,
+                    (true, true, true, false),
+                    "{fault:?}: observed the intended statement, dropped its response and saw a status read"
+                );
+            }
             assert_read_lease_charge(&mut handle, operation, harness.principal_id.0, issued);
         }));
         runtime.block_on(delete_semantic_collection(
