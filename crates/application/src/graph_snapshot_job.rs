@@ -123,18 +123,19 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RecordedJobCall {
+        tenant_id: Uuid,
+        scope_kind: GraphSnapshotScopeKind,
+        scope_id: Uuid,
+        budget: GraphJobBudget,
+        pressure: GraphJobPressure,
+        fixed_seed: i64,
+    }
+
     #[derive(Default)]
     struct RecordingPort {
-        call: Mutex<
-            Option<(
-                Uuid,
-                GraphSnapshotScopeKind,
-                Uuid,
-                GraphJobBudget,
-                GraphJobPressure,
-                i64,
-            )>,
-        >,
+        call: Mutex<Option<RecordedJobCall>>,
     }
 
     #[async_trait::async_trait]
@@ -148,9 +149,14 @@ mod tests {
             pressure: GraphJobPressure,
             fixed_seed: i64,
         ) -> Result<GraphJobOutcome, ErrorCode> {
-            *self.call.lock().unwrap() = Some((
-                tenant_id, scope_kind, scope_id, budget, pressure, fixed_seed,
-            ));
+            *self.call.lock().unwrap() = Some(RecordedJobCall {
+                tenant_id,
+                scope_kind,
+                scope_id,
+                budget,
+                pressure,
+                fixed_seed,
+            });
             Ok(GraphJobOutcome::YieldedBackpressure {
                 active_backends: 17,
                 limit: pressure.max_active_backends,
@@ -197,14 +203,14 @@ mod tests {
         );
         assert_eq!(
             *port.call.lock().unwrap(),
-            Some((
-                tenant,
-                GraphSnapshotScopeKind::User,
-                scope,
+            Some(RecordedJobCall {
+                tenant_id: tenant,
+                scope_kind: GraphSnapshotScopeKind::User,
+                scope_id: scope,
                 budget,
                 pressure,
-                29
-            ))
+                fixed_seed: 29,
+            })
         );
         assert_eq!(
             runtime.block_on(pin_snapshot_for_rollup(
