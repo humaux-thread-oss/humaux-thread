@@ -2403,6 +2403,7 @@ modules:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `gateway::tests::support::commit_ack_proxy`
 - `maintenance::deploy_check`
 - `maintenance::rls_check`
 - `maintenance::tests::restore_erasure`

@@ -1943,6 +1943,10 @@ path = "bins/gateway/tests/singleton.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 
 [[shared_file]]
+path = "bins/gateway/tests/support/commit_ack_proxy.rs"
+contexts = ["commercial", "coordination", "data_rights", "document_acquisition", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
+
+[[shared_file]]
 path = "bins/gateway/tests/support/guard_limiter.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 

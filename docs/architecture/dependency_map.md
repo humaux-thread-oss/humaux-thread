@@ -8675,6 +8675,7 @@ read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::quota_repo`
@@ -8693,7 +8694,6 @@ written by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -17216,6 +17216,7 @@ executed by:
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
+- `gateway::tests::support::commit_ack_proxy`
 - `gateway::tests::support::semantic_recall_startup`
 - `xtask::e2e_onboard`
 - `xtask::load`
@@ -17780,6 +17781,7 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `gateway::tests::support::commit_ack_proxy`
 - `maintenance::migrate`
 - `maintenance::rls_check`
 - `maintenance::tests::i4_scan`
@@ -22691,6 +22693,7 @@ modules naming it:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `gateway::tests::support::commit_ack_proxy`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
 - `gateway::tests::task_recall_eval::support`
@@ -22794,6 +22797,7 @@ modules naming it:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `gateway::tests::support::commit_ack_proxy`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
 - `gateway::tests::task_recall_eval::support`
@@ -26660,9 +26664,11 @@ default run:
 - `bins/gateway/src/bootstrap.rs:4877` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4882` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/gateway/src/bootstrap.rs:4887` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/tests/mcp_gateway.rs:1210` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1216` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
-- `bins/gateway/tests/mcp_gateway.rs:1368` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/support/commit_ack_proxy.rs:35` [table-write] (line) — forwarded fixture bytes are inspected, not executed
+- `bins/gateway/tests/support/commit_ack_proxy.rs:36` [table-undeclared] (line) — forwarded fixture bytes are inspected, not executed
+- `bins/gateway/tests/support/commit_ack_proxy.rs:38` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/support/commit_ack_proxy.rs:44` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
+- `bins/gateway/tests/support/commit_ack_proxy.rs:217` [table-undeclared] (line) — read-only matching of forwarded fixture bytes; the proxy issues no SQL
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

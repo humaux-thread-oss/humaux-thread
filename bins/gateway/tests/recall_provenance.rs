@@ -9,7 +9,7 @@
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::bootstrap, gateway::context,
-//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, humaux-testkit,
+//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::tests::support::commit_ack_proxy, humaux-testkit,
 //!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
 //!   protocol::mcp_catalog]
 //! Called-by: [cargo-test]
@@ -61,6 +61,14 @@ mod operation_receipt_fixture;
 use operation_receipt_fixture::{
     Fixture, Handle, SYNTHETIC_CREDENTIAL_PEPPER, SyntheticCredentialScopes,
 };
+
+#[allow(
+    dead_code,
+    reason = "shared proxy variants are exercised by mcp_gateway tests"
+)]
+#[path = "support/commit_ack_proxy.rs"]
+mod commit_ack_proxy;
+use commit_ack_proxy::{CommitAckFault, start_commit_ack_proxy};
 
 const HOST: &str = "mcp.test";
 const ORIGIN: &str = "https://mcp.test";
@@ -124,6 +132,14 @@ fn gateway_with_upload_root(
     handle: &Handle,
     root: Option<std::path::PathBuf>,
 ) -> GatewayMcpApplication {
+    gateway_with_upload_root_and_runtime(handle, root, None)
+}
+
+fn gateway_with_upload_root_and_runtime(
+    handle: &Handle,
+    root: Option<std::path::PathBuf>,
+    runtime_override: Option<RuntimeDbPool>,
+) -> GatewayMcpApplication {
     let policy = RememberPolicy::new(
         // ADR-0054 D-D: the family only — no default (tenant, workspace) pair.
         ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
@@ -143,10 +159,12 @@ fn gateway_with_upload_root(
         std::time::Duration::from_secs(60),
     )
     .expect("actual executable identity");
-    let runtime = handle
-        .rt
-        .block_on(handle.fresh_runtime())
-        .expect("fresh Gateway runtime");
+    let runtime = runtime_override.unwrap_or_else(|| {
+        handle
+            .rt
+            .block_on(handle.fresh_runtime())
+            .expect("fresh Gateway runtime")
+    });
     let registry = IntraCellResourceRegistry::new(
         BTreeMap::new(),
         CellId(Uuid::new_v4()),
@@ -988,19 +1006,28 @@ fn change_document_fixture_block(owner: &mut Handle, extraction: Uuid, body: &st
 
 #[test]
 fn read_quota_local_artifact_get_charges_its_own_lease_once() {
-    run_db_fixture::<Fixture, _>(
-        "read_quota_local_artifact_get_charges_its_own_lease_once",
-        |owner| {
-            let mut fixture = ProvenanceFixture(owner);
-            let handle = &mut fixture.0;
-            handle.seed_current_entitlement_and_window(1);
-            let credential = provision_artifact(handle);
-            let document = seed_document_subject(handle);
-            let version = seed_document_version(handle, document, 1, &["leased document"]);
-            let tenant = handle.tenant_id;
-            let actor = credential.api_key_id;
-            let plan = operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
-            let window = handle.admin.query_one(
+    assert_artifact_read_with_commit_fault(None);
+}
+
+#[test]
+fn artifact_get_recovers_one_leased_charge_after_lost_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        assert_artifact_read_with_commit_fault(Some(fault));
+    }
+}
+
+fn assert_artifact_read_with_commit_fault(fault: Option<CommitAckFault>) {
+    run_db_fixture::<Fixture, _>("artifact_get_commit_ack", |owner| {
+        let mut fixture = ProvenanceFixture(owner);
+        let handle = &mut fixture.0;
+        handle.seed_current_entitlement_and_window(1);
+        let credential = provision_artifact(handle);
+        let document = seed_document_subject(handle);
+        let version = seed_document_version(handle, document, 1, &["leased document"]);
+        let tenant = handle.tenant_id;
+        let actor = credential.api_key_id;
+        let plan = operation_receipt_fixture::seed_receipt_lease_plan(handle, 1);
+        let window = handle.admin.query_one(
                 "SELECT w.window_start::text, t.routing_revoke_epoch
                    FROM control.quota_windows w JOIN control.tenants t USING (tenant_id)
                    JOIN control.entitlement_snapshots s USING (tenant_id)
@@ -1012,22 +1039,55 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                     AND (w.hard_limit,w.reserved,w.consumed)=(1,0,0)",
                 &[&tenant, &plan],
             ).expect("projected plan with one unused slot");
-            let start_at: String = window.get(0);
-            let epoch: i64 = window.get(1);
-            let app = gateway(handle);
-            let response = handle.rt.block_on(async {
-                let (address, server) = start(app).await;
-                let value = get_artifact(address, &credential.bearer, version.artifact).await;
-                server.abort();
-                value
-            });
-            assert_document_read(&response, document, &version, "leased document");
+        let start_at: String = window.get(0);
+        let epoch: i64 = window.get(1);
+        let runtime = handle.rt.handle().clone();
+        let proxy = fault.map(|fault| {
+            runtime
+                .block_on(start_commit_ack_proxy(fault))
+                .expect("isolated commit proxy")
+        });
+        let runtime_override = proxy.as_ref().map(|proxy| {
+            runtime
+                .block_on(handle.runtime_via_loopback_proxy(proxy.port()))
+                .expect("checked artifact runtime through the loopback proxy")
+        });
+        let app = gateway_with_upload_root_and_runtime(handle, None, runtime_override);
+        let response = runtime.block_on(async {
+            let (address, server) = start(app).await;
+            let value = get_artifact(address, &credential.bearer, version.artifact).await;
+            server.abort();
+            value
+        });
+        if let Some(proxy) = proxy {
+            let observations = runtime
+                .block_on(proxy.shutdown())
+                .expect("join commit proxy");
+            assert_eq!(
+                observations,
+                (true, true, true, false),
+                "{fault:?}: observed the intended statement, dropped its response and saw a status read"
+            );
+        }
+        assert_document_read(&response, document, &version, "leased document");
 
-            let operation = "artifact.get";
-            let audit = handle
-                .admin
-                .query_one(
-                    "SELECT request_id::uuid,
+        assert_artifact_read_charge(handle, actor, plan, epoch, &start_at);
+    });
+}
+
+fn assert_artifact_read_charge(
+    handle: &mut Handle,
+    actor: Uuid,
+    plan: Uuid,
+    epoch: i64,
+    start_at: &str,
+) {
+    let operation = "artifact.get";
+    let tenant = handle.tenant_id;
+    let audit = handle
+        .admin
+        .query_one(
+            "SELECT request_id::uuid, array_agg(audit_event_id ORDER BY audit_seq),
                         count(*) FILTER (WHERE action IN ('MCP_QUOTA_RESERVED','MCP_QUOTA_CONSUMED')
                                            AND metadata->>'plan'=$4),
                         bool_and(actor_id=$3 AND actor_type='SERVICE_CREDENTIAL' AND result='OK')
@@ -1036,25 +1096,31 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                    FROM control.audit_events
                   WHERE tenant_id=$1 AND resource_type='MCP_OPERATION' AND resource_id=$2
                   GROUP BY request_id",
-                    &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
-                )
-                .expect("one successful read with matching credential and ordered audits");
-            let request: Uuid = audit.get(0);
-            assert!(
-                !request.is_nil() && audit.get::<_, bool>(2),
-                "{operation} identity and audit order"
-            );
+            &[&tenant, &operation, &actor.to_string(), &plan.to_string()],
+        )
+        .expect("one successful read with matching credential and ordered audits");
+    let request: Uuid = audit.get(0);
+    assert!(
+        !request.is_nil() && audit.get::<_, bool>(3),
+        "{operation} identity and audit order"
+    );
 
-            let counts = handle.admin.query_one(
+    let ids: Vec<Uuid> = audit.get(1);
+    assert_eq!(ids.len(), 3);
+    let counts = handle.admin.query_one(
                 "SELECT count(*),
                         count(*) FILTER (WHERE j.operation_id=$2 AND j.operation=$3 AND j.principal_id=$4
                           AND j.authorization_epoch=$5 AND j.charge_class='ORDINARY'
                           AND j.window_start::text=$6 AND l.plan_version_id=$7 AND l.kind='PERIOD'
                           AND l.entitlement_key='mcp.billable_operations.per_period'
                           AND l.granted_slots=1 AND j.slot=0
-                          AND h.operation=j.operation AND h.plan_version_id=l.plan_version_id
-                          AND (h.lease_id,h.window_start,h.slot)=(j.lease_id,j.window_start,j.slot)
-                          AND h.journal_event_id=j.event_id),
+                          AND (h.operation,h.principal_id,h.authorization_epoch,h.request_fingerprint)
+                              =(j.operation,j.principal_id,j.authorization_epoch,j.request_fingerprint)
+                          AND (h.lease_id,h.window_start,h.slot,h.journal_event_id)
+                              =(j.lease_id,j.window_start,j.slot,j.event_id)
+                          AND (h.plan_version_id,h.gateway_boot_id,h.fence_generation)
+                              =(l.plan_version_id,l.gateway_boot_id,l.fence_generation)
+                          AND h.reserved_audit_id=$8 AND h.terminal_audit_id=$9),
                         (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
                    FROM ops.usage_journal j LEFT JOIN control.quota_leases l
                      USING (tenant_id,lease_id,window_start)
@@ -1062,25 +1128,24 @@ fn read_quota_local_artifact_get_charges_its_own_lease_once() {
                      ON h.tenant_id=j.tenant_id AND h.request_id=j.operation_id
                     AND h.state='CONSUMED'
                   WHERE j.tenant_id=$1",
-                &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan],
+                &[&tenant, &request, &operation, &actor, &epoch, &start_at, &plan,
+                    &ids[0], &ids[1]],
             ).expect("local read journal and legacy reservations");
-            let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
-            assert_eq!(
-                actual,
-                (1, 1, 0),
-                "{operation} {request}: total journal, matching lease charge, legacy reservations"
-            );
-            assert_eq!(audit.get::<_, i64>(1), 2, "both quota audits bind the plan");
-            let final_window = handle.admin.query_one(
+    let actual: (i64, i64, i64) = (counts.get(0), counts.get(1), counts.get(2));
+    assert_eq!(
+        actual,
+        (1, 1, 0),
+        "{operation} {request}: total journal, matching lease charge, legacy reservations"
+    );
+    assert_eq!(audit.get::<_, i64>(2), 2, "both quota audits bind the plan");
+    let final_window = handle.admin.query_one(
                 "SELECT reserved,consumed FROM control.quota_windows WHERE tenant_id=$1
                   AND entitlement_key='mcp.billable_operations.per_period' AND window_start::text=$2",
                 &[&tenant, &start_at],
             ).expect("original artifact read window");
-            assert_eq!(
-                (final_window.get::<_, i64>(0), final_window.get::<_, i64>(1)),
-                (1, 0)
-            );
-        },
+    assert_eq!(
+        (final_window.get::<_, i64>(0), final_window.get::<_, i64>(1)),
+        (1, 0)
     );
 }
 
