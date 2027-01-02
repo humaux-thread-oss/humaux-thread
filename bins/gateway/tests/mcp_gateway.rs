@@ -10397,6 +10397,12 @@ async fn assert_lookup_qdrant_top_k(
             scoped,
             "lexical Top-1 with PG-eligible IDs"
         );
+        if scoped {
+            eprintln!(
+                "real Qdrant scoped Top-1: dense={:?}, sparse={:?}, expected={memory}",
+                semantic[0].memory_id, lexical[0].memory_id
+            );
+        }
     }
 }
 
@@ -10419,11 +10425,21 @@ async fn exercise_lookup_internal_http(
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
     let LookupWireCase::Practice { legacy } = case else {
+        assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
         let claimed = coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
             .await
             .unwrap();
         let (memory_id, run_id) = (record.memory_id, claimed.task_run_id.0);
-        assert_lookup_lesson_wire(handle, memory_id, run_id, address, &harness.bearer, &args).await;
+        assert_lookup_lesson_wire(
+            handle,
+            probe,
+            memory_id,
+            run_id,
+            address,
+            &harness.bearer,
+            &args,
+        )
+        .await;
         stop_server(server).await.unwrap();
         return;
     };
@@ -10506,6 +10522,7 @@ async fn exercise_lookup_internal_http(
 
 async fn assert_lookup_lesson_wire(
     handle: &mut Handle,
+    probe: &RecallFailureProbe,
     memory_id: Uuid,
     task_run_id: Uuid,
     address: SocketAddr,
@@ -10526,10 +10543,27 @@ async fn assert_lookup_lesson_wire(
             bearer,
             legacy,
         };
+        let before = (
+            probe.calls.load(Ordering::SeqCst),
+            probe.sparse.load(Ordering::SeqCst),
+        );
         let (_, hit) = lookup_wire_items(wire, args).await;
+        let dense_calls = probe.calls.load(Ordering::SeqCst) - before.0;
+        let sparse_calls = probe.sparse.load(Ordering::SeqCst) - before.1;
+        assert_eq!(
+            dense_calls, 1,
+            "legacy={legacy}: LESSON dense embedding calls"
+        );
+        assert_eq!(
+            sparse_calls, 1,
+            "legacy={legacy}: LESSON Qdrant sparse calls"
+        );
         assert_eq!(
             hit, expected,
             "legacy={legacy}: explicit cross-business LESSON"
+        );
+        eprintln!(
+            "LESSON {memory_id}: legacy={legacy}, dense embedding calls={dense_calls}, sparse Qdrant calls={sparse_calls}, returned={hit}"
         );
         assert_eq!(lookup_formal_state(handle, memory_id), before);
     }
