@@ -18005,20 +18005,30 @@ fn memory_read_with_unknown_commit(
     arguments: Value,
     fault: CommitAckFault,
 ) -> (u16, Value) {
+    read_tool_with_unknown_commit(handle, "memory", bearer, arguments, fault)
+}
+
+fn read_tool_with_unknown_commit(
+    handle: &Handle,
+    tool: &str,
+    bearer: &str,
+    arguments: Value,
+    fault: CommitAckFault,
+) -> (u16, Value) {
     let rt = handle.rt.handle().clone();
     rt.block_on(async {
         let proxy = start_commit_ack_proxy(fault).await.expect("isolated commit proxy");
         let runtime = handle.runtime_via_loopback_proxy(proxy.port()).await
             .expect("checked gateway runtime through the loopback proxy");
         let (address, server) = start(application(handle, runtime)).await;
-        let headers = tool_call_headers("memory", bearer);
-        let body = rpc(1, "tools/call", call_params("memory", arguments));
+        let headers = tool_call_headers(tool, bearer);
+        let body = rpc(1, "tools/call", call_params(tool, arguments));
         let response = try_raw_request(address, &headers, &body).await;
         stop_server(server).await.expect("stop read quota server");
         let observations = proxy.shutdown().await.expect("join commit proxy");
         assert_eq!(observations, (true, true, true, false),
             "{fault:?}: observed the intended statement, dropped its response and saw a status read; response={response:?}");
-        println!("memory read COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
+        println!("{tool} read COMMIT witness: {fault:?} statement, response dropped, durable readback = {observations:?}");
         response.expect("HTTP response after ambiguous commit")
     })
 }
@@ -18075,6 +18085,103 @@ fn memory_grep_recovers_one_leased_charge_after_lost_commit_ack() {
             assert_eq!(status, 200, "{response}");
             assert_eq!(grep_keys(&response), [(hit.memory_id.to_string(), 1)]);
             assert_read_lease_charge(&mut handle, "memory.grep", credential.api_key_id, issued);
+        });
+    }
+}
+
+#[test]
+fn context_assemble_fails_closed_after_lost_read_commit_ack() {
+    for fault in [CommitAckFault::ReadHold, CommitAckFault::ReadSettlement] {
+        let _metrics = CONTEXT_METRIC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_db_fixture::<Fixture, _>("context_assemble_commit_ack", |mut handle| {
+            let credential = enumeration_credential(&mut handle, "context-ack");
+            handle.seed_current_entitlement_and_window(1);
+            let memory = handle.seed_workspace_visible_context_record().memory_id;
+            let issued = single_read_plan(&mut handle);
+            let (status, response) = read_tool_with_unknown_commit(
+                &handle,
+                "context",
+                &credential.bearer,
+                json!({"workspace_id":handle.workspace_id}),
+                fault,
+            );
+            assert_eq!(status, 200, "{response}");
+            assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
+            let (plan, epoch, window_start) = issued;
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT count(*),
+                    count(*) FILTER (WHERE h.state='RELEASED' AND h.operation='context.assemble'
+                      AND h.principal_id=$2 AND h.authorization_epoch=$3 AND h.plan_version_id=$4
+                      AND h.window_start::text=$5),
+                    (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1),
+                    (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)
+                   FROM control.memory_get_lease_slots h WHERE h.tenant_id=$1",
+                    &[
+                        &handle.tenant_id,
+                        &credential.api_key_id,
+                        &epoch,
+                        &plan,
+                        &window_start,
+                    ],
+                )
+                .expect("durable released context slot");
+            let counts: Vec<i64> = (0..4).map(|i| row.get(i)).collect();
+            assert_eq!(counts, [1, 1, 0, 0], "{fault:?}: {response}");
+            assert_eq!(read_window_counts(&mut handle), (1, 0));
+            let audit = handle
+                .admin
+                .query(
+                    "SELECT action,result FROM control.audit_events
+                 WHERE tenant_id=$1 AND resource_id='context.assemble' ORDER BY audit_seq",
+                    &[&handle.tenant_id],
+                )
+                .expect("context release audit");
+            let events: Vec<(String, String)> =
+                audit.iter().map(|r| (r.get(0), r.get(1))).collect();
+            assert_eq!(
+                events,
+                [
+                    ("MCP_QUOTA_RESERVED".into(), "OK".into()),
+                    ("MCP_QUOTA_RELEASED".into(), "DEPENDENCY_UNAVAILABLE".into()),
+                    (
+                        "MCP_REQUEST_FINISHED".into(),
+                        "DEPENDENCY_UNAVAILABLE".into()
+                    ),
+                ],
+                "{fault:?}"
+            );
+            let (status, accepted) = handle.rt.block_on(async {
+                let runtime = handle.fresh_runtime().await.expect("retry runtime");
+                let (address, server) = start(application(&handle, runtime)).await;
+                let reply = tool_call(
+                    address,
+                    "context",
+                    &credential.bearer,
+                    json!({"workspace_id":handle.workspace_id}),
+                )
+                .await;
+                stop_server(server).await.expect("stop retry server");
+                reply
+            });
+            assert_eq!(status, 200, "{accepted}");
+            assert_context_response(&accepted, memory, 5);
+            let row = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FILTER (WHERE state='RELEASED'),
+                    count(*) FILTER (WHERE state='CONSUMED'),
+                    count(DISTINCT (lease_id, slot)),
+                    (SELECT count(*) FROM ops.usage_journal WHERE tenant_id=$1 AND operation='context.assemble')
+                   FROM control.memory_get_lease_slots WHERE tenant_id=$1",
+                    &[&handle.tenant_id],
+                )
+                .expect("released slot reused by successful read");
+            let counts: Vec<i64> = (0..4).map(|i| row.get(i)).collect();
+            assert_eq!(counts, [1, 1, 1, 1]);
         });
     }
 }
