@@ -1,0 +1,55 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import runner
+
+
+class FailClosed(unittest.TestCase):
+    def manifest(self, **changes):
+        payload = {"corpus_sha256": "sha256:" + "a" * 64, "index_generation": "gen-1", "cases": [
+            {"id": "one", "query": "test", "workspace_id": "00000000-0000-0000-0000-000000000001",
+             "slices": sorted(runner.SLICES), "forbidden_memory_ids": []}]}
+        payload.update(changes)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text(json.dumps(payload))
+            return runner.manifest_cases(path)
+
+    def test_missing_slice(self):
+        with self.assertRaisesRegex(ValueError, "missing matrix slices"):
+            self.manifest(cases=[{"id": "one", "query": "q", "workspace_id": "w", "slices": ["degree_low"], "forbidden_memory_ids": []}])
+
+    def test_missing_pin(self):
+        with self.assertRaisesRegex(ValueError, "pinned corpus"):
+            self.manifest(corpus_sha256=None)
+
+    def test_missing_artifacts(self):
+        self.assertFalse(runner.check_artifact(None, None))
+        self.assertFalse(runner.check_postgres("postgres://localhost/postgres"))
+        self.assertFalse(runner.check_qdrant("", ""))
+
+    def test_degraded_or_unauthenticated_gateway(self):
+        case = {"forbidden_memory_ids": []}
+        for body in ({"result": {"isError": True}}, {"result": {"structuredContent": {}}}):
+            with self.assertRaises(ValueError):
+                runner.validate_envelope(body, case)
+
+    def test_missing_dependencies_never_calls_gateway(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "manifest.json"
+            report = Path(directory) / "receipt.json"
+            manifest.write_text(json.dumps({"corpus_sha256": "sha256:" + "a" * 64,
+                "index_generation": "gen-1", "cases": [{"id": "one", "query": "q", "workspace_id": "w",
+                "slices": sorted(runner.SLICES), "forbidden_memory_ids": []}]}))
+            with patch.object(runner, "recall", side_effect=AssertionError("must not call gateway")):
+                self.assertEqual(runner.main(["--manifest", str(manifest), "--report", str(report)]), 2)
+            receipt = json.loads(report.read_text())
+            self.assertEqual(receipt["verdict"], "NOT_RUN")
+            self.assertTrue(all(gate["status"] == "NOT_RUN" for gate in receipt["gates"].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()
