@@ -53,6 +53,17 @@ class FailClosed(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.validate_envelope(body, case)
 
+    def test_top25_rerank_with_five_returned_is_valid_probe(self):
+        envelope = {"result": {"structuredContent": {"provenance": {
+            "embedding_model_id": {"status": "used", "id": "embed@v1"},
+            "rerank_model_id": {"status": "used", "id": "rerank@v1"},
+            "projection_version": {"status": "used", "id": "v1"},
+            "profile": {"top_k": 5, "lanes": ["dense", "sparse"]}},
+            "completeness": {"lanes": {"dense": "ok", "sparse": "ok"},
+                "candidate_count": 25, "reranked_count": 25, "degradations": []},
+            "items": [{"kind": "memory", "memory_id": "m1"}]}}}
+        self.assertEqual(runner.validate_envelope(envelope, {"forbidden_memory_ids": []})["reranked_count"], 25)
+
     def test_missing_dependencies_never_calls_gateway(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "manifest.json"

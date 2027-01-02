@@ -116,10 +116,10 @@ def validate_envelope(wire, case):
         "embedding_model_id", "rerank_model_id", "projection_version"
     )):
         raise ValueError("embedding, projection or local rerank identity not used")
-    if profile.get("profile", {}).get("top_k") != 25 or not {"dense", "sparse"}.issubset(
+    if not {"dense", "sparse"}.issubset(
         set(profile.get("profile", {}).get("lanes", []))
     ):
-        raise ValueError("top-25 dense + sparse profile not used")
+        raise ValueError("dense + sparse profile not used")
     lanes = completeness.get("lanes", {})
     if any(lanes.get(name) != "ok" for name in ("dense", "sparse")):
         raise ValueError("candidate leg incomplete")
