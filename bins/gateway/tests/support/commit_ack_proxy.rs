@@ -1,6 +1,6 @@
-//! Isolated PostgreSQL wire fault proxy for gateway read-lease commit acknowledgements.
-//! Depends-on: crates=[tokio]; services=[PostgreSQL(role_gateway)]; env=[HUMAUX_GATEWAY_PG_DSN]; modules=[]
-//! Called-by: [cargo-test]
+//! `gateway::tests::support::commit_ack_proxy` — Isolated PostgreSQL wire fault proxy for gateway read-lease commit acknowledgements.
+//! Depends-on: crates=[tokio]; services=[HTTP(gateway), PostgreSQL(role_gateway)]; env=[HUMAUX_GATEWAY_PG_DSN]; modules=[]
+//! Called-by: [gateway::tests::mcp_gateway, gateway::tests::recall_provenance]
 //! Invariants: [the proxy drops one matching COMMIT response and observes a durable slot readback]
 //! Spec: Baseline §79; #345
 
@@ -32,6 +32,8 @@ pub(super) enum CommitAckFault {
 impl CommitAckFault {
     fn statement(self) -> &'static [u8] {
         match self {
+            // dep-map: allow table-write — forwarded fixture bytes are inspected, not executed
+            // dep-map: allow table-undeclared — forwarded fixture bytes are inspected, not executed
             Self::WriteReceipt => b"INSERT INTO control.operation_receipts",
             // dep-map: allow table-undeclared — read-only matching of forwarded fixture bytes; the proxy issues no SQL
             Self::ReadHold | Self::ReadHoldAndReadback => b"FROM control.hold_memory_read_slot(",

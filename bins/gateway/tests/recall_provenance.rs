@@ -9,7 +9,7 @@
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::bootstrap, gateway::context,
-//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, humaux-testkit,
+//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::tests::support::commit_ack_proxy, humaux-testkit,
 //!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
 //!   protocol::mcp_catalog]
 //! Called-by: [cargo-test]
