@@ -50,6 +50,10 @@ class FailClosed(unittest.TestCase):
                 runner.recall("https://example.com/mcp", "test-token", {"query": "q", "workspace_id": "w"})
             self.assertEqual(opener.return_value.open.call_args.args[0].get_header("Accept"), "application/json, text/event-stream")
 
+    def test_wrong_hash_prefix(self):
+        with self.assertRaisesRegex(ValueError, "pinned corpus"):
+            self.manifest(corpus_sha256="shaXYZ:" + "a" * 64)
+
     def test_missing_artifacts(self):
         self.assertFalse(runner.check_artifact(None, None))
         self.assertFalse(runner.check_postgres("postgres://localhost/postgres"))
@@ -71,6 +75,10 @@ class FailClosed(unittest.TestCase):
                 "candidate_count": 25, "reranked_count": 25, "degradations": []},
             "items": [{"kind": "memory", "memory_id": "m1"}]}}}
         self.assertEqual(runner.validate_envelope(envelope, {"forbidden_memory_ids": []})["reranked_count"], 25)
+        envelope["result"]["structuredContent"]["items"] = []
+        empty = runner.validate_envelope(envelope, {"forbidden_memory_ids": []})
+        self.assertEqual(empty["seed_status"], {"status": "NOT_RUN"})
+        self.assertEqual(empty["seed_memory_ids"], [])
 
     def test_missing_dependencies_never_calls_gateway(self):
         with tempfile.TemporaryDirectory() as directory:

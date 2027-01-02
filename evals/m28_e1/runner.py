@@ -44,7 +44,7 @@ def manifest_cases(path):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("manifest root must be an object")
-    if not isinstance(data.get("corpus_sha256"), str) or len(data["corpus_sha256"]) != 71 or not all(c in "0123456789abcdef" for c in data["corpus_sha256"][7:]):
+    if not isinstance(data.get("corpus_sha256"), str) or len(data["corpus_sha256"]) != 71 or not data["corpus_sha256"].startswith("sha256:") or not all(c in "0123456789abcdef" for c in data["corpus_sha256"][7:]):
         raise ValueError("manifest needs pinned corpus_sha256")
     if not isinstance(data.get("index_generation"), str) or not data["index_generation"]:
         raise ValueError("manifest needs pinned index_generation")
@@ -135,7 +135,8 @@ def validate_envelope(wire, case):
     return {"profile_fingerprint": profile.get("profile_fingerprint"),
             "embedding_model_id": profile["embedding_model_id"]["id"],
             "rerank_model_id": profile["rerank_model_id"]["id"],
-            "seed_memory_ids": seeds[:64], "candidate_count": completeness.get("candidate_count"),
+            "seed_memory_ids": seeds[:64], "seed_status": record("AVAILABLE" if seeds else "NOT_RUN"),
+            "candidate_count": completeness.get("candidate_count"),
             "reranked_count": completeness["reranked_count"]}
 
 
