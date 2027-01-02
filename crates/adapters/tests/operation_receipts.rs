@@ -4,10 +4,10 @@
 //!   services=[PostgreSQL(role_gateway) r=[control.audit_events, control.operation_receipts, control.quota_windows,
 //!   control.usage_reservations] w=[control.operation_receipts, ops.outbox, private.events, private.evidence_objects, projection.stream_log]
 //!   x=[control.claim_quota_lease, control.finish_memory_get_slot, control.finish_memory_read_slot, control.hold_memory_get_slot, control.hold_memory_read_slot, control.lookup_memory_read_slot, control.read_memory_get_slot],
-//!   PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.partition_registry, control.quota_leases, control.usage_reservations, ops.usage_journal] w=[ops.usage_journal]];
+//!   PostgreSQL(owner) r=[control.audit_events, control.entitlement_snapshots, control.memory_get_lease_slots, control.partition_registry, control.quota_leases, control.usage_reservations, control.user_reasoning_profiles, ops.usage_journal] w=[ops.usage_journal]];
 //!   env=[]; modules=[adapters::audited_read_quota, adapters::meter, adapters::operation_receipt, adapters::postgres, adapters::postgres::governance_meter, adapters::quota_repo, adapters::quota_reservation_port, adapters::remember, adapters::request_guard_repo,
-//!   adapters::tests::support::operation_receipt_fixture, application::read_quota, domain::audit, domain::error, domain::evidence,
-//!   domain::identity, domain::ids, domain::lifecycle_types, domain::subject, humaux-testkit]
+//!   adapters::tests::support::operation_receipt_fixture, application::operator_provisioning, application::read_quota, domain::audit, domain::error, domain::evidence,
+//!   domain::identity, domain::ids, domain::lifecycle_types, domain::source, domain::subject, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every runtime write uses a real role_gateway login; the owner connection only seeds and removes this
 //!   fixture's tenant rows; the request_guard witnesses are #[ignore] lane tests run by xtask serial-lane]
@@ -38,7 +38,10 @@ use humaux_adapters::{
     remember::RememberCommand,
     request_guard_repo::{AuditTenant, audit_event_insert, audit_event_insert_in_txn},
 };
-use humaux_application::read_quota::{ReadQuotaStore, ReadReservationRequest, ReservationLease};
+use humaux_application::{
+    operator_provisioning::ReasoningCapability,
+    read_quota::{ReadQuotaStore, ReadReservationRequest, ReservationLease},
+};
 use humaux_domain::{PartitionRegistryKey, QuotaLeaseKind, QuotaLeaseState};
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
@@ -46,6 +49,7 @@ use humaux_domain::{
     evidence::{EvidenceOriginClass, payload_sha256},
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
+    source::UploadInputCapability,
 };
 use humaux_testkit::run_db_fixture;
 use postgres::Client;
@@ -1292,6 +1296,42 @@ fn quota_lease_closed_sets_match_pg_catalog() {
             "control.quota_leases",
             "state",
             &QuotaLeaseState::ALL.map(QuotaLeaseState::as_str),
+        );
+    });
+}
+
+#[test]
+fn reasoning_profile_capabilities_match_pg_catalog() {
+    run_db_fixture::<Fixture, _>("reasoning_profile_capabilities_check", |mut handle| {
+        let rows = handle
+            .admin
+            .query(
+                "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+                 WHERE conrelid='control.user_reasoning_profiles'::regclass
+                   AND conname='user_reasoning_profiles_capabilities_known'",
+                &[],
+            )
+            .unwrap();
+        let labels = ReasoningCapability::ALL
+            .map(ReasoningCapability::as_str)
+            .into_iter()
+            .chain(UploadInputCapability::ALL.map(UploadInputCapability::as_str))
+            .map(|label| format!("'{label}'::text"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            ReasoningCapability::ALL.len() + UploadInputCapability::ALL.len(),
+            9
+        );
+        assert_eq!(rows.len(), 1);
+        let definition: String = rows[0].get(0);
+        let validated: bool = rows[0].get(1);
+        assert!(validated);
+        assert_eq!(
+            definition,
+            format!(
+                "CHECK (((cardinality(capabilities) > 0) AND (capabilities <@ ARRAY[{labels}])))"
+            )
         );
     });
 }
